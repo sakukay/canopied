@@ -1,0 +1,14 @@
+{
+  "nav": {
+    "plotCheck": "Forest-Safe Plot Check",
+    "supplyWatch": "Supply & Forest Watch",
+    "howItWorks": "How it works & accuracy"
+  },
+  "check": {
+    "title": "Forest-Safe Plot Check",
+    "subtitle": "For farmers, collectors, and field officers. Check one plot.",
+    "captureLocation": "Capture My Location",
+    "drawCorners": "Draw land corners",
+    "uploadMap": "Upload map file"
+  }
+}

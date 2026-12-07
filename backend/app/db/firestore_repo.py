@@ -1,0 +1,649 @@
+"""Tenant-isolated Firestore repository and in-memory test implementation."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from copy import deepcopy
+from datetime import datetime, timezone
+from typing import Any
+from uuid import uuid4
+
+from app.core.auth import ensure_firebase_app
+from app.core.config import Settings
+
+
+class ImmutableBatchError(Exception):
+    """Raised when attempting to modify or delete a signed APPROVED batch."""
+
+
+class DuplicateIdempotencyKeyError(Exception):
+    """Raised when a duplicate idempotency_key is submitted for the same tenant."""
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class FirestoreRepository(ABC):
+    """Repository interface matching Cloud Firestore multi-tenant schema."""
+
+    @abstractmethod
+    def ping(self) -> bool:
+        """Check whether persistence storage is reachable."""
+
+    @abstractmethod
+    def ensure_workspace(
+        self,
+        tenant_uid: str,
+        org_name: str = "Workspace",
+        org_type: str = "exporter",
+    ) -> dict[str, Any]:
+        """Get or initialize /workspaces/{tenant_uid} with safe Phase 1 defaults."""
+
+    @abstractmethod
+    def create_batch(self, tenant_uid: str, batch_data: dict[str, Any]) -> dict[str, Any]:
+        """Create a tenant-scoped batch, enforcing idempotency_key uniqueness."""
+
+    @abstractmethod
+    def get_batch(self, tenant_uid: str, batch_id: str) -> dict[str, Any] | None:
+        """Fetch a batch strictly scoped to tenant_uid."""
+
+    @abstractmethod
+    def list_batches(
+        self,
+        tenant_uid: str,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """List paginated batches belonging strictly to tenant_uid."""
+
+    @abstractmethod
+    def approve_batch(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        signed_by_name: str,
+        dossier_sha256: str,
+    ) -> dict[str, Any] | None:
+        """Mark a batch APPROVED so subsequent edits or resets cannot mutate it."""
+
+    @abstractmethod
+    def update_batch(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Update an unsigned DRAFT/PROCESSING/READY batch; reject APPROVED batches."""
+
+    @abstractmethod
+    def reset_workspace_drafts(self, tenant_uid: str) -> dict[str, int]:
+        """Delete only unsigned/demo batches for tenant_uid; preserve APPROVED batches."""
+
+    @abstractmethod
+    def upsert_plot(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        plot_id: str,
+        plot_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Write a plot document under /workspaces/{tenant_uid}/batches/{batch_id}/plots."""
+
+    @abstractmethod
+    def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
+        """List plots under a tenant-owned batch."""
+
+    @abstractmethod
+    def get_annual_ledger(self, tenant_uid: str, year: int) -> list[dict[str, Any]]:
+        """Return annual ledger entries strictly scoped to tenant_uid."""
+
+    @abstractmethod
+    def record_annual_ledger(
+        self,
+        tenant_uid: str,
+        year: int,
+        plot_key: str,
+        added_dry_kg: float,
+        area_ha: float,
+        batch_id: str,
+    ) -> dict[str, Any]:
+        """Atomically accumulate approved dry rubber kg in tenant annual ledger."""
+
+    @abstractmethod
+    def get_satellite_cache(self, geometry_hash: str) -> dict[str, Any] | None:
+        """Read cached satellite metadata from /satellite_cache/{geometry_hash}."""
+
+    @abstractmethod
+    def set_satellite_cache(self, geometry_hash: str, payload: dict[str, Any]) -> None:
+        """Store cached satellite metadata in /satellite_cache/{geometry_hash}."""
+
+    @abstractmethod
+    def check_and_increment_rate_limit(
+        self,
+        bucket_key: str,
+        limit: int,
+    ) -> tuple[bool, int]:
+        """Check and increment a distributed counter; returns (allowed, new_count)."""
+
+
+class InMemoryFirestoreRepository(FirestoreRepository):
+    """Deterministic tenant-isolated in-memory repository for AUTH_MODE=test."""
+
+    def __init__(self) -> None:
+        self._workspaces: dict[str, dict[str, Any]] = {}
+        self._batches: dict[str, dict[str, dict[str, Any]]] = {}
+        self._plots: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+        self._ledger: dict[str, dict[str, dict[str, Any]]] = {}
+        self._satellite_cache: dict[str, dict[str, Any]] = {}
+        self._rate_limits: dict[str, int] = {}
+
+    def ping(self) -> bool:
+        return True
+
+    def ensure_workspace(
+        self,
+        tenant_uid: str,
+        org_name: str = "Workspace",
+        org_type: str = "exporter",
+    ) -> dict[str, Any]:
+        if tenant_uid not in self._workspaces:
+            self._workspaces[tenant_uid] = {
+                "tenant_uid": tenant_uid,
+                "org_name": org_name,
+                "org_type": org_type,
+                "role": "member",
+                "active_rule_packs": ["EUDR_SL_RUBBER_2026"],
+                "enabled_modules": [
+                    "forest_map",
+                    "volume_checks",
+                    "traces_export",
+                    "watchdog_sweep",
+                ],
+                "created_at": _utc_now_iso(),
+            }
+        return deepcopy(self._workspaces[tenant_uid])
+
+    def create_batch(self, tenant_uid: str, batch_data: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_workspace(tenant_uid)
+        tenant_batches = self._batches.setdefault(tenant_uid, {})
+        idempotency_key = batch_data.get("idempotency_key")
+        if idempotency_key:
+            for existing in tenant_batches.values():
+                if existing.get("idempotency_key") == idempotency_key:
+                    raise DuplicateIdempotencyKeyError(
+                        f"Duplicate idempotency_key for tenant: {idempotency_key}"
+                    )
+
+        batch_id = str(batch_data.get("batch_id") or uuid4().hex[:12])
+        record = {
+            "batch_id": batch_id,
+            "tenant_uid": tenant_uid,
+            "status": "DRAFT",
+            "is_sample": False,
+            "created_at": _utc_now_iso(),
+            **deepcopy(batch_data),
+        }
+        record["batch_id"] = batch_id
+        record["tenant_uid"] = tenant_uid
+        tenant_batches[batch_id] = record
+        return deepcopy(record)
+
+    def get_batch(self, tenant_uid: str, batch_id: str) -> dict[str, Any] | None:
+        record = self._batches.get(tenant_uid, {}).get(batch_id)
+        return deepcopy(record) if record is not None else None
+
+    def list_batches(
+        self,
+        tenant_uid: str,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        records = list(self._batches.get(tenant_uid, {}).values())
+        records.sort(key=lambda item: item.get("created_at", ""), reverse=True)
+        return [deepcopy(item) for item in records[offset : offset + limit]]
+
+    def approve_batch(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        signed_by_name: str,
+        dossier_sha256: str,
+    ) -> dict[str, Any] | None:
+        record = self._batches.get(tenant_uid, {}).get(batch_id)
+        if record is None:
+            return None
+        if record.get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Batch {batch_id} is already APPROVED and immutable.")
+        record["status"] = "APPROVED"
+        record["signed_by_name"] = signed_by_name
+        record["signed_at"] = _utc_now_iso()
+        record["dossier_sha256"] = dossier_sha256
+        return deepcopy(record)
+
+    def update_batch(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        record = self._batches.get(tenant_uid, {}).get(batch_id)
+        if record is None:
+            return None
+        if record.get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Batch {batch_id} is APPROVED and immutable.")
+        safe_updates = {k: deepcopy(v) for k, v in updates.items() if k not in {"tenant_uid", "batch_id"}}
+        record.update(safe_updates)
+        return deepcopy(record)
+
+    def reset_workspace_drafts(self, tenant_uid: str) -> dict[str, int]:
+        tenant_batches = self._batches.get(tenant_uid, {})
+        to_delete = [
+            bid
+            for bid, rec in tenant_batches.items()
+            if rec.get("status") != "APPROVED"
+        ]
+        for bid in to_delete:
+            tenant_batches.pop(bid, None)
+            self._plots.get(tenant_uid, {}).pop(bid, None)
+
+        preserved = sum(1 for rec in tenant_batches.values() if rec.get("status") == "APPROVED")
+        return {"deleted_draft_batches": len(to_delete), "preserved_approved_batches": preserved}
+
+    def upsert_plot(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        plot_id: str,
+        plot_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        batch = self._batches.get(tenant_uid, {}).get(batch_id)
+        if batch is None:
+            raise KeyError(f"Batch {batch_id} not found for tenant {tenant_uid}")
+        if batch.get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Cannot modify plots on APPROVED batch {batch_id}.")
+
+        batch_plots = self._plots.setdefault(tenant_uid, {}).setdefault(batch_id, {})
+        record = {"plot_id": plot_id, **deepcopy(plot_data)}
+        batch_plots[plot_id] = record
+        return deepcopy(record)
+
+    def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
+        if batch_id not in self._batches.get(tenant_uid, {}):
+            return []
+        return [deepcopy(p) for p in self._plots.get(tenant_uid, {}).get(batch_id, {}).values()]
+
+    def get_annual_ledger(self, tenant_uid: str, year: int) -> list[dict[str, Any]]:
+        entries = [
+            deepcopy(item)
+            for item in self._ledger.get(tenant_uid, {}).values()
+            if item.get("year") == year
+        ]
+        return entries
+
+    def record_annual_ledger(
+        self,
+        tenant_uid: str,
+        year: int,
+        plot_key: str,
+        added_dry_kg: float,
+        area_ha: float,
+        batch_id: str,
+    ) -> dict[str, Any]:
+        tenant_ledger = self._ledger.setdefault(tenant_uid, {})
+        doc_id = f"{year}_{plot_key}"
+        existing = tenant_ledger.get(doc_id)
+        if existing is None:
+            existing = {
+                "year": year,
+                "plot_key": plot_key,
+                "total_approved_dry_kg": 0.0,
+                "area_ha": area_ha,
+                "batch_ids": [],
+                "updated_at": _utc_now_iso(),
+            }
+            tenant_ledger[doc_id] = existing
+        existing["total_approved_dry_kg"] = float(existing["total_approved_dry_kg"]) + float(
+            added_dry_kg
+        )
+        if batch_id not in existing["batch_ids"]:
+            existing["batch_ids"].append(batch_id)
+        existing["updated_at"] = _utc_now_iso()
+        return deepcopy(existing)
+
+    def get_satellite_cache(self, geometry_hash: str) -> dict[str, Any] | None:
+        item = self._satellite_cache.get(geometry_hash)
+        return deepcopy(item) if item is not None else None
+
+    def set_satellite_cache(self, geometry_hash: str, payload: dict[str, Any]) -> None:
+        self._satellite_cache[geometry_hash] = {
+            **deepcopy(payload),
+            "cached_at": _utc_now_iso(),
+        }
+
+    def check_and_increment_rate_limit(
+        self,
+        bucket_key: str,
+        limit: int,
+    ) -> tuple[bool, int]:
+        current = self._rate_limits.get(bucket_key, 0)
+        if current >= limit:
+            return False, current
+        new_count = current + 1
+        self._rate_limits[bucket_key] = new_count
+        return True, new_count
+
+
+class CloudFirestoreRepository(FirestoreRepository):
+    """Production Cloud Firestore repository via firebase-admin."""
+
+    def __init__(self, settings: Settings) -> None:
+        self._settings = settings
+        self._client: Any = None
+
+    def _get_client(self) -> Any:
+        if self._client is None:
+            from firebase_admin import firestore as fb_firestore
+
+            app = ensure_firebase_app(self._settings)
+            self._client = fb_firestore.client(app=app)
+        return self._client
+
+    def ping(self) -> bool:
+        try:
+            client = self._get_client()
+            list(client.collection("workspaces").limit(1).stream())
+            return True
+        except Exception:
+            return False
+
+    def ensure_workspace(
+        self,
+        tenant_uid: str,
+        org_name: str = "Workspace",
+        org_type: str = "exporter",
+    ) -> dict[str, Any]:
+        client = self._get_client()
+        ref = client.collection("workspaces").document(tenant_uid)
+        snap = ref.get()
+        if snap.exists:
+            return snap.to_dict() or {}
+        payload = {
+            "tenant_uid": tenant_uid,
+            "org_name": org_name,
+            "org_type": org_type,
+            "role": "member",
+            "active_rule_packs": ["EUDR_SL_RUBBER_2026"],
+            "enabled_modules": [
+                "forest_map",
+                "volume_checks",
+                "traces_export",
+                "watchdog_sweep",
+            ],
+            "created_at": _utc_now_iso(),
+        }
+        ref.set(payload)
+        return payload
+
+    def create_batch(self, tenant_uid: str, batch_data: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_workspace(tenant_uid)
+        client = self._get_client()
+        batches_ref = client.collection("workspaces").document(tenant_uid).collection("batches")
+        idempotency_key = batch_data.get("idempotency_key")
+        if idempotency_key:
+            existing = list(
+                batches_ref.where("idempotency_key", "==", idempotency_key).limit(1).stream()
+            )
+            if existing:
+                raise DuplicateIdempotencyKeyError(
+                    f"Duplicate idempotency_key for tenant: {idempotency_key}"
+                )
+
+        batch_id = str(batch_data.get("batch_id") or uuid4().hex[:12])
+        record = {
+            "batch_id": batch_id,
+            "tenant_uid": tenant_uid,
+            "status": "DRAFT",
+            "is_sample": False,
+            "created_at": _utc_now_iso(),
+            **batch_data,
+        }
+        record["batch_id"] = batch_id
+        record["tenant_uid"] = tenant_uid
+        batches_ref.document(batch_id).set(record)
+        return record
+
+    def get_batch(self, tenant_uid: str, batch_id: str) -> dict[str, Any] | None:
+        client = self._get_client()
+        snap = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+            .get()
+        )
+        return snap.to_dict() if snap.exists else None
+
+    def list_batches(
+        self,
+        tenant_uid: str,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        client = self._get_client()
+        from google.cloud import firestore as gcf
+
+        query = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .order_by("created_at", direction=gcf.Query.DESCENDING)
+            .offset(offset)
+            .limit(limit)
+        )
+        return [snap.to_dict() for snap in query.stream() if snap.exists]
+
+    def approve_batch(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        signed_by_name: str,
+        dossier_sha256: str,
+    ) -> dict[str, Any] | None:
+        client = self._get_client()
+        ref = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+        )
+        snap = ref.get()
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        if data.get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Batch {batch_id} is already APPROVED and immutable.")
+        updates = {
+            "status": "APPROVED",
+            "signed_by_name": signed_by_name,
+            "signed_at": _utc_now_iso(),
+            "dossier_sha256": dossier_sha256,
+        }
+        ref.update(updates)
+        data.update(updates)
+        return data
+
+    def update_batch(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        client = self._get_client()
+        ref = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+        )
+        snap = ref.get()
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        if data.get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Batch {batch_id} is APPROVED and immutable.")
+        safe_updates = {k: v for k, v in updates.items() if k not in {"tenant_uid", "batch_id"}}
+        ref.update(safe_updates)
+        data.update(safe_updates)
+        return data
+
+    def reset_workspace_drafts(self, tenant_uid: str) -> dict[str, int]:
+        client = self._get_client()
+        batches_ref = client.collection("workspaces").document(tenant_uid).collection("batches")
+        deleted = 0
+        preserved = 0
+        for snap in batches_ref.stream():
+            data = snap.to_dict() or {}
+            if data.get("status") == "APPROVED":
+                preserved += 1
+                continue
+            for plot_snap in snap.reference.collection("plots").stream():
+                plot_snap.reference.delete()
+            snap.reference.delete()
+            deleted += 1
+        return {"deleted_draft_batches": deleted, "preserved_approved_batches": preserved}
+
+    def upsert_plot(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        plot_id: str,
+        plot_data: dict[str, Any],
+    ) -> dict[str, Any]:
+        client = self._get_client()
+        batch_ref = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+        )
+        batch_snap = batch_ref.get()
+        if not batch_snap.exists:
+            raise KeyError(f"Batch {batch_id} not found for tenant {tenant_uid}")
+        if (batch_snap.to_dict() or {}).get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Cannot modify plots on APPROVED batch {batch_id}.")
+
+        record = {"plot_id": plot_id, **plot_data}
+        batch_ref.collection("plots").document(plot_id).set(record)
+        return record
+
+    def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
+        client = self._get_client()
+        plots_ref = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+            .collection("plots")
+        )
+        return [snap.to_dict() for snap in plots_ref.stream() if snap.exists]
+
+    def get_annual_ledger(self, tenant_uid: str, year: int) -> list[dict[str, Any]]:
+        client = self._get_client()
+        query = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("annual_ledger")
+            .where("year", "==", year)
+        )
+        return [snap.to_dict() for snap in query.stream() if snap.exists]
+
+    def record_annual_ledger(
+        self,
+        tenant_uid: str,
+        year: int,
+        plot_key: str,
+        added_dry_kg: float,
+        area_ha: float,
+        batch_id: str,
+    ) -> dict[str, Any]:
+        from google.cloud import firestore as gcf
+
+        client = self._get_client()
+        doc_ref = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("annual_ledger")
+            .document(f"{year}_{plot_key}")
+        )
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> dict[str, Any]:
+            snap = doc_ref.get(transaction=transaction)
+            if snap.exists:
+                data = snap.to_dict() or {}
+            else:
+                data = {
+                    "year": year,
+                    "plot_key": plot_key,
+                    "total_approved_dry_kg": 0.0,
+                    "area_ha": area_ha,
+                    "batch_ids": [],
+                }
+            data["total_approved_dry_kg"] = float(data.get("total_approved_dry_kg", 0.0)) + float(
+                added_dry_kg
+            )
+            batch_ids = list(data.get("batch_ids", []))
+            if batch_id not in batch_ids:
+                batch_ids.append(batch_id)
+            data["batch_ids"] = batch_ids
+            data["updated_at"] = _utc_now_iso()
+            transaction.set(doc_ref, data)
+            return data
+
+        return _txn(client.transaction())
+
+    def get_satellite_cache(self, geometry_hash: str) -> dict[str, Any] | None:
+        client = self._get_client()
+        snap = client.collection("satellite_cache").document(geometry_hash).get()
+        return snap.to_dict() if snap.exists else None
+
+    def set_satellite_cache(self, geometry_hash: str, payload: dict[str, Any]) -> None:
+        client = self._get_client()
+        client.collection("satellite_cache").document(geometry_hash).set(
+            {**payload, "cached_at": _utc_now_iso()}
+        )
+
+    def check_and_increment_rate_limit(
+        self,
+        bucket_key: str,
+        limit: int,
+    ) -> tuple[bool, int]:
+        from google.cloud import firestore as gcf
+
+        client = self._get_client()
+        doc_ref = (
+            client.collection("system_telemetry")
+            .document("rate_limits")
+            .collection("buckets")
+            .document(bucket_key)
+        )
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> tuple[bool, int]:
+            snap = doc_ref.get(transaction=transaction)
+            current = int((snap.to_dict() or {}).get("count", 0)) if snap.exists else 0
+            if current >= limit:
+                return False, current
+            new_count = current + 1
+            transaction.set(doc_ref, {"count": new_count, "updated_at": _utc_now_iso()})
+            return True, new_count
+
+        return _txn(client.transaction())
+
+
+def build_firestore_repo(settings: Settings) -> FirestoreRepository:
+    """Select the repository backend appropriate for the current auth mode."""
+    if settings.auth_mode == "test":
+        return InMemoryFirestoreRepository()
+    return CloudFirestoreRepository(settings)
