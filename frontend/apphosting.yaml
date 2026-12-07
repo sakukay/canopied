@@ -1,0 +1,52 @@
+# Firebase App Hosting runtime and build configuration for Next.js 15.5.
+# Replace placeholder URLs and add Firebase web config in App Hosting / Secret Manager.
+
+runConfig:
+  minInstances: 0
+  maxInstances: 2
+  concurrency: 80
+  cpu: 1
+  memoryMiB: 512
+
+env:
+  - variable: NEXT_PUBLIC_API_BASE_URL
+    value: https://REPLACE-WITH-CLOUD-RUN-SERVICE-URL/api/v1
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_APP_NAME
+    value: Canopied
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_ASSISTANT_NAME
+    value: Atlas
+    availability:
+      - BUILD
+      - RUNTIME
+  - variable: NEXT_PUBLIC_TAGLINE
+    value: Keep Sri Lanka's rainforests standing, starting with forest-free rubber.
+    availability:
+      - BUILD
+      - RUNTIME
+  # Enable these public Firebase Web SDK vars when Issue #9 Firebase Auth is configured:
+  # - variable: NEXT_PUBLIC_FIREBASE_API_KEY
+  #   value: REPLACE-WITH-FIREBASE-WEB-API-KEY
+  #   availability:
+  #     - BUILD
+  #     - RUNTIME
+  # - variable: NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN
+  #   value: REPLACE-WITH-PROJECT-ID.firebaseapp.com
+  #   availability:
+  #     - BUILD
+  #     - RUNTIME
+  # - variable: NEXT_PUBLIC_FIREBASE_PROJECT_ID
+  #   value: REPLACE-WITH-FIREBASE-PROJECT-ID
+  #   availability:
+  #     - BUILD
+  #     - RUNTIME
+  # - variable: NEXT_PUBLIC_FIREBASE_APP_ID
+  #   value: REPLACE-WITH-FIREBASE-APP-ID
+  #   availability:
+  #     - BUILD
+  #     - RUNTIME

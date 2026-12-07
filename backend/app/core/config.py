@@ -6,9 +6,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+BACKEND_DIR = Path(__file__).resolve().parents[2]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ROOT_ENV_FILE = REPO_ROOT / ".env"
 
@@ -31,7 +32,10 @@ class Settings(BaseSettings):
     environment: Literal["development", "staging", "production", "test"] = "development"
     auth_mode: Literal["firebase", "test"] = "firebase"
     active_rule_pack: str = "EUDR_SL_RUBBER_2026"
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = Field(
+        default="http://localhost:3000",
+        validation_alias=AliasChoices("cors_origins", "cors_allow_origins"),
+    )
     daily_gemini_cap: int = 200
 
     # AI model config (strictly read from .env; never hardcoded)
@@ -60,6 +64,8 @@ class Settings(BaseSettings):
 
     # Local git-ignored GIS directory (relative paths resolve against backend/)
     gis_data_dir: str = "./data"
+    gis_data_gcs_bucket: str | None = None
+    gis_data_gcs_prefix: str = ""
     load_gis_on_startup: bool = True
     kb_fts_db_path: str = "./app/data/kb_fts.db"
 
@@ -69,9 +75,23 @@ class Settings(BaseSettings):
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
+    def normalized_gis_gcs_bucket(self) -> str | None:
+        """Return normalized GCS bucket name without gs:// prefix or trailing slash."""
+        raw = (self.gis_data_gcs_bucket or "").strip()
+        if raw.lower().startswith("gs://"):
+            raw = raw[5:]
+        raw = raw.strip("/")
+        return raw or None
+
+    @property
+    def normalized_gis_gcs_prefix(self) -> str:
+        """Return normalized GCS object prefix without leading or trailing slashes."""
+        return (self.gis_data_gcs_prefix or "").strip().strip("/")
+
+    @property
     def rule_pack_path(self) -> Path:
         """Return absolute path to the active compliance rule-pack JSON."""
-        return REPO_ROOT / "backend" / "rule_packs" / f"{self.active_rule_pack}.json"
+        return BACKEND_DIR / "rule_packs" / f"{self.active_rule_pack}.json"
 
     @property
     def resolved_gis_data_dir(self) -> Path:
@@ -79,7 +99,7 @@ class Settings(BaseSettings):
         raw = Path(self.gis_data_dir)
         if raw.is_absolute():
             return raw
-        return (REPO_ROOT / "backend" / raw).resolve()
+        return (BACKEND_DIR / raw).resolve()
 
     @property
     def resolved_kb_fts_db_path(self) -> Path:
@@ -87,7 +107,7 @@ class Settings(BaseSettings):
         raw = Path(self.kb_fts_db_path)
         if raw.is_absolute():
             return raw
-        return (REPO_ROOT / "backend" / raw).resolve()
+        return (BACKEND_DIR / raw).resolve()
 
 
 @lru_cache

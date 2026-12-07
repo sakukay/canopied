@@ -22,6 +22,7 @@ from app.domain.pii import PIIRedactingLogFilter
 from app.domain.rule_pack import load_rule_pack
 from app.services.adk_pipeline import PlotAuditPipeline
 from app.services.ai_gateway import AIGateway
+from app.services.gis_bootstrap import load_startup_gis_index
 from app.services.satellite_gateway import SatelliteProvider, build_satellite_provider
 
 logger = logging.getLogger(__name__)
@@ -75,18 +76,10 @@ def create_app(
         if gis_index is not None:
             application.state.gis_index = gis_index
             application.state.gis_loaded = gis_index.is_loaded
-        elif resolved_settings.load_gis_on_startup and resolved_settings.environment != "test":
-            try:
-                loaded_index = GISIndex.from_data_dir(resolved_settings.resolved_gis_data_dir)
-                application.state.gis_index = loaded_index
-                application.state.gis_loaded = loaded_index.is_loaded
-            except FileNotFoundError as exc:
-                logger.warning("Local GIS datasets unavailable on startup: %s", exc)
-                application.state.gis_index = None
-                application.state.gis_loaded = False
         else:
-            application.state.gis_index = None
-            application.state.gis_loaded = False
+            loaded_index = load_startup_gis_index(resolved_settings)
+            application.state.gis_index = loaded_index
+            application.state.gis_loaded = bool(loaded_index and loaded_index.is_loaded)
         application.state.adk_pipeline = _build_pipeline(application)
         yield
 

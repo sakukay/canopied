@@ -54,6 +54,26 @@ def test_settings_ignores_frontend_extra_keys_and_has_no_hardcoded_models(
     assert defaults.gemini_atlas_model == ""
 
 
+def test_cors_allow_origins_alias_and_gcs_bucket_normalization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CORS_ORIGINS", raising=False)
+    monkeypatch.setenv(
+        "CORS_ALLOW_ORIGINS",
+        "https://preview.hosted.app, http://localhost:3000 ",
+    )
+    monkeypatch.setenv("GIS_DATA_GCS_BUCKET", "gs://private-gis-bucket/")
+    monkeypatch.setenv("GIS_DATA_GCS_PREFIX", "/canopied/gis/")
+
+    settings = Settings(_env_file=None)
+    assert settings.cors_origin_list == [
+        "https://preview.hosted.app",
+        "http://localhost:3000",
+    ]
+    assert settings.normalized_gis_gcs_bucket == "private-gis-bucket"
+    assert settings.normalized_gis_gcs_prefix == "canopied/gis"
+
+
 def test_production_forbids_test_auth_mode() -> None:
     unsafe = Settings(_env_file=None, environment="production", auth_mode="test")
     with pytest.raises(RuntimeError, match="AUTH_MODE=test"):
