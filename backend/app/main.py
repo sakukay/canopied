@@ -10,13 +10,18 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.v1.health import router as health_router
+from app.api.v1.kb import router as kb_router
+from app.api.v1.plot import router as plot_router
 from app.api.v1.workspace import router as workspace_router
 from app.core.auth import validate_runtime_security
 from app.core.config import Settings, get_settings
 from app.db.firestore_repo import FirestoreRepository, build_firestore_repo
+from app.db.kb_fts import KnowledgeBaseStore
 from app.domain.gis_index import GISIndex
 from app.domain.pii import PIIRedactingLogFilter
 from app.domain.rule_pack import load_rule_pack
+from app.services.adk_pipeline import PlotAuditPipeline
+from app.services.ai_gateway import AIGateway
 from app.services.satellite_gateway import SatelliteProvider, build_satellite_provider
 
 logger = logging.getLogger(__name__)
@@ -34,6 +39,8 @@ def create_app(
     repo: FirestoreRepository | None = None,
     gis_index: GISIndex | None = None,
     satellite_provider: SatelliteProvider | None = None,
+    ai_gateway: AIGateway | None = None,
+    kb_store: KnowledgeBaseStore | None = None,
 ) -> FastAPI:
     """Construct configured FastAPI application instance."""
     _install_pii_log_filter()
@@ -43,6 +50,18 @@ def create_app(
         resolved_settings,
         resolved_repo,
     )
+    resolved_ai_gateway = ai_gateway or AIGateway(resolved_settings, resolved_repo)
+    resolved_kb_store = kb_store or KnowledgeBaseStore(resolved_settings.resolved_kb_fts_db_path)
+
+    def _build_pipeline(application: FastAPI) -> PlotAuditPipeline:
+        return PlotAuditPipeline(
+            settings=application.state.settings,
+            rule_pack=application.state.rule_pack,
+            gis_index=application.state.gis_index,
+            satellite_provider=application.state.satellite_provider,
+            ai_gateway=application.state.ai_gateway,
+            kb_store=application.state.kb_store,
+        )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -50,6 +69,8 @@ def create_app(
         application.state.settings = resolved_settings
         application.state.repo = resolved_repo
         application.state.satellite_provider = resolved_satellite_provider
+        application.state.ai_gateway = resolved_ai_gateway
+        application.state.kb_store = resolved_kb_store
         application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
         if gis_index is not None:
             application.state.gis_index = gis_index
@@ -66,6 +87,7 @@ def create_app(
         else:
             application.state.gis_index = None
             application.state.gis_loaded = False
+        application.state.adk_pipeline = _build_pipeline(application)
         yield
 
     application = FastAPI(
@@ -76,9 +98,12 @@ def create_app(
     application.state.settings = resolved_settings
     application.state.repo = resolved_repo
     application.state.satellite_provider = resolved_satellite_provider
+    application.state.ai_gateway = resolved_ai_gateway
+    application.state.kb_store = resolved_kb_store
     application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
     application.state.gis_index = gis_index
     application.state.gis_loaded = gis_index.is_loaded if gis_index is not None else False
+    application.state.adk_pipeline = _build_pipeline(application)
 
     application.add_middleware(
         CORSMiddleware,
@@ -100,6 +125,8 @@ def create_app(
         return response
 
     application.include_router(health_router, prefix="/api/v1")
+    application.include_router(plot_router, prefix="/api/v1")
+    application.include_router(kb_router, prefix="/api/v1")
     application.include_router(workspace_router, prefix="/api/v1")
     return application
 

@@ -118,6 +118,10 @@ class FirestoreRepository(ABC):
     def set_satellite_cache(self, geometry_hash: str, payload: dict[str, Any]) -> None:
         """Store cached satellite metadata in /satellite_cache/{geometry_hash}."""
 
+    def get_rate_limit_count(self, bucket_key: str) -> int:
+        """Read current distributed counter value without incrementing."""
+        return 0
+
     @abstractmethod
     def check_and_increment_rate_limit(
         self,
@@ -320,6 +324,9 @@ class InMemoryFirestoreRepository(FirestoreRepository):
             **deepcopy(payload),
             "cached_at": _utc_now_iso(),
         }
+
+    def get_rate_limit_count(self, bucket_key: str) -> int:
+        return self._rate_limits.get(bucket_key, 0)
 
     def check_and_increment_rate_limit(
         self,
@@ -613,6 +620,17 @@ class CloudFirestoreRepository(FirestoreRepository):
         client.collection("satellite_cache").document(geometry_hash).set(
             {**payload, "cached_at": _utc_now_iso()}
         )
+
+    def get_rate_limit_count(self, bucket_key: str) -> int:
+        client = self._get_client()
+        snap = (
+            client.collection("system_telemetry")
+            .document("rate_limits")
+            .collection("buckets")
+            .document(bucket_key)
+            .get()
+        )
+        return int((snap.to_dict() or {}).get("count", 0)) if snap.exists else 0
 
     def check_and_increment_rate_limit(
         self,
