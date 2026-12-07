@@ -22,9 +22,9 @@
   - Round 2 (after replacing default `UploadFile` spooler with `_RamOnlyMultiPartParser` + `_RamBytesIO` and fixing all 4 `should_fix` items): **PASS** (`0 must_fix` across both reviewers; final `should_fix` polish items for `math.isfinite` confidence clamping and `deed_arp` / `rdd_reference_id` PII masking also applied and re-verified).
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1A — Issue #5):** Used Google ADK 2.16.0 graph `Workflow(edges=[(START, level1), (level1, level2), (level2, level3)])` + `Runner` instead of `SequentialAgent` because ADK 2.16.0 deprecates `SequentialAgent` in favor of `Workflow`.
-- **Auto-decided, pending review (2A — Issue #5):** Added a fail-closed guard (`SATELLITE_UNVERIFIED_REVIEW`, `AMBER`) in `PlotAuditPipeline` whenever satellite or local GIS verification degrades and the deterministic verdict would otherwise be `GREEN`, while preserving `RED` verdicts (such as WDPA overlap).
-- **Auto-decided, pending review (3A — Issue #5):** Implemented `_RamOnlyMultiPartParser` with `_RamBytesIO` (`_rolled = False`) on `POST /api/v1/plot/intake-document` instead of Starlette's default 1 MB `SpooledTemporaryFile` so 1 MB to 5 MB deed/permit uploads remain strictly in RAM.
+- **Approved (1A — Issue #5):** Used Google ADK 2.16.0 graph `Workflow(edges=[(START, level1), (level1, level2), (level2, level3)])` + `Runner` instead of `SequentialAgent` because ADK 2.16.0 deprecates `SequentialAgent` in favor of `Workflow`.
+- **Approved (2A — Issue #5):** Added a fail-closed guard (`SATELLITE_UNVERIFIED_REVIEW`, `AMBER`) in `PlotAuditPipeline` whenever satellite or local GIS verification degrades and the deterministic verdict would otherwise be `GREEN`, while preserving `RED` verdicts (such as WDPA overlap).
+- **Approved (3A — Issue #5):** Implemented `_RamOnlyMultiPartParser` with `_RamBytesIO` (`_rolled = False`) on `POST /api/v1/plot/intake-document` instead of Starlette's default 1 MB `SpooledTemporaryFile` so 1 MB to 5 MB deed/permit uploads remain strictly in RAM. Reuse this parser on Issue `#10`'s `/workspace/plot/{id}/inspect-photo` endpoint.
 
 ## Proposed Spec / FRD Changes
 - None.
