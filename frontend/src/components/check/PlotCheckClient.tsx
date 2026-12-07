@@ -7,6 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
+  Camera,
   CheckCircle2,
   Compass,
   FileUp,
@@ -14,6 +16,7 @@ import {
   MapPin,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
 import {
@@ -33,12 +36,17 @@ import {
   parseUploadedMapFile,
   roundCoord6,
 } from "@/lib/geo";
-import DeedUploadCard from "@/components/check/DeedUploadCard";
+import {
+  getMessages,
+  interpolate,
+  readStoredLanguage,
+  writeStoredLanguage,
+} from "@/lib/i18n";
+import DeedUploadCard, { type DeedUploadHandle } from "@/components/check/DeedUploadCard";
 import type { MapFocusTarget } from "@/components/check/PlotMap";
 import VerdictResultPanel from "@/components/check/VerdictResultPanel";
-import enMessages from "../../../messages/en.json";
-import siMessages from "../../../messages/si.json";
-import taMessages from "../../../messages/ta.json";
+import { IosInstallHint } from "@/components/pwa/PwaSupport";
+import BottomSheet from "@/components/ui/BottomSheet";
 
 const PlotMap = dynamic(() => import("@/components/check/PlotMap"), {
   ssr: false,
@@ -49,38 +57,10 @@ const PlotMap = dynamic(() => import("@/components/check/PlotMap"), {
   ),
 });
 
-const MESSAGES_BY_LANG: Record<LanguageCode, typeof enMessages> = {
-  en: enMessages,
-  si: siMessages,
-  ta: taMessages,
-};
-
 const LANGUAGE_OPTIONS: { code: LanguageCode; label: string }[] = [
   { code: "en", label: "EN" },
   { code: "si", label: "සිංහල" },
   { code: "ta", label: "தமிழ்" },
-];
-
-const TIER_OPTIONS: {
-  tier: LegalityTier;
-  title: string;
-  description: string;
-}[] = [
-  {
-    tier: 1,
-    title: "Deed and permit",
-    description: "I have a land deed or survey plan plus an RDD permit.",
-  },
-  {
-    tier: 2,
-    title: "Permit only",
-    description: "I have an RDD smallholder or estate rubber permit.",
-  },
-  {
-    tier: 3,
-    title: "Family land, no deed in my name",
-    description: "Undivided or inherited land. Generates Form RC123 checklist.",
-  },
 ];
 
 function parseOptionalNumber(raw: string): number | null {
@@ -133,8 +113,10 @@ export default function PlotCheckClient() {
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [auditResult, setAuditResult] = useState<PlotAuditResult | null>(null);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const mapFileInputRef = useRef<HTMLInputElement | null>(null);
+  const deedUploadRef = useRef<DeedUploadHandle | null>(null);
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
   const seqCounterRef = useRef(1);
 
@@ -142,10 +124,45 @@ export default function PlotCheckClient() {
     const paramLang = searchParams.get("lang");
     if (paramLang === "en" || paramLang === "si" || paramLang === "ta") {
       setLanguage(paramLang);
+      writeStoredLanguage(paramLang);
+      return;
+    }
+    const stored = readStoredLanguage();
+    if (stored && stored !== "en") {
+      setLanguage(stored);
     }
   }, [searchParams]);
 
-  const messages = useMemo(() => MESSAGES_BY_LANG[language], [language]);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.lang = language;
+    return () => {
+      document.documentElement.lang = "en";
+    };
+  }, [language]);
+
+  const messages = useMemo(() => getMessages(language), [language]);
+
+  const tierOptions = useMemo(
+    () => [
+      {
+        tier: 1 as LegalityTier,
+        title: messages.check.tier1Title,
+        description: messages.check.tier1Desc,
+      },
+      {
+        tier: 2 as LegalityTier,
+        title: messages.check.tier2Title,
+        description: messages.check.tier2Desc,
+      },
+      {
+        tier: 3 as LegalityTier,
+        title: messages.check.tier3Title,
+        description: messages.check.tier3Desc,
+      },
+    ],
+    [messages],
+  );
 
   const loadReservesForCoord = useCallback(async (lat: number, lon: number) => {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
@@ -163,6 +180,7 @@ export default function PlotCheckClient() {
 
   function handleLanguageSwitch(nextLang: LanguageCode) {
     setLanguage(nextLang);
+    writeStoredLanguage(nextLang);
     const params = new URLSearchParams(searchParams.toString());
     params.set("lang", nextLang);
     router.replace(`${pathname}?${params.toString()}`, { scroll: false });
@@ -202,9 +220,7 @@ export default function PlotCheckClient() {
     setGpsMessage(null);
 
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setGpsMessage(
-        "Browser GPS is unavailable on this device. Tap the map or enter latitude and longitude manually below.",
-      );
+      setGpsMessage(messages.check.gpsUnavailable);
       return;
     }
 
@@ -223,9 +239,7 @@ export default function PlotCheckClient() {
         );
       },
       () => {
-        setGpsMessage(
-          "Location access was denied or timed out. You can tap the map or enter latitude and longitude below.",
-        );
+        setGpsMessage(messages.check.gpsDenied);
       },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 },
     );
@@ -347,7 +361,7 @@ export default function PlotCheckClient() {
   async function handleCheckPlot() {
     setAuditError(null);
     if (!geometry) {
-      setAuditError("Please capture GPS, drop a pin, or draw your land boundary on the map.");
+      setAuditError(messages.check.missingGeom);
       return;
     }
 
@@ -402,14 +416,14 @@ export default function PlotCheckClient() {
     if (lowConfFields.has(fieldName)) {
       return (
         <span className="text-[11px] font-medium text-review-ink">
-          Low confidence. Please check.
+          {messages.check.lowConfBadge}
         </span>
       );
     }
     if (filledFields.has(fieldName)) {
       return (
         <span className="text-[11px] font-medium text-atlas">
-          Filled by {BRAND.assistantName}. Please check.
+          {interpolate(messages.check.deedFilled, { assistant: BRAND.assistantName })}
         </span>
       );
     }
@@ -420,19 +434,24 @@ export default function PlotCheckClient() {
   const showPolygonGuidance =
     geometry?.type === "Point" && parsedAreaNum !== null && parsedAreaNum > 4.0;
 
+  const langFontClass =
+    language === "si" ? "font-lang-si" : language === "ta" ? "font-lang-ta" : "";
+
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 pb-28 pt-5 sm:px-6 lg:pb-12">
+    <div
+      className={`mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 pb-28 pt-5 sm:px-6 lg:pb-12 ${langFontClass}`}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <Link
             href="/"
             className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border bg-surface px-3 text-sm font-medium text-ink-primary hover:border-border-strong"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>Back</span>
+            <span>{messages.nav.back}</span>
           </Link>
           <span className="inline-flex min-h-[32px] items-center rounded-[6px] border border-pass-border bg-pass-bg px-3 text-xs font-medium text-pass-ink">
-            Zero Login
+            {messages.nav.zeroLogin}
           </span>
         </div>
 
@@ -460,6 +479,11 @@ export default function PlotCheckClient() {
         </div>
       </div>
 
+      <IosInstallHint
+        hintText={messages.pwa.iosHint}
+        dismissLabel={messages.pwa.dismissHint}
+      />
+
       <section className="flex flex-col gap-1.5">
         <h1 className="text-2xl font-semibold tracking-[-0.02em] text-ink-primary sm:text-[28px] sm:leading-[34px]">
           {messages.check.title}
@@ -467,14 +491,51 @@ export default function PlotCheckClient() {
         <p className="text-[15px] leading-6 text-ink-secondary">{messages.check.subtitle}</p>
       </section>
 
+      <section
+        aria-label="Quick start bar"
+        className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4 sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-atlas-soft text-atlas">
+            <Sparkles className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <div className="flex flex-col gap-0.5">
+            <h2 className="text-[15px] font-semibold text-ink-primary">
+              {interpolate(messages.check.quickTitle, { assistant: BRAND.assistantName })}
+            </h2>
+            <p className="text-xs leading-[18px] text-ink-secondary">{messages.check.quickHint}</p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => deedUploadRef.current?.triggerPicker()}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-atlas px-4 text-sm font-medium text-white transition-colors hover:opacity-95"
+          >
+            <Camera className="h-4 w-4" aria-hidden="true" />
+            <span>{messages.check.snapQuickBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setGuideOpen(true)}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
+          >
+            <BookOpen className="h-4 w-4 text-brand" aria-hidden="true" />
+            <span>{messages.check.fieldGuideBtn}</span>
+          </button>
+        </div>
+      </section>
+
       <div className="grid gap-6 lg:grid-cols-12">
         <section className="flex flex-col gap-4 lg:col-span-6">
           <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[18px] font-semibold text-ink-primary">
-                1. Pin or draw your rubber plot
+                {messages.check.step1Title}
               </h2>
-              <span className="text-xs text-ink-muted">EPSG:4326 (6 decimals)</span>
+              <span className="text-xs text-ink-muted">{messages.check.epsgNote}</span>
             </div>
 
             <div className="grid gap-2 sm:grid-cols-2">
@@ -536,7 +597,9 @@ export default function PlotCheckClient() {
 
             <div className="grid gap-3 sm:grid-cols-12">
               <label className="flex flex-col gap-1 sm:col-span-4">
-                <span className="text-xs font-medium text-ink-secondary">Latitude</span>
+                <span className="text-xs font-medium text-ink-secondary">
+                  {messages.check.latLabel}
+                </span>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -547,7 +610,9 @@ export default function PlotCheckClient() {
               </label>
 
               <label className="flex flex-col gap-1 sm:col-span-4">
-                <span className="text-xs font-medium text-ink-secondary">Longitude</span>
+                <span className="text-xs font-medium text-ink-secondary">
+                  {messages.check.lonLabel}
+                </span>
                 <input
                   type="text"
                   inputMode="decimal"
@@ -564,7 +629,7 @@ export default function PlotCheckClient() {
                   className="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
                 >
                   <MapPin className="h-4 w-4 text-brand" aria-hidden="true" />
-                  <span>Set pin</span>
+                  <span>{messages.check.setPin}</span>
                 </button>
               </div>
             </div>
@@ -572,7 +637,7 @@ export default function PlotCheckClient() {
             <div className="flex flex-col gap-1.5">
               <label className="flex flex-col gap-1">
                 <span className="text-xs font-medium text-ink-secondary">
-                  Plot size (ha)
+                  {messages.check.areaLabel}
                 </span>
                 <input
                   type="number"
@@ -584,12 +649,10 @@ export default function PlotCheckClient() {
                   className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] tabular-nums text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
                 />
               </label>
-              <p className="text-xs leading-[18px] text-ink-muted">
-                Plots 4.00 ha or smaller may use a single GPS pin with explicit hectares. Plots over 4.00 ha require a closed boundary polygon.
-              </p>
+              <p className="text-xs leading-[18px] text-ink-muted">{messages.check.areaHelp}</p>
               {showPolygonGuidance && (
                 <p className="rounded-[6px] border border-review-border bg-review-bg px-3 py-2 text-xs text-review-ink">
-                  This plot is larger than 4.00 ha. Please draw the land corners on the map using the polygon tool above.
+                  {messages.check.polygonAlert}
                 </p>
               )}
             </div>
@@ -599,10 +662,10 @@ export default function PlotCheckClient() {
         <section className="flex flex-col gap-4 lg:col-span-6">
           <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
             <h2 className="text-[18px] font-semibold text-ink-primary">
-              2. Land paper status
+              {messages.check.step2Title}
             </h2>
             <div className="grid gap-2">
-              {TIER_OPTIONS.map((opt) => {
+              {tierOptions.map((opt) => {
                 const selected = legalityTier === opt.tier;
                 return (
                   <button
@@ -635,6 +698,7 @@ export default function PlotCheckClient() {
           </div>
 
           <DeedUploadCard
+            ref={deedUploadRef}
             language={language}
             legalityTier={legalityTier}
             onIntakeComplete={handleIntakeComplete}
@@ -643,7 +707,7 @@ export default function PlotCheckClient() {
           <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[18px] font-semibold text-ink-primary">
-                3. Deed and permit details
+                {messages.check.step3Title}
               </h2>
               <button
                 type="button"
@@ -651,14 +715,16 @@ export default function PlotCheckClient() {
                 className="inline-flex min-h-[48px] items-center gap-1.5 rounded-[6px] border border-border bg-surface-subtle px-3 text-xs font-medium text-ink-secondary hover:text-ink-primary"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Clear paper fields</span>
+                <span>{messages.check.clearPaper}</span>
               </button>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="flex flex-col gap-1 sm:col-span-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">Owner name</span>
+                  <span className="text-xs font-medium text-ink-secondary">
+                    {messages.check.ownerLabel}
+                  </span>
                   {fieldBadge("owner_name")}
                 </div>
                 <input
@@ -673,7 +739,9 @@ export default function PlotCheckClient() {
               <div className="grid grid-cols-3 gap-2 sm:col-span-2">
                 <label className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-xs font-medium text-ink-secondary">Acres</span>
+                    <span className="text-xs font-medium text-ink-secondary">
+                      {messages.check.acresLabel}
+                    </span>
                     {fieldBadge("acres")}
                   </div>
                   <input
@@ -689,7 +757,9 @@ export default function PlotCheckClient() {
 
                 <label className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-xs font-medium text-ink-secondary">Roods</span>
+                    <span className="text-xs font-medium text-ink-secondary">
+                      {messages.check.roodsLabel}
+                    </span>
                     {fieldBadge("roods")}
                   </div>
                   <input
@@ -705,7 +775,9 @@ export default function PlotCheckClient() {
 
                 <label className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-xs font-medium text-ink-secondary">Perches</span>
+                    <span className="text-xs font-medium text-ink-secondary">
+                      {messages.check.perchesLabel}
+                    </span>
                     {fieldBadge("perches")}
                   </div>
                   <input
@@ -722,7 +794,9 @@ export default function PlotCheckClient() {
 
               <label className="flex flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">Deed district</span>
+                  <span className="text-xs font-medium text-ink-secondary">
+                    {messages.check.districtLabel}
+                  </span>
                   {fieldBadge("district")}
                 </div>
                 <input
@@ -737,7 +811,7 @@ export default function PlotCheckClient() {
               <label className="flex flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-ink-secondary">
-                    Village / GN division
+                    {messages.check.gnLabel}
                   </span>
                   {fieldBadge("gn_division")}
                 </div>
@@ -752,7 +826,9 @@ export default function PlotCheckClient() {
 
               <label className="flex flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">RDD permit code</span>
+                  <span className="text-xs font-medium text-ink-secondary">
+                    {messages.check.permitLabel}
+                  </span>
                   {fieldBadge("permit_number")}
                 </div>
                 <input
@@ -766,7 +842,9 @@ export default function PlotCheckClient() {
 
               <label className="flex flex-col gap-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">RDD reference ID</span>
+                  <span className="text-xs font-medium text-ink-secondary">
+                    {messages.check.rddRefLabel}
+                  </span>
                   {fieldBadge("rdd_reference_id")}
                 </div>
                 <input
@@ -797,7 +875,7 @@ export default function PlotCheckClient() {
                 className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
               >
                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                <span>{isAuditing ? "Checking land..." : "Check my land"}</span>
+                <span>{isAuditing ? messages.check.checkingBtn : messages.check.checkBtn}</span>
               </button>
             </div>
           </div>
@@ -811,9 +889,7 @@ export default function PlotCheckClient() {
         >
           <div className="h-5 w-56 animate-pulse rounded bg-border" />
           <div className="h-4 w-full animate-pulse rounded bg-surface-subtle" />
-          <p className="text-xs text-ink-secondary">
-            Running TRACES boundary check, HDX GN lookup, WDPA rainforest check, and satellite 2020-vs-today composites...
-          </p>
+          <p className="text-xs text-ink-secondary">{messages.check.checkingNote}</p>
         </section>
       )}
 
@@ -821,6 +897,7 @@ export default function PlotCheckClient() {
         {auditResult && !isAuditing && (
           <VerdictResultPanel
             result={auditResult}
+            language={language}
             acres={parseOptionalNumber(acresInput)}
             roods={parseOptionalNumber(roodsInput)}
             perches={parseOptionalNumber(perchesInput)}
@@ -836,9 +913,42 @@ export default function PlotCheckClient() {
           className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
         >
           <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-          <span>{isAuditing ? "Checking land..." : "Check my land"}</span>
+          <span>{isAuditing ? messages.check.checkingBtn : messages.check.checkBtn}</span>
         </button>
       </div>
+
+      <BottomSheet
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        title={messages.check.guideTitle}
+        subtitle={messages.check.guideSubtitle}
+      >
+        <div className="flex flex-col gap-3 text-sm leading-6 text-ink-secondary">
+          <div className="rounded-[8px] border border-border bg-surface-subtle p-3.5">
+            <h3 className="text-sm font-semibold text-ink-primary">Pin vs. Boundary Polygon</h3>
+            <p className="mt-1 text-xs leading-[18px]">
+              For rubber plots 4.00 ha or smaller, a single GPS pin plus explicit hectares is
+              accepted by EU TRACES NT. For plots over 4.00 ha, use the polygon tool on the map or
+              upload a GeoJSON or KML file.
+            </p>
+          </div>
+          <div className="rounded-[8px] border border-border bg-surface p-3.5">
+            <h3 className="text-sm font-semibold text-ink-primary">A-R-P Deed Conversion</h3>
+            <p className="mt-1 text-xs leading-[18px]">
+              Enter Acres, Roods, and Perches from your Sri Lankan deed. Exact conversion (1 Acre =
+              0.404686 ha, 1 Rood = 40 Perches) runs in Python to cross-check mapped GPS area.
+            </p>
+          </div>
+          <div className="rounded-[8px] border border-border bg-surface p-3.5">
+            <h3 className="text-sm font-semibold text-ink-primary">RAM-Only Deed Privacy</h3>
+            <p className="mt-1 text-xs leading-[18px]">
+              Uploaded deed or permit photos stay strictly in server RAM and are discarded
+              immediately after extraction. 9-digit and 12-digit NIC numbers are masked before
+              reaching your screen.
+            </p>
+          </div>
+        </div>
+      </BottomSheet>
     </div>
   );
 }

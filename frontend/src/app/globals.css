@@ -16,6 +16,20 @@
     overflow-x: hidden;
   }
 
+  html[lang="si"] body,
+  .font-lang-si {
+    font-family: var(--font-sinhala), var(--font-inter), system-ui, -apple-system, sans-serif;
+  }
+
+  html[lang="ta"] body,
+  .font-lang-ta {
+    font-family: var(--font-tamil), var(--font-inter), system-ui, -apple-system, sans-serif;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }

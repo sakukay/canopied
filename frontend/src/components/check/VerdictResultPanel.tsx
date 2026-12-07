@@ -15,16 +15,18 @@ import {
   Trees,
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
-import type { PlotAuditResult, VerdictType } from "@/lib/api";
+import type { LanguageCode, PlotAuditResult, VerdictType } from "@/lib/api";
 import {
   formatAreaHa,
   formatArpDisplay,
   formatKg,
   formatReserveDistance,
 } from "@/lib/geo";
+import { getMessages, interpolate } from "@/lib/i18n";
 
 interface VerdictResultPanelProps {
   result: PlotAuditResult;
+  language?: LanguageCode;
   acres?: number | null;
   roods?: number | null;
   perches?: number | null;
@@ -35,23 +37,19 @@ const VERDICT_STYLES: Record<
   {
     container: string;
     badge: string;
-    label: string;
   }
 > = {
   GREEN: {
     container: "border-pass-border bg-pass-bg text-pass-ink",
     badge: "bg-brand text-white",
-    label: "PASS",
   },
   AMBER: {
     container: "border-review-border bg-review-bg text-review-ink",
     badge: "bg-review-ink text-white",
-    label: "REVIEW",
   },
   RED: {
     container: "border-block-border bg-block-bg text-block-ink",
     badge: "bg-block-ink text-white",
-    label: "BLOCK",
   },
 };
 
@@ -120,6 +118,7 @@ function CompositeCard({
 
 export default function VerdictResultPanel({
   result,
+  language = "en",
   acres,
   roods,
   perches,
@@ -127,7 +126,14 @@ export default function VerdictResultPanel({
   const [traceOpen, setTraceOpen] = useState(false);
   const [geojsonOpen, setGeojsonOpen] = useState(false);
 
+  const m = getMessages(language);
   const style = VERDICT_STYLES[result.verdict.verdict];
+  const verdictBadgeLabel =
+    result.verdict.verdict === "GREEN"
+      ? m.result.passLabel
+      : result.verdict.verdict === "AMBER"
+        ? m.result.reviewLabel
+        : m.result.blockLabel;
   const sat = result.satellite;
   const hdx = result.hdx;
   const wdpa = result.wdpa;
@@ -151,7 +157,7 @@ export default function VerdictResultPanel({
                 <span
                   className={`rounded-[6px] px-2 py-0.5 text-xs font-semibold tracking-wide ${style.badge}`}
                 >
-                  {style.label}
+                  {verdictBadgeLabel}
                 </span>
                 <span className="text-xs font-medium opacity-85">{result.verdict.rule_id}</span>
               </div>
@@ -171,7 +177,7 @@ export default function VerdictResultPanel({
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">Mapped area</span>
+          <span className="text-xs text-ink-muted">{m.result.mappedArea}</span>
           <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
             {result.deed_area_ha
               ? formatArpDisplay(acres, roods, perches, result.geometry.effective_area_ha)
@@ -185,7 +191,7 @@ export default function VerdictResultPanel({
         </div>
 
         <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">Location (HDX ADM4)</span>
+          <span className="text-xs text-ink-muted">{m.result.locationHdx}</span>
           <span className="text-[15px] font-semibold text-ink-primary">
             {hdx?.in_sri_lanka
               ? `${hdx.gn_division || "--"}, ${hdx.district || "--"}`
@@ -199,7 +205,7 @@ export default function VerdictResultPanel({
         </div>
 
         <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">Protected forest distance</span>
+          <span className="text-xs text-ink-muted">{m.result.reserveDistance}</span>
           <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
             {wdpa
               ? formatReserveDistance(
@@ -219,7 +225,7 @@ export default function VerdictResultPanel({
         </div>
 
         <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">2020 baseline &amp; post-2020 loss</span>
+          <span className="text-xs text-ink-muted">{m.result.baselineLoss}</span>
           <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
             {sat?.jrc_2020_forest === true
               ? "Forest in 2020"
@@ -233,7 +239,7 @@ export default function VerdictResultPanel({
         </div>
 
         <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4 sm:col-span-2 lg:col-span-2">
-          <span className="text-xs text-ink-muted">RRISL annual dry rubber capacity</span>
+          <span className="text-xs text-ink-muted">{m.result.rrislCapacity}</span>
           <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
             {result.rrisl_capacity
               ? `${formatKg(result.rrisl_capacity.normal_annual_capacity_kg)} normal max / ${formatKg(result.rrisl_capacity.ceiling_annual_capacity_kg)} ceiling`
@@ -251,7 +257,7 @@ export default function VerdictResultPanel({
             <div className="flex items-center gap-2">
               <Trees className="h-4 w-4 text-brand" aria-hidden="true" />
               <h3 className="text-[15px] font-semibold text-ink-primary">
-                Compare 2020 vs today (Sentinel-2 cloud-masked)
+                {m.result.compareTitle}
               </h3>
             </div>
             <span className="tabular-nums text-xs text-ink-muted">
@@ -269,14 +275,14 @@ export default function VerdictResultPanel({
 
           <div className="grid gap-3 sm:grid-cols-2">
             <CompositeCard
-              title="2020 baseline composite"
+              title={m.result.baseline2020}
               windowLabel={sat.window_2020}
               imageUrl={sat.thumb_2020_url}
               cloudPct={sat.cloud_pct_2020}
               cloudFallback={sat.cloud_fallback}
             />
             <CompositeCard
-              title="Recent 6-month composite"
+              title={m.result.recent2026}
               windowLabel={sat.window_2026}
               imageUrl={sat.thumb_2026_url}
               cloudPct={sat.cloud_pct_2026}
@@ -301,7 +307,7 @@ export default function VerdictResultPanel({
             className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
           >
             <MessageSquareShare className="h-4 w-4 text-brand" aria-hidden="true" />
-            <span>Share on WhatsApp</span>
+            <span>{m.result.shareWhatsapp}</span>
           </a>
         </div>
 
@@ -350,7 +356,12 @@ export default function VerdictResultPanel({
           aria-expanded={traceOpen}
           className="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-ink-primary hover:bg-surface-subtle"
         >
-          <span>See how {BRAND.assistantName} checked this ({result.trace_steps.length} steps)</span>
+          <span>
+            {interpolate(m.result.seeTrace, {
+              assistant: BRAND.assistantName,
+              count: result.trace_steps.length,
+            })}
+          </span>
           {traceOpen ? (
             <ChevronUp className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
           ) : (
@@ -383,7 +394,7 @@ export default function VerdictResultPanel({
               <div className="flex flex-col gap-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
                   <BookOpen className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
-                  <span>EUDR regulatory citations</span>
+                  <span>{m.result.citationsTitle}</span>
                 </div>
                 {result.citations.map((cit, idx) => (
                   <div
@@ -406,7 +417,7 @@ export default function VerdictResultPanel({
                   onClick={() => setGeojsonOpen((prev) => !prev)}
                   className="inline-flex min-h-[48px] items-center gap-1.5 text-xs font-medium text-atlas hover:underline"
                 >
-                  <span>{geojsonOpen ? "Hide" : "Show"} normalized 6-decimal GeoJSON</span>
+                  <span>{geojsonOpen ? m.result.hideGeojson : m.result.showGeojson}</span>
                 </button>
                 {geojsonOpen && (
                   <pre className="mt-2 overflow-x-auto rounded-[6px] border border-border bg-surface-subtle p-3 font-mono text-xs text-ink-primary">
