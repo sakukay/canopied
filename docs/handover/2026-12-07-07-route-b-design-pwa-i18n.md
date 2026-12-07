@@ -31,8 +31,8 @@
 - `should_fix` #2 queued for Issue `#8`: move the remaining secondary English helper captions in `PlotCheckClient.tsx` (GPS captured notice) and `VerdictResultPanel.tsx` (secondary sub-captions) into `frontend/messages/{en,si,ta}.json` alongside Tab 1 offline queue / Fix Card strings.
 
 ## Auto-Decided, Pending Review
-- **1A (Issue #7):** Saved 7 Route B baseline screenshots in `docs/design-reference/` and logged them under `Pending Review` in `docs/design-deviations.md` for human visual sign-off.
-- **2A (Issue #7):** Built `/watch` with a Sign In / Create Account preview modal and explicitly labeled `Sample data` batches (`Clean batch`, `Near a rainforest`, `Replanted plots`) pending live Firebase JWT auth (Issue `#9`) and live Firestore/GEE batch execution (Issue `#10`).
+- **Approved (1A — Issue #7):** Saved 7 Route B baseline screenshots in `docs/design-reference/` and approved as working baselines in `docs/design-deviations.md` (with full UI polish/makeover scheduled after Issue `#12`).
+- **Approved (2A — Issue #7):** Built `/watch` with a Sign In / Create Account preview modal and explicitly labeled `Sample data` batches (`Clean batch`, `Near a rainforest`, `Replanted plots`) pending live Firebase JWT auth (Issue `#9`) and live Firestore/GEE batch execution (Issue `#10`).
 
 ## Proposed Spec / FRD Changes
 - None.
