@@ -1,0 +1,37 @@
+#!/usr/bin/env sh
+# Shared commit-msg hook (enable via: git config core.hooksPath .githooks)
+# Blocks forbidden event names and AI attribution in commit messages.
+
+MSG_FILE="$1"
+if [ -z "$MSG_FILE" ] || [ ! -f "$MSG_FILE" ]; then
+  exit 0
+fi
+
+python - "$MSG_FILE" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="ignore")
+# Strip git comment lines
+lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+body = "\n".join(lines)
+
+FORBIDDEN = [
+    (r"\bdevfest\b", "forbidden event name"),
+    (r"\bkasthiram\b", "forbidden event name"),
+    (r"\bclaude\b", "AI tool name"),
+    (r"\bantigravity\b", "AI tool name"),
+    (r"\bgemini\b", "AI model/tool name"),
+    (r"co-authored-by\s*:", "AI/co-author trailer"),
+    (r"generated\s+(with|by)\b", "AI attribution footer"),
+]
+
+for pattern, label in FORBIDDEN:
+    if re.search(pattern, body, flags=re.IGNORECASE):
+        print(f"COMMIT BLOCKED: Commit message contains {label} matching /{pattern}/.", file=sys.stderr)
+        print("Write clean, human-authored Conventional Commit messages (e.g., feat(ai): add vision gateway (#5)).", file=sys.stderr)
+        sys.exit(1)
+
+sys.exit(0)
+PY

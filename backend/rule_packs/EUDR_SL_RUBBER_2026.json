@@ -1,0 +1,123 @@
+{
+  "rule_pack_id": "EUDR_SL_RUBBER_2026",
+  "version": "1.0.0",
+  "regulation": "Regulation (EU) 2023/1115 as amended by Regulation (EU) 2025/2650",
+  "country_iso": "LK",
+  "country_risk_tier": "LOW",
+  "commodity": "natural_rubber",
+  "cutoff_date": "2020-12-31",
+  "enforcement_dates": {
+    "large_and_medium_operators": "2026-12-30",
+    "micro_and_small_enterprises": "2027-06-30"
+  },
+  "traces_geometry": {
+    "crs": "EPSG:4326",
+    "coordinate_order": ["longitude", "latitude"],
+    "decimal_precision": 6,
+    "min_area_ha": 0.1,
+    "polygon_threshold_ha": 4.0,
+    "blank_point_default_ha": 4.0,
+    "max_file_mb": 25,
+    "max_producers_per_commodity": 1000,
+    "max_producers_per_dds": 10000
+  },
+  "arp_conversion": {
+    "acre_to_ha": 0.40468564224,
+    "rood_to_ha": 0.10117141056,
+    "perch_to_ha": 0.002529285264,
+    "green_max_diff_pct": 15.0,
+    "amber_max_diff_pct": 30.0
+  },
+  "rdd_permit_regex": "^(?P<year>\\d{4})/(?P<cycle>\\d+)/(?P<type>NP|RP)/(?P<range>\\d+)/(?P<class>S|E)/(?P<district>[A-Z]{2})/(?P<serial>\\d+)$",
+  "rrisl_yield_kg_per_ha_yr": {
+    "national_avg_min": 640,
+    "national_avg_max": 840,
+    "green_max": 1500,
+    "amber_max": 2500,
+    "elite_clone_trial_peak": 2513
+  },
+  "hs_nar_required": ["4011", "4013"],
+  "bom_presets": {
+    "4001_dry": { "label": "Natural rubber (dry sheets/crepe/TSR)", "ratio": 1.00 },
+    "4001_latex": { "label": "Natural rubber latex concentrate (60% DRC)", "ratio": 0.60 },
+    "4011_solid_tire": { "label": "Solid industrial tire", "ratio": 0.45 },
+    "4011_pneumatic_tire": { "label": "Pneumatic tire", "ratio": 0.20 },
+    "4013_inner_tube": { "label": "Rubber inner tube", "ratio": 0.25 },
+    "4015_unlined_glove": { "label": "Unlined natural rubber glove", "ratio": 0.90 },
+    "4015_lined_glove": { "label": "Fabric-lined natural rubber glove", "ratio": 0.55 }
+  },
+  "verdict_decision_table": [
+    {
+      "rule_id": "CASE_1_WDPA_OVERLAP",
+      "wdpa_overlap": true,
+      "jrc_2020_forest": "ANY",
+      "post_2020_loss": "ANY",
+      "permit_condition": "ANY",
+      "verdict": "RED",
+      "ui_label": "Not ready yet: inside protected forest"
+    },
+    {
+      "rule_id": "CASE_2_2020_FOREST_CLEARED",
+      "wdpa_overlap": false,
+      "jrc_2020_forest": true,
+      "post_2020_loss": "GT_ZERO",
+      "permit_condition": "ANY",
+      "verdict": "RED",
+      "ui_label": "Not ready yet: forest clearing after 2020"
+    },
+    {
+      "rule_id": "CASE_3_UNVERIFIED_POST_2020_LOSS",
+      "wdpa_overlap": false,
+      "jrc_2020_forest": false,
+      "post_2020_loss": "GT_ZERO",
+      "permit_condition": "NO_PERMIT",
+      "verdict": "RED",
+      "ui_label": "Not ready yet: permit needed for post-2020 clearing"
+    },
+    {
+      "rule_id": "CASE_4_RP_REPLANTING_REVIEW",
+      "wdpa_overlap": false,
+      "jrc_2020_forest": false,
+      "post_2020_loss": "GT_ZERO",
+      "permit_condition": "VALID_RP_MATCHING_WINDOW",
+      "verdict": "AMBER",
+      "ui_label": "Needs a quick review: replanting"
+    },
+    {
+      "rule_id": "CASE_5_POST_2020_NP_ON_FOREST",
+      "wdpa_overlap": false,
+      "jrc_2020_forest": true,
+      "post_2020_loss": "ZERO",
+      "permit_condition": "NP_AFTER_2020",
+      "verdict": "RED",
+      "ui_label": "Not ready yet: new planting on 2020 forest"
+    },
+    {
+      "rule_id": "CASE_6_POST_2020_NP_NON_FOREST",
+      "wdpa_overlap": false,
+      "jrc_2020_forest": false,
+      "post_2020_loss": "ZERO",
+      "permit_condition": "NP_AFTER_2020",
+      "verdict": "GREEN",
+      "ui_label": "Forest-free. Ready to keep selling."
+    },
+    {
+      "rule_id": "CASE_7_PRE_CUTOFF_CLEAN",
+      "wdpa_overlap": false,
+      "jrc_2020_forest": "ANY",
+      "post_2020_loss": "ZERO",
+      "permit_condition": "PRE_2020_OR_TIER1_TIER2_VALID",
+      "verdict": "GREEN",
+      "ui_label": "Forest-free. Ready to keep selling."
+    },
+    {
+      "rule_id": "CASE_8_PAPERWORK_OR_BOUNDARY_REVIEW",
+      "wdpa_overlap": false,
+      "jrc_2020_forest": false,
+      "post_2020_loss": "ZERO",
+      "permit_condition": "TIER3_OR_AREA_GAP_15_TO_30",
+      "verdict": "AMBER",
+      "ui_label": "Needs a quick review: paperwork or boundary"
+    }
+  ]
+}

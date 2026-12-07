@@ -1,0 +1,47 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all access by default.
+    // All compliance writes go strictly through authenticated FastAPI (firebase-admin).
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Authenticated tenant may read ONLY their own workspace metadata and batches/plots/ledger.
+    // Direct client writes remain denied so server-side validation, sign-off locks,
+    // and immutability of APPROVED batches can never be bypassed from the browser.
+    match /workspaces/{tenantUid} {
+      allow read: if request.auth != null && request.auth.uid == tenantUid;
+      allow write: if false;
+
+      match /batches/{batchId} {
+        allow read: if request.auth != null && request.auth.uid == tenantUid;
+        allow write: if false;
+
+        match /plots/{plotId} {
+          allow read: if request.auth != null && request.auth.uid == tenantUid;
+          allow write: if false;
+        }
+      }
+
+      match /annual_ledger/{ledgerId} {
+        allow read: if request.auth != null && request.auth.uid == tenantUid;
+        allow write: if false;
+      }
+    }
+
+    // Satellite cache and system telemetry are strictly server-only.
+    match /satellite_cache/{docId} {
+      allow read, write: if false;
+    }
+
+    match /system_telemetry/{document=**} {
+      allow read, write: if false;
+    }
+
+    match /api_usage_logs/{docId} {
+      allow read, write: if false;
+    }
+  }
+}

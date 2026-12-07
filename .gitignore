@@ -1,0 +1,59 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*firebase-adminsdk*.json
+*credentials*.json
+
+# External GIS Data (WDPA non-redistribution licence - NEVER commit!)
+backend/data/*
+!backend/data/README.md
+!backend/data/.gitkeep
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+*.fgb
+*.gpkg
+
+# Databases & Local Caches
+*.db
+*.sqlite
+*.sqlite3
+!backend/app/data/kb_fts.db
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Next.js / Frontend
+node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+.turbo/
+.vercel/
+.firebase/
+*.tsbuildinfo
+
+# Logs & Temp Files
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.commit-msg.tmp
+tmp/
+.DS_Store
+Thumbs.db
