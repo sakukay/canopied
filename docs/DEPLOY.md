@@ -139,7 +139,7 @@ gcloud run deploy $SERVICE_NAME `
   --region $REGION `
   --service-account $RUN_SA_EMAIL `
   --allow-unauthenticated `
-  --memory 2Gi `
+  --memory 4Gi `
   --cpu 2 `
   --cpu-boost `
   --timeout 300 `
