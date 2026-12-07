@@ -31,8 +31,8 @@
   2. Invoke `validate_runtime_security()` eagerly in `create_app()` and also disallow `AUTH_MODE=test` when `ENVIRONMENT=staging` (target: Issue #9).
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review:** Set `[tool.ruff] line-length = 120` in `pyproject.toml` so pre-existing `backend/tests/test_guard.py` assertions (up to 113 chars) pass `ruff check backend` cleanly without modifying the protected guard test suite.
-- **Auto-decided, pending review:** Pinned `next` and `eslint-config-next` to `15.5.29` (with `outputFileTracingRoot` scoped to `frontend/`) and loaded `Noto_Sans_Sinhala`, `Noto_Sans_Tamil`, and `JetBrains_Mono` as variable Google Fonts to resolve a `next/font/google` build error encountered on `15.3.2`.
+- **Approved (1A):** Set `[tool.ruff] line-length = 120` in `pyproject.toml` so pre-existing `backend/tests/test_guard.py` assertions (up to 113 chars) pass `ruff check backend` cleanly without modifying the protected guard test suite.
+- **Approved (2A):** Pinned `next` and `eslint-config-next` to `15.5.29` (with `outputFileTracingRoot` scoped to `frontend/`) and loaded `Noto_Sans_Sinhala`, `Noto_Sans_Tamil`, and `JetBrains_Mono` as variable Google Fonts to resolve a `next/font/google` build error encountered on `15.3.2`.
 
 ## Proposed Spec / FRD Changes
 - None.
