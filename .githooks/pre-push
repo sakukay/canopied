@@ -1,0 +1,37 @@
+#!/usr/bin/env sh
+# Shared pre-push hook (enable via: git config core.hooksPath .githooks)
+# Prevents accidental direct pushes to develop or main by non-lead accounts.
+
+python - <<'PY'
+import hashlib
+import subprocess
+import sys
+
+ALLOWED_EMAIL_HASHES = {
+    "8c876893426726a22a9f3972f523bec9a1c75dea2e4ea4dc97ad3d8fd5fefbe6",
+}
+PROTECTED_REFS = {"refs/heads/develop", "refs/heads/main"}
+
+email = subprocess.check_output(
+    ["git", "config", "user.email"], text=True
+).strip().lower()
+email_hash = hashlib.sha256(email.encode("utf-8")).hexdigest()
+
+for line in sys.stdin:
+    parts = line.strip().split()
+    if len(parts) < 3:
+        continue
+    remote_ref = parts[2]
+    if remote_ref in PROTECTED_REFS and email_hash not in ALLOWED_EMAIL_HASHES:
+        print(
+            f"PUSH BLOCKED: Direct pushes to {remote_ref} are restricted to the project lead.",
+            file=sys.stderr,
+        )
+        print(
+            "Create a feature branch instead (e.g., git checkout -b feat/my-change) and open a Pull Request.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+sys.exit(0)
+PY
