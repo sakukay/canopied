@@ -289,3 +289,39 @@ def test_real_sri_lanka_hdx_and_wdpa_strtree_under_5ms() -> None:
     assert swapped.in_sri_lanka is False
     assert swapped.is_swapped_coords is True
     assert swapped.latency_ms < 5.0
+
+
+def test_nearby_wdpa_reserves_overlay_endpoint(tmp_path: Path) -> None:
+    gis_dir = _build_synthetic_gis_dir(tmp_path)
+    idx = GISIndex.from_data_dir(gis_dir)
+
+    fc = idx.get_nearby_wdpa_geojson(80.46, 6.41, radius_km=15.0, max_features=20)
+    assert fc["type"] == "FeatureCollection"
+    assert fc["attribution"] == "UNEP-WCMC and IUCN, WDPA"
+    assert len(fc["features"]) == 1
+    assert fc["features"][0]["properties"]["name"] == "Sinharaja Forest Reserve"
+
+    with pytest.raises(ValueError):
+        idx.get_nearby_wdpa_geojson(float("nan"), 6.41)
+
+    settings = Settings(_env_file=None, environment="test", auth_mode="test")
+    app = create_app(settings=settings, repo=InMemoryFirestoreRepository(), gis_index=idx)
+    with TestClient(app) as client:
+        ok_resp = client.get("/api/v1/plot/nearby-reserves?lat=6.41&lon=80.46&radius_km=15")
+        assert ok_resp.status_code == 200
+        body = ok_resp.json()
+        assert body["attribution"] == "UNEP-WCMC and IUCN, WDPA"
+        assert len(body["features"]) == 1
+
+        bad_resp = client.get("/api/v1/plot/nearby-reserves?lat=6.41&lon=80.46&radius_km=99")
+        assert bad_resp.status_code == 422
+
+    app_no_gis = create_app(settings=settings, repo=InMemoryFirestoreRepository(), gis_index=None)
+    with TestClient(app_no_gis) as client_no_gis:
+        empty_resp = client_no_gis.get("/api/v1/plot/nearby-reserves?lat=6.41&lon=80.46")
+        assert empty_resp.status_code == 200
+        assert empty_resp.json() == {
+            "type": "FeatureCollection",
+            "attribution": "UNEP-WCMC and IUCN, WDPA",
+            "features": [],
+        }

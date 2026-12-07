@@ -1,3 +1,7 @@
+export type LanguageCode = "en" | "si" | "ta";
+export type VerdictType = "GREEN" | "AMBER" | "RED";
+export type LegalityTier = 1 | 2 | 3;
+
 export interface HealthResponse {
   status: string;
   app_name: string;
@@ -9,21 +13,456 @@ export interface HealthResponse {
   gis_loaded: boolean;
 }
 
+export interface PointGeometry {
+  type: "Point";
+  coordinates: [number, number];
+}
+
+export interface PolygonGeometry {
+  type: "Polygon";
+  coordinates: number[][][];
+}
+
+export interface MultiPolygonGeometry {
+  type: "MultiPolygon";
+  coordinates: number[][][][];
+}
+
+export type GeoJsonGeometry = PointGeometry | PolygonGeometry | MultiPolygonGeometry;
+
+export interface ExtractedField {
+  value: string | number | null;
+  confidence: number;
+  needs_review: boolean;
+}
+
+export interface GnCentroid {
+  gn_division: string;
+  ds_division: string;
+  district: string;
+  province: string;
+  adm4_pcode: string;
+  center_lat: number;
+  center_lon: number;
+}
+
+export interface DocumentIntakeResult {
+  fields: Record<string, ExtractedField>;
+  low_confidence_fields: string[];
+  legality_tier: LegalityTier;
+  detected_language: string;
+  badge_text: string;
+  deed_arp_formatted: string | null;
+  deed_area_ha: number | null;
+  gn_centroid: GnCentroid | null;
+  degraded: boolean;
+  degraded_reason: string | null;
+  model_used: string | null;
+  latency_ms: number;
+}
+
+export interface PlotAuditRequest {
+  geometry: GeoJsonGeometry;
+  declared_area_ha?: number | null;
+  auto_repair_geometry?: boolean;
+  deed_arp?: string | null;
+  acres?: number | null;
+  roods?: number | null;
+  perches?: number | null;
+  deed_district?: string | null;
+  deed_gn?: string | null;
+  owner_name?: string | null;
+  permit_code?: string | null;
+  permit_owner_name?: string | null;
+  rdd_reference_id?: string | null;
+  legality_tier: LegalityTier;
+  language: LanguageCode;
+  include_ai_explanation?: boolean;
+  bypass_satellite_cache?: boolean;
+}
+
+export interface ExplainedVerdict {
+  verdict: VerdictType;
+  rule_id: string;
+  ui_label: string;
+  reasons: string[];
+  rule_pack_id: string;
+  explanation_text: string;
+  photo_observation_note: string | null;
+}
+
+export interface GeometryIssue {
+  code: string;
+  severity: "ERROR" | "WARNING";
+  message: string;
+}
+
+export interface GeometryValidationResult {
+  valid: boolean;
+  geometry_type: string | null;
+  normalized_geometry: GeoJsonGeometry | null;
+  geometry_hash: string | null;
+  area_ha: number | null;
+  declared_area_ha: number | null;
+  effective_area_ha: number | null;
+  centroid_lon: number | null;
+  centroid_lat: number | null;
+  is_swapped_coords: boolean;
+  is_blank_point_trap: boolean;
+  was_self_intersecting: boolean;
+  auto_repaired: boolean;
+  requires_polygon: boolean;
+  errors: GeometryIssue[];
+  warnings: GeometryIssue[];
+}
+
+export interface AreaComparisonResult {
+  deed_ha: number;
+  gps_ha: number;
+  diff_ha: number;
+  diff_pct: number;
+  status: VerdictType;
+  message: string;
+}
+
+export interface DecodedPermit {
+  raw_code: string;
+  valid: boolean;
+  year: number | null;
+  cycle: number | null;
+  permit_type: "NP" | "RP" | null;
+  range_code: string | null;
+  land_class: "S" | "E" | null;
+  land_class_label: "Smallholder" | "Estate" | null;
+  district_code: string | null;
+  district_name: string | null;
+  serial: string | null;
+  rdd_reference_id: string | null;
+  is_post_cutoff: boolean | null;
+  verification_notice: string;
+  error: string | null;
+}
+
+export type CheckStatus = "MATCH" | "WARN" | "MISMATCH" | "NOT_PROVIDED";
+
+export interface FourWayConsistencyResult {
+  owner_vs_permit_name: CheckStatus;
+  deed_vs_gps_area: CheckStatus;
+  deed_vs_hdx_location: CheckStatus;
+  permit_vs_hdx_district: CheckStatus;
+  area_comparison: AreaComparisonResult | null;
+  overall_status: VerdictType;
+  notes: string[];
+  verification_notice: string;
+}
+
+export interface HDXLookupResult {
+  in_sri_lanka: boolean;
+  is_swapped_coords: boolean;
+  province: string | null;
+  district: string | null;
+  ds_division: string | null;
+  gn_division: string | null;
+  gn_name_si: string | null;
+  gn_name_ta: string | null;
+  adm4_pcode: string | null;
+  center_lat: number | null;
+  center_lon: number | null;
+  error_code: string | null;
+  message: string;
+  latency_ms: number;
+}
+
+export interface WDPAReserveMatch {
+  site_id: string | null;
+  name: string;
+  designation: string | null;
+  iucn_category: string | null;
+}
+
+export interface WDPACheckResult {
+  wdpa_overlap: boolean;
+  deterministic_verdict: "RED" | null;
+  overlapping_reserves: WDPAReserveMatch[];
+  nearest_reserve_name: string | null;
+  nearest_reserve_designation: string | null;
+  nearest_reserve_km: number | null;
+  within_buffer_3km: boolean;
+  message: string;
+  latency_ms: number;
+}
+
+export interface SatelliteCheckResult {
+  provider: string;
+  geometry_hash: string;
+  status: "ok" | "degraded_timeout" | "degraded_cloud" | "degraded_error";
+  cache_hit: boolean;
+  latency_ms: number;
+  jrc_2020_forest: boolean | null;
+  jrc_2020_forest_fraction: number | null;
+  post_2020_loss_ha: number | null;
+  loss_year: number | null;
+  hansen_loss_ha: number | null;
+  radd_alert_count: number;
+  radd_alert_ha: number;
+  radd_latest_year: number | null;
+  radd_coverage_available: boolean;
+  thumb_2020_url: string | null;
+  thumb_2026_url: string | null;
+  window_2020: string;
+  window_2026: string;
+  cloud_pct_2020: number | null;
+  cloud_pct_2026: number | null;
+  cloud_fallback: boolean;
+  cloud_fallback_note: string | null;
+  degraded: boolean;
+  degraded_reason: string | null;
+  datasets: string[];
+  cached_at: string | null;
+}
+
+export interface RRISLCapacitySummary {
+  area_ha: number;
+  normal_annual_capacity_kg: number;
+  ceiling_annual_capacity_kg: number;
+  national_avg_min_kg_ha: number;
+  national_avg_max_kg_ha: number;
+}
+
+export interface FixCard {
+  language: LanguageCode;
+  verdict: VerdictType;
+  rule_id: string;
+  headline: string;
+  summary: string;
+  steps: string[];
+  whatsapp_text: string;
+  watermark_notice: string;
+}
+
+export interface ChecklistItem {
+  step_number: number;
+  title: string;
+  detail: string;
+  responsible_office: string;
+}
+
+export interface RC123Checklist {
+  form_code: "RC123";
+  language: LanguageCode;
+  title: string;
+  subtitle: string;
+  prefilled_fields: Record<string, string | number | null>;
+  checklist_items: ChecklistItem[];
+  printable_summary: string;
+  whatsapp_text: string;
+  disclaimer: string;
+}
+
+export interface KBCitation {
+  doc_source: string;
+  section_ref: string;
+  snippet: string;
+}
+
+export interface TraceStep {
+  step_id: string;
+  level: 1 | 2 | 3;
+  agent: string;
+  tool: string;
+  status: "ok" | "warning" | "blocked" | "degraded" | "skipped";
+  title: string;
+  summary: string;
+  latency_ms: number;
+  details: Record<string, unknown>;
+}
+
+export interface PlotAuditResult {
+  verdict: ExplainedVerdict;
+  geometry: GeometryValidationResult;
+  arp: AreaComparisonResult | null;
+  deed_area_ha: number | null;
+  permit: DecodedPermit | null;
+  consistency: FourWayConsistencyResult | null;
+  hdx: HDXLookupResult | null;
+  wdpa: WDPACheckResult | null;
+  satellite: SatelliteCheckResult | null;
+  rrisl_capacity: RRISLCapacitySummary | null;
+  intake: DocumentIntakeResult | null;
+  fix_card: FixCard;
+  rc123_checklist: RC123Checklist | null;
+  citations: KBCitation[];
+  trace_steps: TraceStep[];
+  watermarked_notice: string;
+}
+
+export interface ReserveFeatureProperties {
+  site_id: string | null;
+  name: string;
+  designation: string | null;
+  iucn_category: string | null;
+}
+
+export interface ReserveFeature {
+  type: "Feature";
+  properties: ReserveFeatureProperties;
+  geometry: GeoJsonGeometry;
+}
+
+export interface ReserveFeatureCollection {
+  type: "FeatureCollection";
+  attribution: string;
+  features: ReserveFeature[];
+}
+
+export class ApiError extends Error {
+  status: number;
+  detail: string;
+
+  constructor(status: number, detail: string) {
+    super(detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+export const ALLOWED_DOCUMENT_MIMES = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+]);
+
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000/api/v1";
+
+async function parseErrorDetail(response: Response, fallback: string): Promise<string> {
+  try {
+    const data = (await response.json()) as { detail?: unknown };
+    if (typeof data.detail === "string" && data.detail.trim()) {
+      return data.detail.trim();
+    }
+  } catch {
+    // Ignore non-JSON error responses.
+  }
+  return fallback;
+}
 
 export async function fetchHealth(): Promise<HealthResponse> {
   const response = await fetch(`${API_BASE_URL}/health`, {
     method: "GET",
-    headers: {
-      Accept: "application/json",
-    },
+    headers: { Accept: "application/json" },
     cache: "no-store",
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Health check failed with status ${response.status}`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as HealthResponse;
+}
+
+export async function intakeDocument(
+  file: File,
+  options?: {
+    language?: LanguageCode;
+    legalityTierHint?: LegalityTier;
+    signal?: AbortSignal;
+  },
+): Promise<DocumentIntakeResult> {
+  if (file.size <= 0) {
+    throw new ApiError(400, "Selected file is empty.");
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new ApiError(413, "File exceeds the 5 MB RAM-only upload limit.");
+  }
+  const normalizedMime = (file.type || "").split(";")[0].trim().toLowerCase();
+  if (normalizedMime && !ALLOWED_DOCUMENT_MIMES.has(normalizedMime)) {
+    throw new ApiError(
+      415,
+      "Unsupported file type. Please choose a JPEG, PNG, WebP, or PDF document.",
+    );
+  }
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("language", options?.language ?? "en");
+  if (options?.legalityTierHint) {
+    formData.append("legality_tier_hint", String(options.legalityTierHint));
+  }
+
+  const response = await fetch(`${API_BASE_URL}/plot/intake-document`, {
+    method: "POST",
+    body: formData,
+    signal: options?.signal,
   });
 
   if (!response.ok) {
-    throw new Error(`Health check failed with status ${response.status}`);
+    const detail = await parseErrorDetail(
+      response,
+      `Document check failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
   }
 
-  return (await response.json()) as HealthResponse;
+  return (await response.json()) as DocumentIntakeResult;
+}
+
+export async function auditPlot(
+  payload: PlotAuditRequest,
+  signal?: AbortSignal,
+): Promise<PlotAuditResult> {
+  const response = await fetch(`${API_BASE_URL}/plot/audit`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Plot audit failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  return (await response.json()) as PlotAuditResult;
+}
+
+export async function fetchNearbyReserves(
+  lat: number,
+  lon: number,
+  radiusKm = 15,
+  signal?: AbortSignal,
+): Promise<ReserveFeatureCollection> {
+  const params = new URLSearchParams({
+    lat: lat.toFixed(6),
+    lon: lon.toFixed(6),
+    radius_km: String(Math.min(25, Math.max(1, radiusKm))),
+  });
+
+  const response = await fetch(`${API_BASE_URL}/plot/nearby-reserves?${params.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    signal,
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Nearby reserve lookup failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  return (await response.json()) as ReserveFeatureCollection;
 }
