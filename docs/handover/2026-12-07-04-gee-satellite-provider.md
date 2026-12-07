@@ -32,9 +32,9 @@
   - Scoped Point cache storage keys by computed buffer radius when `declared_area_ha` is supplied so differing point areas do not collide while keeping canonical `geometry_hash`.
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1A — Issue #4):** Used a 6-hour (`21600 s`) `satellite_cache_ttl_seconds` default alongside a bounded 256-entry L1 LRU cache in front of Cloud Firestore `satellite_cache` so repeat checks stay `<1 ms` (`<50 ms` requirement) and GEE thumbnail URLs stay fresh.
-- **Auto-decided, pending review (2A — Issue #4):** Guarded `projects/radar-wur/raddalert/v1` with `ee.Algorithms.If(size.gt(0), ..., 0)` and `UMD/hansen/global_forest_change_2025_v1_13` as the post-2020 loss source because live Sri Lanka inspection showed zero `radd_alert` tiles currently published over Sri Lanka.
-- **Auto-decided, pending review (3A — Issue #4):** Scoped `Point` cache keys with `_r{radius}m` only when `declared_area_ha` is explicitly supplied, preventing buffer-radius collisions across different point areas while keeping `Polygon`/`MultiPolygon` keys identical to `satellite_cache/{geometry_hash}`.
+- **Approved (1A — Issue #4):** Used a 6-hour (`21600 s`) `satellite_cache_ttl_seconds` default alongside a bounded 256-entry L1 LRU cache in front of Cloud Firestore `satellite_cache` so repeat checks stay `<1 ms` (`<50 ms` requirement) and GEE thumbnail URLs stay fresh.
+- **Approved (2A — Issue #4):** Guarded `projects/radar-wur/raddalert/v1` with `ee.Algorithms.If(size.gt(0), ..., 0)` and `UMD/hansen/global_forest_change_2025_v1_13` as the post-2020 loss source because live Sri Lanka inspection showed zero `radd_alert` tiles currently published over Sri Lanka.
+- **Approved (3A — Issue #4):** Scoped `Point` cache keys with `_r{radius}m` only when `declared_area_ha` is explicitly supplied, preventing buffer-radius collisions across different point areas while keeping `Polygon`/`MultiPolygon` keys identical to `satellite_cache/{geometry_hash}`.
 
 ## Proposed Spec / FRD Changes
 - None.
