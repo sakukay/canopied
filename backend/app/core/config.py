@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     gemini_vision_model: str = ""
     gemini_explainer_model: str = ""
     gemini_atlas_model: str = ""
+    gemini_timeout_seconds: float = 20.0
+    max_upload_bytes: int = 5 * 1024 * 1024
 
     # Satellite provider
     satellite_provider: str = "gee"
@@ -59,6 +61,7 @@ class Settings(BaseSettings):
     # Local git-ignored GIS directory (relative paths resolve against backend/)
     gis_data_dir: str = "./data"
     load_gis_on_startup: bool = True
+    kb_fts_db_path: str = "./app/data/kb_fts.db"
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -74,6 +77,14 @@ class Settings(BaseSettings):
     def resolved_gis_data_dir(self) -> Path:
         """Resolve GIS data directory relative to backend/ when not absolute."""
         raw = Path(self.gis_data_dir)
+        if raw.is_absolute():
+            return raw
+        return (REPO_ROOT / "backend" / raw).resolve()
+
+    @property
+    def resolved_kb_fts_db_path(self) -> Path:
+        """Resolve read-only SQLite FTS5 knowledge base path relative to backend/."""
+        raw = Path(self.kb_fts_db_path)
         if raw.is_absolute():
             return raw
         return (REPO_ROOT / "backend" / raw).resolve()

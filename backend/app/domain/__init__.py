@@ -34,6 +34,13 @@ from app.domain.pii import (
     redact_pii,
     redact_pii_in_text,
 )
+from app.domain.remediation import (
+    ChecklistItem,
+    FixCard,
+    RC123Checklist,
+    build_fix_card,
+    build_rc123_checklist,
+)
 from app.domain.rrisl import (
     NARCheckResult,
     RRISLYieldResult,
@@ -52,9 +59,11 @@ from app.domain.verdict import (
 
 __all__ = [
     "AreaComparisonResult",
+    "ChecklistItem",
     "DecodedPermit",
     "ExplainedVerdict",
     "FeatureCollectionValidationResult",
+    "FixCard",
     "FourWayConsistencyResult",
     "GISIndex",
     "GeometryIssue",
@@ -62,12 +71,15 @@ __all__ = [
     "HDXLookupResult",
     "NARCheckResult",
     "PIIRedactingLogFilter",
+    "RC123Checklist",
     "RRISLYieldResult",
     "VerdictInput",
     "VerdictResult",
     "WDPACheckResult",
     "WDPAReserveMatch",
     "attach_explanation",
+    "build_fix_card",
+    "build_rc123_checklist",
     "check_four_way_consistency",
     "check_nar_requirement",
     "compare_deed_vs_gps_area",

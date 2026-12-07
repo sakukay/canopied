@@ -1,12 +1,14 @@
-fastapi==0.115.12
+fastapi==0.165.2
 uvicorn[standard]==0.34.0
 pydantic==2.14.4
 pydantic-settings==2.8.1
 python-dotenv==1.1.0
+python-multipart==0.0.34
 firebase-admin==6.7.0
 google-cloud-firestore==2.20.1
 httpx==0.28.1
 google-genai==3.7.0
+google-adk==2.16.0
 earthengine-api==1.7.55
 shapely==2.2.0
 pyproj==3.8.0
