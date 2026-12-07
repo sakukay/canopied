@@ -1,8 +1,8 @@
 # Current Handover Pointer
 
-- **Latest Slice File:** `docs/handover/2026-12-07-05-adk-pipeline-kb.md`
-- **Active Branch:** `develop` (PR #17 merged; ready for Issue #6)
-- **Current Driver:** Builder (Shift 5 complete)
-- **Next GitHub Issue:** `#6` (`feat/6-vertical-slice-check`) - Day 1 `/check` proof-of-life (merge-by Mon 7 Dec 23:00)
-- **Schedule Status:** On track (Issue #5 3-level ADK pipeline, RAM-only vision intake, Tier 3 RC123 & FTS5 KB merged to `develop` ahead of Day 2 window)
-- **Pending Human Review:** None (Issue #5 auto-decisions 1A, 2A & 3A approved)
+- **Latest Slice File:** `docs/handover/2026-12-07-06-vertical-slice-check.md`
+- **Active Branch:** `develop` (PR #18 merged; ready for Issue #7)
+- **Current Driver:** Builder (Shift 6 complete)
+- **Next GitHub Issue:** `#7` (`feat/7-route-b-design-pwa-i18n`) - Route B design system, PWA manifest/SW & trilingual i18n (Day 2, Tue 8 Dec)
+- **Schedule Status:** On track (Issue #6 Day 1 `/check` proof-of-life merged to `develop` before 23:00 deadline)
+- **Pending Human Review:** `1A` (`GET /api/v1/plot/nearby-reserves` bounded simplified WDPA overlay) and `2A` (full `messages/*.json`, PWA & `IndexedDB` scoped to Issues `#7` & `#8`) in `docs/handover/2026-12-07-06-vertical-slice-check.md`
