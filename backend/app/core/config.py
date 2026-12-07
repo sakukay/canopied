@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     gee_project_id: str | None = None
     gee_service_account_email: str | None = None
     gee_service_account_key_path: str | None = None
+    gee_timeout_seconds: float = 15.0
+    gee_max_concurrency: int = 5
+    gee_cloud_fallback_threshold_pct: float = 80.0
+    gee_jrc_forest_fraction_threshold: float = 0.05
+    satellite_cache_ttl_seconds: int = 21600
 
     # Firebase Admin & Cloud Firestore
     firebase_project_id: str | None = None

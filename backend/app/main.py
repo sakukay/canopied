@@ -17,6 +17,7 @@ from app.db.firestore_repo import FirestoreRepository, build_firestore_repo
 from app.domain.gis_index import GISIndex
 from app.domain.pii import PIIRedactingLogFilter
 from app.domain.rule_pack import load_rule_pack
+from app.services.satellite_gateway import SatelliteProvider, build_satellite_provider
 
 logger = logging.getLogger(__name__)
 
@@ -32,17 +33,23 @@ def create_app(
     settings: Settings | None = None,
     repo: FirestoreRepository | None = None,
     gis_index: GISIndex | None = None,
+    satellite_provider: SatelliteProvider | None = None,
 ) -> FastAPI:
     """Construct configured FastAPI application instance."""
     _install_pii_log_filter()
     resolved_settings = settings or get_settings()
     resolved_repo = repo or build_firestore_repo(resolved_settings)
+    resolved_satellite_provider = satellite_provider or build_satellite_provider(
+        resolved_settings,
+        resolved_repo,
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         validate_runtime_security(resolved_settings)
         application.state.settings = resolved_settings
         application.state.repo = resolved_repo
+        application.state.satellite_provider = resolved_satellite_provider
         application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
         if gis_index is not None:
             application.state.gis_index = gis_index
@@ -68,6 +75,7 @@ def create_app(
     )
     application.state.settings = resolved_settings
     application.state.repo = resolved_repo
+    application.state.satellite_provider = resolved_satellite_provider
     application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
     application.state.gis_index = gis_index
     application.state.gis_loaded = gis_index.is_loaded if gis_index is not None else False
