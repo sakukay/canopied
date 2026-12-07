@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import time
 import zipfile
 from pathlib import Path
@@ -14,7 +15,7 @@ from pydantic import BaseModel, ConfigDict
 from pyproj import Geod
 from shapely import make_valid
 from shapely.errors import GEOSException
-from shapely.geometry import Point, shape
+from shapely.geometry import Point, box, mapping, shape
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import nearest_points
 from shapely.strtree import STRtree
@@ -389,3 +390,67 @@ class GISIndex:
                 "center_lon": rec["center_lon"],
             }
         return None
+
+    def get_nearby_wdpa_geojson(
+        self,
+        lon: float,
+        lat: float,
+        *,
+        radius_km: float = 15.0,
+        max_features: int = 20,
+        simplify_tolerance: float = 0.0005,
+    ) -> dict[str, Any]:
+        """Return bounded, simplified nearby WDPA reserve polygons as a GeoJSON FeatureCollection."""
+        if not (math.isfinite(lon) and -180.0 <= lon <= 180.0):
+            raise ValueError("Longitude must be finite and between -180 and 180.")
+        if not (math.isfinite(lat) and -90.0 <= lat <= 90.0):
+            raise ValueError("Latitude must be finite and between -90 and 90.")
+
+        clamped_radius = max(1.0, min(25.0, float(radius_km)))
+        clamped_max = max(1, min(25, int(max_features)))
+        attribution = "UNEP-WCMC and IUCN, WDPA"
+
+        if self.wdpa_tree is None:
+            return {
+                "type": "FeatureCollection",
+                "attribution": attribution,
+                "features": [],
+            }
+
+        deg = clamped_radius / 111.0
+        search_box = box(lon - deg, lat - deg, lon + deg, lat + deg)
+        center_pt = Point(lon, lat)
+        idxs = self.wdpa_tree.query(search_box, predicate="intersects")
+
+        ranked: list[tuple[float, int]] = []
+        for raw_idx in idxs:
+            idx = int(raw_idx)
+            dist = float(center_pt.distance(self.wdpa_geoms[idx]))
+            ranked.append((dist, idx))
+        ranked.sort(key=lambda item: item[0])
+
+        features: list[dict[str, Any]] = []
+        for _, idx in ranked[:clamped_max]:
+            rec = self.wdpa_meta[idx]
+            geom = self.wdpa_geoms[idx]
+            simplified = geom.simplify(simplify_tolerance, preserve_topology=True)
+            if simplified.is_empty:
+                simplified = geom
+            features.append(
+                {
+                    "type": "Feature",
+                    "properties": {
+                        "site_id": rec.get("site_id"),
+                        "name": rec.get("name") or "Protected Area",
+                        "designation": rec.get("desig_eng"),
+                        "iucn_category": rec.get("iucn_cat"),
+                    },
+                    "geometry": mapping(simplified),
+                }
+            )
+
+        return {
+            "type": "FeatureCollection",
+            "attribution": attribution,
+            "features": features,
+        }

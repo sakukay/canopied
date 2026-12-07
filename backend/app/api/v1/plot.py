@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import io
 from collections.abc import AsyncGenerator, AsyncIterator
-from typing import Literal, cast
+from typing import Any, Literal, cast
 
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 from starlette.datastructures import FormData, Headers, UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
@@ -272,6 +272,29 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
             result = result.model_copy(update={"gn_centroid": centroid})
 
     return result
+
+
+@router.get("/nearby-reserves")
+async def get_nearby_reserves(
+    request: Request,
+    lat: float = Query(..., ge=-90.0, le=90.0),
+    lon: float = Query(..., ge=-180.0, le=180.0),
+    radius_km: float = Query(default=15.0, ge=1.0, le=25.0),
+) -> dict[str, Any]:
+    """Return bounded, simplified WDPA reserve polygons near a coordinate for map overlay."""
+    gis_index: GISIndex | None = getattr(request.app.state, "gis_index", None)
+    if gis_index is None:
+        return {
+            "type": "FeatureCollection",
+            "attribution": "UNEP-WCMC and IUCN, WDPA",
+            "features": [],
+        }
+    return gis_index.get_nearby_wdpa_geojson(
+        lon,
+        lat,
+        radius_km=radius_km,
+        max_features=20,
+    )
 
 
 @router.post("/audit", response_model=PlotPipelineResult)
