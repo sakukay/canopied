@@ -25,8 +25,8 @@
 - Non-blocking `should_fix` note: `download_gis_from_gcs` in `backend/app/services/gis_bootstrap.py:155` uses case-sensitive `.removeprefix("gs://")` while `Settings.normalized_gis_gcs_bucket` handles it case-insensitively; safe as-is for runtime and noted for optional cleanup in a future slice.
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review:** Added `BACKEND_DIR` path anchoring in `backend/app/core/config.py` and `AliasChoices("cors_origins", "cors_allow_origins")` so both existing `CORS_ORIGINS` and `CORS_ALLOW_ORIGINS` env vars work inside Cloud Run without breaking `.env.example` or existing tests.
-- **Auto-decided, pending review:** Supported optional `.geojson.gz` HDX ADM4 objects in `backend/app/services/gis_bootstrap.py` and documented gzipping `lka_admin4.geojson` in `docs/DEPLOY.md` to reduce private GCS cold-start download size from ~312 MB to ~55 MB.
+- **Approved (1A — Issue #20):** Added `BACKEND_DIR` path anchoring in `backend/app/core/config.py` and `AliasChoices("cors_origins", "cors_allow_origins")` so both existing `CORS_ORIGINS` and `CORS_ALLOW_ORIGINS` env vars work inside Cloud Run without breaking `.env.example` or existing tests.
+- **Approved (2A — Issue #20):** Supported optional `.geojson.gz` HDX ADM4 objects in `backend/app/services/gis_bootstrap.py` and documented gzipping `lka_admin4.geojson` in `docs/DEPLOY.md` to reduce private GCS cold-start download size from ~312 MB to ~55 MB.
 
 ## Proposed Spec / FRD Changes
 - None.
