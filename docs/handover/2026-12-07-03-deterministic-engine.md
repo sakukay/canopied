@@ -27,9 +27,9 @@
   - Re-validated repaired geometries after 6-decimal rounding (`geometry.py`) and guarded multi-GN intersection calls against unvalidated input geometries (`gis_index.py`).
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1A — Issue #3):** Pinned `pyproj==3.8.0` in `backend/requirements.txt` for WGS84 geodesic area and buffer distance calculations.
-- **Auto-decided, pending review (2A — Issue #3):** Added a static 2-letter Sri Lankan district code map (`DISTRICT_CODE_MAP`) in `backend/app/domain/permit.py` (supporting `KL`, `KG`, `RT`/`RP`, `GL`, `MT`, etc.) to cross-check voluntary RDD permit codes against HDX district names.
-- **Auto-decided, pending review (3A — Issue #3):** Skipped automatic `backend/data/` loading in `create_app()` when `environment == "test"` unless an explicit `gis_index` is passed, keeping unit tests fast and CI-compatible where `backend/data/` is absent.
+- **Approved (1A — Issue #3):** Pinned `pyproj==3.8.0` in `backend/requirements.txt` for WGS84 geodesic area and buffer distance calculations.
+- **Approved (2A — Issue #3):** Added a static 2-letter Sri Lankan district code map (`DISTRICT_CODE_MAP`) in `backend/app/domain/permit.py` (supporting `KL`, `KG`, `RT`/`RP`, `GL`, `MT`, etc.) to cross-check voluntary RDD permit codes against HDX district names.
+- **Approved (3A — Issue #3):** Skipped automatic `backend/data/` loading in `create_app()` when `environment == "test"` unless an explicit `gis_index` is passed, keeping unit tests fast and CI-compatible where `backend/data/` is absent.
 
 ## Proposed Spec / FRD Changes
 - None.
