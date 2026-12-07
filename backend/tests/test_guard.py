@@ -54,11 +54,16 @@ class TestGuardHook(unittest.TestCase):
             res = run_guard("read_file", {"Path": str(REPO_ROOT / name)})
             self.assertEqual(res.get("decision"), "deny", f"Expected deny for {name}")
 
-    def test_denies_protected_spec_and_hook_edits(self) -> None:
+    def test_force_asks_on_protected_spec_edits_and_denies_hook_edits(self) -> None:
         for rel in [
             "AGENTS.md",
             "docs/FRD.md",
             "docs/product-decisions.md",
+        ]:
+            res = run_guard("edit_file", {"Path": str(REPO_ROOT / rel)})
+            self.assertEqual(res.get("decision"), "force_ask", f"Expected force_ask editing {rel}")
+
+        for rel in [
             ".agents/hooks/guard.py",
             ".githooks/commit-msg",
         ]:
@@ -135,7 +140,7 @@ class TestGuardHook(unittest.TestCase):
             "git checkout -b feat/1-vertical-slice",
             'git commit -m "feat(gis): add deterministic WDPA overlap check (#3)"',
             "git push -u origin feat/3-gis-engine",
-            "gh pr merge 3 --squash --delete-branch",
+            "gh pr merge 3 --squash",
             "pytest backend/tests",
             "ruff check backend",
             "pnpm lint",
