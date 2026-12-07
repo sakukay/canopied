@@ -27,8 +27,8 @@
   2. Configure an explicit bounded HTTP timeout when initializing/calling Earth Engine in `GEESatelliteProvider` (Issue #4).
 
 ## Auto-Decided, Pending Review
-- **2A (Issue #2):** Pinned `pydantic==2.14.4` in `backend/requirements.txt` because `google-genai==3.7.0` requires `pydantic>=2.12.5,<3.0.0`.
-- **2B (Issue #2):** Applied `.unmask(0)` to `JRC/GFC2020/V4` (`Map` band) before `reduceRegion` because live inspection confirmed `JRC/GFC2020/V4` is an `IMAGE` asset whose non-forest pixels are masked (`{'Map': None}` without `.unmask(0)`, `0` on Kalutara and `1` on Sinharaja with `.unmask(0)`).
+- **Approved (1A — Issue #2):** Pinned `pydantic==2.14.4` in `backend/requirements.txt` because `google-genai==3.7.0` requires `pydantic>=2.12.5,<3.0.0`.
+- **Approved (2A — Issue #2):** Applied `.unmask(0)` to `JRC/GFC2020/V4` (`Map` band) before `reduceRegion` because live inspection confirmed `JRC/GFC2020/V4` is an `IMAGE` asset whose non-forest pixels are masked (`{'Map': None}` without `.unmask(0)`, `0` on Kalutara and `1` on Sinharaja with `.unmask(0)`). Carry this `.unmask(0)` handling forward into Issue `#4` (`GEESatelliteProvider`).
 
 ## Proposed Spec / FRD Changes
 - None.
