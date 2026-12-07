@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
@@ -13,14 +14,27 @@ from app.api.v1.workspace import router as workspace_router
 from app.core.auth import validate_runtime_security
 from app.core.config import Settings, get_settings
 from app.db.firestore_repo import FirestoreRepository, build_firestore_repo
+from app.domain.gis_index import GISIndex
+from app.domain.pii import PIIRedactingLogFilter
 from app.domain.rule_pack import load_rule_pack
+
+logger = logging.getLogger(__name__)
+
+
+def _install_pii_log_filter() -> None:
+    """Attach PIIRedactingLogFilter once to the app logger and root handlers."""
+    for target in (logging.getLogger(), logging.getLogger("uvicorn.error")):
+        if not any(isinstance(flt, PIIRedactingLogFilter) for flt in target.filters):
+            target.addFilter(PIIRedactingLogFilter())
 
 
 def create_app(
     settings: Settings | None = None,
     repo: FirestoreRepository | None = None,
+    gis_index: GISIndex | None = None,
 ) -> FastAPI:
     """Construct configured FastAPI application instance."""
+    _install_pii_log_filter()
     resolved_settings = settings or get_settings()
     resolved_repo = repo or build_firestore_repo(resolved_settings)
 
@@ -30,7 +44,21 @@ def create_app(
         application.state.settings = resolved_settings
         application.state.repo = resolved_repo
         application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
-        application.state.gis_loaded = False
+        if gis_index is not None:
+            application.state.gis_index = gis_index
+            application.state.gis_loaded = gis_index.is_loaded
+        elif resolved_settings.load_gis_on_startup and resolved_settings.environment != "test":
+            try:
+                loaded_index = GISIndex.from_data_dir(resolved_settings.resolved_gis_data_dir)
+                application.state.gis_index = loaded_index
+                application.state.gis_loaded = loaded_index.is_loaded
+            except FileNotFoundError as exc:
+                logger.warning("Local GIS datasets unavailable on startup: %s", exc)
+                application.state.gis_index = None
+                application.state.gis_loaded = False
+        else:
+            application.state.gis_index = None
+            application.state.gis_loaded = False
         yield
 
     application = FastAPI(
@@ -41,7 +69,8 @@ def create_app(
     application.state.settings = resolved_settings
     application.state.repo = resolved_repo
     application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
-    application.state.gis_loaded = False
+    application.state.gis_index = gis_index
+    application.state.gis_loaded = gis_index.is_loaded if gis_index is not None else False
 
     application.add_middleware(
         CORSMiddleware,

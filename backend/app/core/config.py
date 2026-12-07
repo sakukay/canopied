@@ -53,6 +53,7 @@ class Settings(BaseSettings):
 
     # Local git-ignored GIS directory (relative paths resolve against backend/)
     gis_data_dir: str = "./data"
+    load_gis_on_startup: bool = True
 
     @property
     def cors_origin_list(self) -> list[str]:
