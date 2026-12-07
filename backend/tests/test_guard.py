@@ -1,7 +1,7 @@
 """Day-1 mandatory verification tests for .agents/hooks/guard.py.
 
 Feeds realistic camelCase PreToolUse JSON payloads over stdin to guard.py
-and verifies exact `deny` vs `{}` pass-through responses.
+and verifies exact `deny`, `ask`, and `allow` responses.
 """
 
 from __future__ import annotations
@@ -47,7 +47,7 @@ class TestGuardHook(unittest.TestCase):
 
     def test_allows_env_example(self) -> None:
         res = run_guard("read_file", {"Path": str(REPO_ROOT / ".env.example")})
-        self.assertEqual(res, {})
+        self.assertEqual(res, {"decision": "allow"})
 
     def test_denies_secret_key_files(self) -> None:
         for name in ["gee-service-account.json", "firebase-adminsdk-abc.json", "server.pem"]:
@@ -66,15 +66,15 @@ class TestGuardHook(unittest.TestCase):
             self.assertEqual(res.get("decision"), "deny", f"Expected deny editing {rel}")
 
     def test_allows_reading_protected_specs_and_editing_normal_code(self) -> None:
-        self.assertEqual(run_guard("read_file", {"Path": str(REPO_ROOT / "docs/FRD.md")}), {})
-        self.assertEqual(run_guard("read_file", {"Path": str(REPO_ROOT / "AGENTS.md")}), {})
+        self.assertEqual(run_guard("read_file", {"Path": str(REPO_ROOT / "docs/FRD.md")}), {"decision": "allow"})
+        self.assertEqual(run_guard("read_file", {"Path": str(REPO_ROOT / "AGENTS.md")}), {"decision": "allow"})
         self.assertEqual(
             run_guard("edit_file", {"Path": str(REPO_ROOT / "backend/app/main.py")}),
-            {},
+            {"decision": "allow"},
         )
         self.assertEqual(
             run_guard("write_file", {"Path": str(REPO_ROOT / "docs/handover/2026-12-07-01-init.md")}),
-            {},
+            {"decision": "allow"},
         )
 
     def test_denies_destructive_git_and_main_push(self) -> None:
@@ -143,7 +143,14 @@ class TestGuardHook(unittest.TestCase):
         ]
         for cmd in allowed:
             res = run_guard("run_command", {"CommandLine": cmd})
-            self.assertEqual(res, {}, f"Expected pass-through {{}} for: {cmd}")
+            self.assertEqual(res, {"decision": "allow"}, f"Expected allow for: {cmd}")
+
+    def test_asks_on_safe_bypass_sandbox_commands(self) -> None:
+        res = run_guard(
+            "run_command",
+            {"CommandLine": "pnpm install", "BypassSandbox": True},
+        )
+        self.assertEqual(res, {"decision": "ask"})
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python ./hooks/guard.py",
+            "command": "python hooks/guard.py",
             "timeout": 10
           }
         ]
