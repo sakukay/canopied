@@ -3,10 +3,12 @@
 Tracks every intentional or pending visual difference compared to approved Route B baselines in `docs/design-reference/`.
 
 ## Approved Deviations (Do Not Re-Flag in `design-check`)
-*(None yet — populated after Route B baselines are approved in Issue #7.)*
+*(Populated once human review confirms any approved deviation from the baseline captures.)*
 
 ## Pending Review
-*(Builder logs provisional visual choices here during autonomous slices.)*
+- **Route B Baseline Captures (Issue #7):** 7 baseline screenshots (`welcome-desktop-1440.png`, `welcome-mobile-390.png`, `check-mobile-390.png`, `check-desktop-1440.png`, `watch-empty-desktop-1440.png`, `watch-desktop-1440.png`, `watch-mobile-390.png`) saved to `docs/design-reference/` for lead visual sign-off.
+- **Route B `/watch` Auth & Sample Shell (Issue #7):** `/watch` renders a Sign In / Create Account modal preview and labeled `Sample data` batches (`Clean batch`, `Near a rainforest`, `Replanted plots`) pending live Firebase JWT enforcement (Issue #9) and live Firestore/GEE batch execution (Issue #10).
 
 ## Known Gaps
-*(Intentional deferred visual items or cut-line adjustments.)*
+- **`prefers-reduced-motion` runtime emulation in headless verification:** `globals.css` enforces `@media (prefers-reduced-motion: reduce)` CSS rules, while the headless `webview_browser` driver does not expose `page.emulateMedia()` at runtime.
+- **Live 50-plot benchmark table in `How it works & accuracy` modal:** Modal currently states that live benchmark telemetry wires in Issue #12 (`GET /api/v1/system/benchmark`) rather than displaying static placeholder numbers.

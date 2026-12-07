@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useImperativeHandle, useRef, useState } from "react";
 import { AlertTriangle, Camera, CheckCircle2, FileText, ShieldCheck } from "lucide-react";
 import { BRAND } from "@/config/brand";
 import {
@@ -10,28 +10,21 @@ import {
   type LegalityTier,
   intakeDocument,
 } from "@/lib/api";
+import { getMessages, interpolate } from "@/lib/i18n";
+
+export interface DeedUploadHandle {
+  triggerPicker: () => void;
+}
 
 interface DeedUploadCardProps {
+  ref?: React.Ref<DeedUploadHandle>;
   language: LanguageCode;
   legalityTier: LegalityTier;
   onIntakeComplete: (result: DocumentIntakeResult) => void;
 }
 
-const FIELD_LABELS: Record<string, string> = {
-  acres: "Acres",
-  roods: "Roods",
-  perches: "Perches",
-  district: "District",
-  gn_division: "Village / GN division",
-  owner_name: "Owner name",
-  permit_number: "RDD permit code",
-  replanting_year: "Replanting year",
-  rdd_reference_id: "RDD reference ID",
-  owner_nic_masked: "Masked NIC",
-  phone_masked: "Masked phone",
-};
-
 export default function DeedUploadCard({
+  ref,
   language,
   legalityTier,
   onIntakeComplete,
@@ -41,6 +34,28 @@ export default function DeedUploadCard({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [intakeResult, setIntakeResult] = useState<DocumentIntakeResult | null>(null);
+
+  useImperativeHandle(ref, () => ({
+    triggerPicker: () => {
+      inputRef.current?.click();
+    },
+  }));
+
+  const m = getMessages(language);
+
+  const fieldLabels: Record<string, string> = {
+    acres: m.check.acresLabel,
+    roods: m.check.roodsLabel,
+    perches: m.check.perchesLabel,
+    district: m.check.districtLabel,
+    gn_division: m.check.gnLabel,
+    owner_name: m.check.ownerLabel,
+    permit_number: m.check.permitLabel,
+    replanting_year: "Replanting year",
+    rdd_reference_id: m.check.rddRefLabel,
+    owner_nic_masked: "Masked NIC",
+    phone_masked: "Masked phone",
+  };
 
   async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -63,7 +78,7 @@ export default function DeedUploadCard({
       } else if (err instanceof Error) {
         setErrorMsg(err.message);
       } else {
-        setErrorMsg("Could not read the document right now. You can type details below.");
+        setErrorMsg(m.check.deedDegraded);
       }
     } finally {
       setIsReading(false);
@@ -82,12 +97,8 @@ export default function DeedUploadCard({
             <Camera className="h-5 w-5" aria-hidden="true" />
           </span>
           <div className="flex flex-col gap-0.5">
-            <h3 className="text-[15px] font-medium text-ink-primary">
-              Snap or upload deed / permit photo
-            </h3>
-            <p className="text-xs leading-[18px] text-ink-secondary">
-              JPEG, PNG, WebP, or PDF up to 5 MB. Processed in server RAM only and discarded immediately.
-            </p>
+            <h3 className="text-[15px] font-medium text-ink-primary">{m.check.deedTitle}</h3>
+            <p className="text-xs leading-[18px] text-ink-secondary">{m.check.deedSubtitle}</p>
           </div>
         </div>
 
@@ -98,7 +109,7 @@ export default function DeedUploadCard({
           capture="environment"
           onChange={handleFileChange}
           className="sr-only"
-          aria-label="Upload deed or permit photo"
+          aria-label={m.check.deedTitle}
         />
 
         <button
@@ -108,12 +119,14 @@ export default function DeedUploadCard({
           className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle disabled:opacity-60"
         >
           <FileText className="h-4 w-4 text-atlas" aria-hidden="true" />
-          <span>{isReading ? "Reading paper..." : "Snap or Choose File"}</span>
+          <span>{isReading ? m.check.deedReading : m.check.deedChoose}</span>
         </button>
       </div>
 
       {fileName && !isReading && (
-        <p className="text-xs text-ink-muted">Selected file: {fileName}</p>
+        <p className="text-xs text-ink-muted">
+          {m.check.deedSelected}: {fileName}
+        </p>
       )}
 
       {isReading && (
@@ -124,7 +137,7 @@ export default function DeedUploadCard({
           <div className="h-4 w-48 animate-pulse rounded bg-border" />
           <div className="h-3 w-full animate-pulse rounded bg-border" />
           <p className="text-xs text-ink-secondary">
-            {BRAND.assistantName} is reading your deed in RAM and masking NIC numbers...
+            {interpolate(m.check.deedReadingNote, { assistant: BRAND.assistantName })}
           </p>
         </div>
       )}
@@ -156,13 +169,13 @@ export default function DeedUploadCard({
               )}
               <span>
                 {intakeResult.degraded
-                  ? "Document reader unavailable right now. Please enter fields below."
-                  : `Filled by ${BRAND.assistantName}. Please check.`}
+                  ? m.check.deedDegraded
+                  : interpolate(m.check.deedFilled, { assistant: BRAND.assistantName })}
               </span>
             </span>
             <span className="inline-flex items-center gap-1 text-xs">
               <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>RAM-only, NIC masked</span>
+              <span>{m.check.deedPrivacyTag}</span>
             </span>
           </div>
 
@@ -180,9 +193,9 @@ export default function DeedUploadCard({
 
           {intakeResult.low_confidence_fields.length > 0 && (
             <p className="text-xs leading-[18px] text-review-ink">
-              Needs manual check (low confidence):{" "}
+              {m.check.deedLowConfPrefix}:{" "}
               {intakeResult.low_confidence_fields
-                .map((key) => FIELD_LABELS[key] || key)
+                .map((key) => fieldLabels[key] || key)
                 .join(", ")}
             </p>
           )}
