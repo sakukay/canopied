@@ -27,8 +27,8 @@
 - Applied all 4 non-blocking `should_fix` refinements (`5 MB` map upload size guard in `geo.ts`, `getGeometryCenter` for polygon reserve overlays and A-R-P `fieldBadge` labels in `PlotCheckClient.tsx`, and DOM `textContent` tooltip element in `PlotMap.tsx`), then re-ran `ruff`, `72/72 pytest`, `pnpm typecheck/lint/build`, and hygiene checks cleanly.
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1A — Issue #6):** Added a read-only `GET /api/v1/plot/nearby-reserves` endpoint (`radius_km` clamped `1.0..25.0`, `max_features=20`, topology-preserved simplified WDPA polygons with `UNEP-WCMC and IUCN, WDPA` attribution) so `/check` renders protected reserve boundaries around the active plot without exposing bulk WDPA datasets.
-- **Auto-decided, pending review (2A — Issue #6):** Kept the full static `frontend/messages/{en,si,ta}.json` dictionary expansion for secondary `/check` labels, PWA manifest/Service Worker, and `IndexedDB` offline queue scoped to Issues `#7` and `#8` as planned in `docs/MILESTONES.md`.
+- **Approved (1A — Issue #6):** Added a read-only `GET /api/v1/plot/nearby-reserves` endpoint (`radius_km` clamped `1.0..25.0`, `max_features=20`, topology-preserved simplified WDPA polygons with `UNEP-WCMC and IUCN, WDPA` attribution) so `/check` renders protected reserve boundaries around the active plot without exposing bulk WDPA datasets. Include under per-IP rate limiting in Issue `#9`.
+- **Approved (2A — Issue #6):** Kept the full static `frontend/messages/{en,si,ta}.json` dictionary expansion for secondary `/check` labels, PWA manifest/Service Worker, and `IndexedDB` offline queue scoped to Issues `#7` and `#8` as planned in `docs/MILESTONES.md`.
 
 ## Proposed Spec / FRD Changes
 - None.
