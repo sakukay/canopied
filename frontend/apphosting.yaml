@@ -10,7 +10,7 @@ runConfig:
 
 env:
   - variable: NEXT_PUBLIC_API_BASE_URL
-    value: https://REPLACE-WITH-CLOUD-RUN-SERVICE-URL/api/v1
+    value: https://canopied-api-gi24uzk5ma-el.a.run.app/api/v1
     availability:
       - BUILD
       - RUNTIME
