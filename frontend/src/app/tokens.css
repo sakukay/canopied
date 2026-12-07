@@ -1,0 +1,39 @@
+@theme {
+  --color-*: initial;
+
+  /* Neutral Daylight Surfaces */
+  --color-canvas: #F7F8F6;
+  --color-surface: #FFFFFF;
+  --color-surface-subtle: #EEF1EC;
+  --color-border: #D6DDD5;
+  --color-border-strong: #B4C0B3;
+
+  /* Typography Ink */
+  --color-ink-primary: #111C16;
+  --color-ink-secondary: #43534A;
+  --color-ink-muted: #5C6D63;
+
+  /* Brand Botanical Primary Accent */
+  --color-brand: #14532D;
+  --color-brand-hover: #0F3F22;
+  --color-brand-soft: #E8F3EC;
+
+  /* Assistant Accent */
+  --color-atlas: #0F4C5C;
+  --color-atlas-soft: #ECFEFF;
+
+  /* Semantic Status */
+  --color-pass-ink: #14532D;
+  --color-pass-bg: #ECFDF3;
+  --color-pass-border: #86EFAC;
+
+  --color-review-ink: #854D0E;
+  --color-review-bg: #FEFCE8;
+  --color-review-border: #FCD34D;
+
+  --color-block-ink: #991B1B;
+  --color-block-bg: #FEF2F2;
+  --color-block-border: #FCA5A5;
+
+  --color-white: #FFFFFF;
+}
