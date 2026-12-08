@@ -429,8 +429,8 @@ export default function PlotCheckClient() {
     }
   }
 
-  function handleIntakeComplete(intake: DocumentIntakeResult) {
-    const nextFilled = new Set<string>();
+  function handleIntakeComplete(intake: DocumentIntakeResult, extraFilled?: Set<string>) {
+    const nextFilled = new Set<string>(extraFilled);
     const fields = intake.fields;
 
     if (fields.owner_name?.value) {
@@ -485,11 +485,12 @@ export default function PlotCheckClient() {
   }
 
   function handleAtlasAssistResponse(response: AtlasAssistResponse) {
+    const mergedFilled = new Set(filledFields);
     for (const action of response.ui_actions) {
       if (action.type === "FILL_FORM") {
         const fields = action.payload.fields as Record<string, unknown> | undefined;
         if (fields && typeof fields === "object") {
-          const nextFilled = new Set(filledFields);
+          const nextFilled = new Set(mergedFilled);
           if (typeof fields.owner_name === "string" && fields.owner_name.trim()) {
             setOwnerName(fields.owner_name.trim());
             nextFilled.add("owner_name");
@@ -525,6 +526,7 @@ export default function PlotCheckClient() {
           if (fields.legality_tier === 1 || fields.legality_tier === 2 || fields.legality_tier === 3) {
             setLegalityTier(fields.legality_tier);
           }
+          nextFilled.forEach((key) => mergedFilled.add(key));
           setFilledFields(nextFilled);
         }
         const rawLowConf = action.payload.low_confidence_fields;
@@ -554,7 +556,7 @@ export default function PlotCheckClient() {
     }
 
     if (response.intake && !response.intake.degraded) {
-      handleIntakeComplete(response.intake);
+      handleIntakeComplete(response.intake, mergedFilled);
     }
 
     if (response.audit_result) {

@@ -1,0 +1,83 @@
+{
+  "suite_name": "Sri Lanka 50-Plot Ground-Truth EUDR Benchmark",
+  "rule_pack_id": "EUDR_SL_RUBBER_2026",
+  "rule_pack_version": "1.0.0",
+  "generated_at": "2026-12-08T10:04:21.163341+00:00",
+  "gis_mode": "real_hdx_wdpa_strtree",
+  "hdx_polygon_count": 14043,
+  "wdpa_polygon_count": 679,
+  "total_cases": 50,
+  "passed_cases": 50,
+  "failed_cases": 0,
+  "true_positives": 20,
+  "false_positives": 0,
+  "true_negatives": 30,
+  "false_negatives": 0,
+  "precision_pct": 100.0,
+  "recall_pct": 100.0,
+  "f1_pct": 100.0,
+  "exact_verdict_accuracy_pct": 100.0,
+  "math_error_rate_pct": 0.0,
+  "pii_leakage_rate_pct": 0.0,
+  "cross_tenant_isolation_pct": 100.0,
+  "avg_case_latency_ms": 0.259,
+  "p95_case_latency_ms": 0.898,
+  "gis_avg_latency_ms": 0.11,
+  "total_runtime_ms": 13.19,
+  "categories": [
+    {
+      "key": "clean_rubber",
+      "label": "Clean Rubber Plots",
+      "total": 20,
+      "passed": 20,
+      "failed": 0,
+      "expected_behavior": "GREEN compliance across 4 rubber districts",
+      "avg_latency_ms": 0.403
+    },
+    {
+      "key": "wdpa_encroachment",
+      "label": "Protected-Forest Encroachments",
+      "total": 8,
+      "passed": 8,
+      "failed": 0,
+      "expected_behavior": "RED (CASE_1_WDPA_OVERLAP) on WDPA reserves",
+      "avg_latency_ms": 0.231
+    },
+    {
+      "key": "rp_replanting",
+      "label": "Legitimate RP Replanting",
+      "total": 6,
+      "passed": 6,
+      "failed": 0,
+      "expected_behavior": "AMBER (CASE_4_RP_REPLANTING_REVIEW) rescue",
+      "avg_latency_ms": 0.236
+    },
+    {
+      "key": "unverified_clearing",
+      "label": "Unverified Clearing & Conversion",
+      "total": 4,
+      "passed": 4,
+      "failed": 0,
+      "expected_behavior": "RED on illegal clearing or 2020-forest NP",
+      "avg_latency_ms": 0.246
+    },
+    {
+      "key": "anti_laundering_ledger",
+      "label": "Anti-Laundering & Ledger Traps",
+      "total": 6,
+      "passed": 6,
+      "failed": 0,
+      "expected_behavior": "RRISL ceiling, ledger & NAR enforcement",
+      "avg_latency_ms": 0.054
+    },
+    {
+      "key": "geometry_privacy_traps",
+      "label": "Geometry, Coordinate & Privacy Traps",
+      "total": 6,
+      "passed": 6,
+      "failed": 0,
+      "expected_behavior": "4 ha/0.1 ha/swapped, NIC & isolation",
+      "avg_latency_ms": 0.048
+    }
+  ]
+}

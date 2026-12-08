@@ -9,8 +9,7 @@ Tracks every intentional or pending visual difference compared to approved Route
 - **Issue #11 `/check` Embedded Speak-or-Snap Action Bar (`AtlasSpeakSnapBar`, Approved 2026-12-08):** Replaced the static quick-start bar at the top of `/check` with the embedded Speak-or-Snap bar (`Speak` MediaRecorder RAM-only voice button, `Snap deed or permit`, `Map & paper help`, EN/SI/TA/Singlish/Tanglish input box, `Ask {assistant}`, 3 starter chips, inline cited reply + `See how {assistant} checked this` trace). Follows `tokens.css`, `>=48px` tap targets, zero floating bubble, zero emoji, zero long dashes, and `0` horizontal overflow at `390x844` (`375.2px <= 390px`) and `1440x900` (`1424.8px <= 1440px`).
 
 ## Pending Review
-*(None currently pending.)*
+- **Issue #12 Live `How it works & accuracy` Modal (`HowItWorksModal.tsx`):** Replaced the static placeholder notice in Section 2 with live `GET /api/v1/system/benchmark` telemetry (`50 / 50` scorecard, Precision/Recall/Math Errors/PII Leakage/Cross-Tenant Isolation tiles, 6-category breakdown table, live `EUDR_SL_RUBBER_2026` Rule-Pack tags, structured PDPA 2022 processors, and Phase 1/2/3 roadmap badges). Verified at `390x844` and `1440x900` with zero horizontal overflow, zero emoji, and zero long dashes.
 
 ## Known Gaps
 - **`prefers-reduced-motion` runtime emulation in headless verification:** `globals.css` enforces `@media (prefers-reduced-motion: reduce)` CSS rules, while the headless `webview_browser` driver does not expose `page.emulateMedia()` at runtime.
-- **Live 50-plot benchmark table in `How it works & accuracy` modal:** Modal currently states that live benchmark telemetry wires in Issue #12 (`GET /api/v1/system/benchmark`) rather than displaying static placeholder numbers.

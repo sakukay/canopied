@@ -69,7 +69,7 @@ function RailContent({
               key={cmd}
               type="button"
               onClick={() => onQuickCommand(cmd)}
-              className="min-h-[36px] rounded-[6px] border border-border bg-surface-subtle px-2.5 py-1 text-left text-xs font-medium text-ink-primary hover:border-border-strong"
+              className="min-h-[44px] rounded-[6px] border border-border bg-surface-subtle px-3 py-1.5 text-left text-xs font-medium text-ink-primary hover:border-border-strong"
             >
               {cmd}
             </button>

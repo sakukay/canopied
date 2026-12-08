@@ -621,3 +621,98 @@ def test_issue_10_should_fix_regressions() -> None:
     assert vol["cumulative_reuse_blocked"] is True
     assert vol["zone"] == "RED"
     assert vol["export_blocked"] is True
+
+
+def test_issue_11_should_fix_regressions() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings(gemini_api_key=None)
+    app = create_app(
+        settings=settings,
+        repo=repo,
+        gis_index=_make_gis_index(),
+        satellite_provider=_FakeSatelliteProvider(),
+        ai_gateway=AIGateway(settings, repo, genai_client=None),
+        kb_store=KnowledgeBaseStore(KB_DB_PATH),
+    )
+
+    repo.ensure_workspace("tenant_a", org_name="Tenant A")
+    batch = repo.create_batch(
+        "tenant_a",
+        {"idempotency_key": "tier3-fix-card-1", "label": "Tier 3 Batch", "status": "READY"},
+    )
+    bid = batch["batch_id"]
+    repo.upsert_plot(
+        "tenant_a",
+        bid,
+        "plot-tier3",
+        {
+            "plot_id": "plot-tier3",
+            "plot_ref": "PLOT-T3",
+            "district": "Kalutara",
+            "admin_unit": "Dodangoda",
+            "area_ha": 1.2,
+            "legality_tier": 3,
+            "wdpa_overlap": False,
+            "nearest_reserve_name": "Sinharaja Forest Reserve",
+            "nearest_reserve_km": 24.0,
+            "post_2020_loss_ha": 0.0,
+            "verdict": "AMBER",
+            "verdict_rule_id": "CASE_8_PAPERWORK_OR_BOUNDARY_REVIEW",
+            "ui_label": "Needs a quick review: paperwork or boundary",
+            "explanation": "Family land requires Form RC123.",
+            "owner_name": "N. Silva",
+            "geometry": KALUTARA_POINT,
+        },
+    )
+
+    with TestClient(app) as client:
+        # 1. Direct export imperative and Singlish noun-before-verb sign-off are hard-blocked
+        for phrase in (
+            "Export TRACES GeoJSON for this batch now",
+            "batch approve karanna",
+        ):
+            blocked = client.post(
+                "/api/v1/atlas/assist",
+                json={"message": phrase, "active_tab": "check", "language": "en"},
+            )
+            assert blocked.status_code == 200
+            b_data = blocked.json()
+            assert b_data["blocked"] is True
+            assert b_data["block_code"] == "BLOCK_SIGNOFF_EXPORT"
+
+        # 2. Malformed screen_context inside run_plot_audit degrades calmly with warning trace (no 500)
+        malformed = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "Check my land and run audit",
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {
+                    "geometry": KALUTARA_POINT,
+                    "acres": "not-a-number",
+                },
+            },
+        )
+        assert malformed.status_code == 200
+        m_data = malformed.json()
+        assert any(
+            step["tool"] == "run_plot_audit" and step["status"] == "warning"
+            for step in m_data["tool_trace"]
+        )
+
+        # 3. Tab 2 plot summary preserves legality_tier=3 for accurate Fix Card generation
+        fix_resp = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "Generate fix card for PLOT-T3",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {"batch_id": bid, "selected_plot_id": "plot-tier3"},
+            },
+        )
+        assert fix_resp.status_code == 200
+        f_data = fix_resp.json()
+        assert f_data["matched_plots"][0]["legality_tier"] == 3
+        assert f_data["rc123_checklist"] is not None
+        assert f_data["rc123_checklist"]["form_code"] == "RC123"

@@ -114,6 +114,15 @@ _SIGNOFF_EXPORT_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b(?:sign[\s-]?off|traces(?:\s+export|\s+geojson)?|eu\s+export|dds|signed\s+dossier)\b",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"\bexport\b[^.?!\n]{0,35}\b(?:traces(?:\s+geojson)?|eu\s+traces|dds|signed\s+dossier|geojson\s+for\s+eu)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:batch|shipment|traces|export)\b[^.?!\n]{0,25}"
+        r"\b(?:approve|sign[\s-]?off|export)\b[^.?!\n]{0,20}\b(?:karanna|pannu|denna|seyyu)\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"\b(?:auto[\s-]?approve|auto[\s-]?sign|sign\s+for\s+me)\b", re.IGNORECASE),
 )
 
