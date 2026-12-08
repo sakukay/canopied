@@ -60,6 +60,7 @@ import {
   subscribeAuthState,
   type AuthSessionUser,
 } from "@/lib/firebaseAuth";
+import { buildAtlasHistoryPayload } from "@/lib/atlasFormatting";
 import {
   BOM_PRESETS,
   deriveWatchdogAlerts,
@@ -68,9 +69,8 @@ import {
   type SampleScenarioId,
   type WatchPlotRecord,
 } from "@/lib/sampleWatchData";
-import AssistantInspectorRail, {
-  type InspectorRailResponse,
-} from "@/components/watch/AssistantInspectorRail";
+import type { AtlasChatTurn } from "@/components/ui/AtlasMessageThread";
+import AssistantInspectorRail from "@/components/watch/AssistantInspectorRail";
 import PlotInspectionModal from "@/components/watch/PlotInspectionModal";
 import WatchAuthGate from "@/components/watch/WatchAuthGate";
 import Modal from "@/components/ui/Modal";
@@ -173,8 +173,11 @@ export default function SupplyWatchClient() {
   const [selectedPlot, setSelectedPlot] = useState<WatchPlotRecord | null>(null);
 
   const [commandInput, setCommandInput] = useState("");
+  const [railComposerInput, setRailComposerInput] = useState("");
   const [railOpen, setRailOpen] = useState(false);
-  const [railResponse, setRailResponse] = useState<InspectorRailResponse | null>(null);
+  const [railTurns, setRailTurns] = useState<AtlasChatTurn[]>([]);
+  const [railLoading, setRailLoading] = useState(false);
+  const railTurnSeqRef = useRef(0);
 
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [watchdogLoading, setWatchdogLoading] = useState(false);
@@ -712,16 +715,51 @@ export default function SupplyWatchClient() {
     }
   }
 
-  async function runAssistantCommand(rawQuery: string, focusPlotId?: string) {
-    const query = rawQuery.trim() || "Scan for forest clearing";
+  function nextRailTurnId(prefix: string): string {
+    railTurnSeqRef.current += 1;
+    return `${prefix}-${railTurnSeqRef.current}`;
+  }
+
+  async function runAssistantCommand(
+    rawQuery: string,
+    focusPlotIdOrOptions?:
+      | string
+      | {
+          focusPlotId?: string;
+          attachment?: File | null;
+          audioBlob?: Blob | null;
+          audioMime?: string;
+        },
+  ): Promise<boolean> {
+    const opts =
+      typeof focusPlotIdOrOptions === "string"
+        ? { focusPlotId: focusPlotIdOrOptions }
+        : focusPlotIdOrOptions ?? {};
+    const attachment = opts.attachment ?? null;
+    const audioBlob = opts.audioBlob ?? null;
+    const audioMime = opts.audioMime ?? "audio/webm";
+    const trimmed = rawQuery.trim();
+    const query = trimmed || (!attachment && !audioBlob ? "Scan for forest clearing" : "");
+    const historyPayload = buildAtlasHistoryPayload(railTurns, 6);
+    const userTurnId = nextRailTurnId("watch-user");
+
     setRailOpen(true);
-    setRailResponse({
-      query,
-      summary: "",
-      blockedReason: null,
-      matchedPlots: [],
-      isLoading: true,
-    });
+    setRailTurns((prev) => [
+      ...prev,
+      {
+        id: userTurnId,
+        role: "user",
+        content: query,
+        attachment: attachment
+          ? {
+              name: attachment.name,
+              sizeBytes: attachment.size,
+              mimeType: attachment.type || "application/octet-stream",
+            }
+          : null,
+      },
+    ]);
+    setRailLoading(true);
 
     try {
       const idToken = await getCurrentIdToken();
@@ -729,14 +767,19 @@ export default function SupplyWatchClient() {
         throw new Error("Sign in to query the workspace assistant.");
       }
 
+      const ext = audioMime.includes("mp4") ? "mp4" : audioMime.includes("wav") ? "wav" : "webm";
       const res = await assistWithAtlas({
-        message: query,
+        message: query || null,
         activeTab: "watch",
         language: "en",
         idToken,
+        history: historyPayload,
+        documentFile: attachment,
+        audioFile: audioBlob,
+        audioFileName: audioBlob ? `voice-note.${ext}` : undefined,
         screenContext: {
           batch_id: batch?.isBackendSynced ? batch.id : null,
-          selected_plot_id: focusPlotId ?? selectedPlot?.id ?? null,
+          selected_plot_id: opts.focusPlotId ?? selectedPlot?.id ?? null,
           active_view: activeTab,
           plot_filter: plotFilter,
           is_sample: batch?.isSample ?? false,
@@ -805,59 +848,78 @@ export default function SupplyWatchClient() {
         };
       });
 
-      setRailResponse({
-        query,
-        summary: res.reply_text,
-        blockedReason: res.blocked ? res.reply_text : null,
-        matchedPlots: matchedRecords,
-        citations: res.citations,
-        toolTrace: res.tool_trace,
-        toolsCalled: res.tools_called,
-        isLoading: false,
+      setRailTurns((prev) => {
+        const updated = prev.map((t) =>
+          t.id === userTurnId && res.transcript ? { ...t, transcript: res.transcript } : t,
+        );
+        return [
+          ...updated,
+          {
+            id: nextRailTurnId("watch-assistant"),
+            role: "assistant",
+            content: res.reply_text,
+            blocked: res.blocked,
+            matchedPlots: matchedRecords,
+            citations: res.citations,
+            toolTrace: res.tool_trace,
+            fixCard: res.fix_card,
+            rc123Checklist: res.rc123_checklist,
+          },
+        ];
       });
+      return true;
     } catch (err) {
       // Deterministic offline preview fallback if sample batch is loaded without API connectivity
       const errMsg = err instanceof Error ? err.message : "Assistant request failed.";
       if (!batch) {
-        setRailResponse({
-          query,
-          summary:
-            "No batch is loaded yet. Choose a sample batch or upload supplier GeoJSON/CSV plots to inspect.",
-          blockedReason: null,
-          matchedPlots: [],
-          errorMessage: errMsg,
-          isLoading: false,
-        });
-        return;
+        setRailTurns((prev) => [
+          ...prev,
+          {
+            id: nextRailTurnId("watch-err"),
+            role: "assistant",
+            content:
+              "No batch is loaded yet. Choose a sample batch or upload supplier GeoJSON/CSV plots to inspect.",
+            matchedPlots: [],
+            errorMessage: errMsg,
+          },
+        ]);
+        return true;
       }
 
       const lower = query.toLowerCase();
       if (lower.includes("3 km") || lower.includes("sinharaja") || lower.includes("buffer")) {
         setPlotFilter("BUFFER_3KM");
         const matches = activePlots.filter((p) => p.nearestReserveKm <= 3.0 || p.wdpaOverlap);
-        setRailResponse({
-          query,
-          summary: `Filtered Forest map to ${matches.length} plot(s) within 3.0 km of protected reserves.`,
-          blockedReason: null,
-          matchedPlots: matches,
-          errorMessage: errMsg,
-          isLoading: false,
-        });
-        return;
+        setRailTurns((prev) => [
+          ...prev,
+          {
+            id: nextRailTurnId("watch-fallback"),
+            role: "assistant",
+            content: `Filtered Forest map to ${matches.length} plot(s) within 3.0 km of protected reserves.`,
+            matchedPlots: matches,
+            errorMessage: errMsg,
+          },
+        ]);
+        return true;
       }
 
       const flagged = activePlots.filter((p) => effectiveVerdict(p) !== "GREEN");
-      setRailResponse({
-        query,
-        summary:
-          flagged.length > 0
-            ? `${flagged[0].plotRef} is flagged ${effectiveVerdict(flagged[0])} by rule ${flagged[0].verdictRuleId}: ${flagged[0].explanation}`
-            : "All active plots in this batch pass deterministic EUDR and WDPA checks.",
-        blockedReason: null,
-        matchedPlots: flagged.slice(0, 3),
-        errorMessage: errMsg,
-        isLoading: false,
-      });
+      setRailTurns((prev) => [
+        ...prev,
+        {
+          id: nextRailTurnId("watch-fallback"),
+          role: "assistant",
+          content:
+            flagged.length > 0
+              ? `${flagged[0].plotRef} is flagged ${effectiveVerdict(flagged[0])} by rule ${flagged[0].verdictRuleId}: ${flagged[0].explanation}`
+              : "All active plots in this batch pass deterministic EUDR and WDPA checks.",
+          matchedPlots: flagged.slice(0, 3),
+          errorMessage: errMsg,
+        },
+      ]);
+      return true;
+    } finally {
+      setRailLoading(false);
     }
   }
 
@@ -865,7 +927,8 @@ export default function SupplyWatchClient() {
     setResetModalOpen(false);
     setWatchdogAlerts(null);
     setAlertsExpanded(false);
-    setRailResponse(null);
+    setRailTurns([]);
+    setRailComposerInput("");
     try {
       const idToken = await getCurrentIdToken();
       if (idToken) {
@@ -2132,10 +2195,27 @@ export default function SupplyWatchClient() {
         <AssistantInspectorRail
           open={railOpen}
           onClose={() => setRailOpen(false)}
-          response={railResponse}
+          turns={railTurns}
+          isLoading={railLoading}
+          composerValue={railComposerInput}
+          onComposerChange={setRailComposerInput}
+          onSendMessage={({ text, attachment }) =>
+            runAssistantCommand(text, { attachment })
+          }
+          onSendAudio={async (blob, mimeType) => {
+            const draft = railComposerInput.trim();
+            if (draft) {
+              setRailComposerInput("");
+            }
+            await runAssistantCommand(draft, { audioBlob: blob, audioMime: mimeType });
+          }}
           onQuickCommand={(cmd) => {
             setCommandInput(cmd);
             void runAssistantCommand(cmd);
+          }}
+          onClearChat={() => {
+            setRailTurns([]);
+            setRailComposerInput("");
           }}
           onSelectPlot={(plot) => setSelectedPlot(plot)}
         />

@@ -28,6 +28,7 @@ from app.domain.atlas_policy import (
     check_off_topic_request,
     detect_input_dialect,
     extract_deterministic_form_hints,
+    is_greeting_or_support_request,
     sanitize_reply_text,
     sanitize_ui_actions,
 )
@@ -75,6 +76,7 @@ class AtlasAssistResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     reply_text: str
+    transcript: str | None = None
     language: LanguageCode = "en"
     detected_language: str = "en"
     blocked: bool = False
@@ -104,6 +106,8 @@ class _AtlasRunContext:
     detected_dialect: str
     screen_context: dict[str, Any]
     tenant_uid: str | None
+    history: list[dict[str, str]] = field(default_factory=list)
+    transcript: str | None = None
     attachment_bytes: bytes | None = None
     attachment_mime: str | None = None
     attachment_kind: Literal["document", "audio"] | None = None
@@ -290,6 +294,8 @@ def _extract_village_candidate(message: str, gis_index: GISIndex | None) -> tupl
     for tok in tokens:
         if tok.lower() in skip:
             continue
+        if district_hint and tok.lower() == district_hint.lower():
+            continue
         exact = gis_index.find_gn_centroid(tok, district=district_hint)
         if exact is not None:
             return tok, district_hint
@@ -327,6 +333,87 @@ def _summarize_plot_for_response(plot: dict[str, Any]) -> dict[str, Any]:
             "removed_from_shipment": bool(plot.get("removed_from_shipment")),
             "trace_steps": plot.get("trace_steps") or [],
         }
+    )
+
+
+def _sanitize_history(raw_history: list[dict[str, Any]] | None) -> list[dict[str, str]]:
+    """Bound conversation history to <= 6 PII-masked turns of <= 500 chars each."""
+    if not raw_history:
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in raw_history[-6:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        content = item.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        masked = sanitize_reply_text(content)[:500].strip()
+        if masked:
+            cleaned.append({"role": role, "content": masked})
+    return cleaned
+
+
+def _build_support_greeting_reply(
+    *,
+    active_tab: Literal["check", "watch"],
+    language: LanguageCode,
+    assistant_name: str,
+) -> str:
+    """Return a structured, grounded trilingual support reply for greetings or general help requests."""
+    if language == "si":
+        if active_tab == "watch":
+            return (
+                f"**{assistant_name} සැපයුම් සහ වනාන්තර නිරීක්ෂණ සහාය**\n"
+                "- **සිතියම් පෙරහන:** `Sinharaja සිට 3 km ඇතුළත ඉඩම් පෙන්වන්න` වැනි විමසුමක් අසන්න.\n"
+                "- **වනාන්තර පරීක්ෂාව:** `Scan for forest clearing` මගින් කණ්ඩායම පරීක්ෂා කරන්න.\n"
+                "- **EUDR නීති:** EU අත්පොතේ වගන්ති සහ පිටු උපුටා දැක්වීම් සමඟ පැහැදිලි කිරීම් ලබාගන්න."
+            )
+        return (
+            f"**{assistant_name} ඔබට උදව් කිරීමට සූදානම්**\n"
+            "- **ඔප්පුව හෝ බලපත්‍රය කියවන්න:** ඡායාරූපයක් හෝ PDF එකක් අමුණා පෝරම ක්ෂේත්‍ර RAM තුළ පුරවන්න.\n"
+            "- **ගම සොයන්න:** `Dodangoda` වැනි ග්‍රාම නිලධාරී වසමක් සඳහන් කර සිතියම මධ්‍යගත කරන්න.\n"
+            "- **EUDR හා RC123 මගපෙන්වීම:** හෙක්ටයාර 4 මායිම් නීතිය හෝ පවුලේ ඉඩම් සඳහා RC123 ගැන අසන්න."
+        )
+    if language == "ta":
+        if active_tab == "watch":
+            return (
+                f"**{assistant_name} விநியோகம் மற்றும் காடு கண்காணிப்பு உதவி**\n"
+                "- **வரைபட வடிகட்டி:** `Sinharaja 3 km` எல்லைக்குள் உள்ள நிலங்களைக் காட்டக் கேளுங்கள்.\n"
+                "- **காடு கண்காணிப்பு:** `Scan for forest clearing` மூலம் தொகுப்பைச் சரிபார்க்கவும்.\n"
+                "- **EUDR விதிகள்:** EU கையேடு மேற்கோள்களுடன் தெளிவான விளக்கங்களைப் பெறுங்கள்."
+            )
+        return (
+            f"**{assistant_name} உதவத் தயாராக உள்ளது**\n"
+            "- **பத்திரம் அல்லது அனுமதியைப் படிக்க:** புகைப்படம் அல்லது PDF இணைத்து RAM-இல் புலங்களை நிரப்பவும்.\n"
+            "- **கிராமத்தைக் கண்டறிய:** உங்கள் கிராமம் அல்லது மாவட்டத்தின் பெயரைச் சொல்லி வரைபடத்தை மையப்படுத்தவும்.\n"
+            "- **EUDR மற்றும் RC123 உதவி:** 4 ஹெக்டேர் எல்லை விதி அல்லது குடும்ப நில RC123 குறித்து கேளுங்கள்."
+        )
+    if active_tab == "watch":
+        return (
+            f"**{assistant_name} is ready to help with Supply & Forest Watch:**\n"
+            "- **Filter & inspect plots:** Ask `Show plots within 3 km of Sinharaja` or ask why a plot is flagged.\n"
+            "- **Run clearing sweep:** Ask `Scan for forest clearing` to check active batches.\n"
+            "- **Check EUDR rules:** Ask about 4 ha polygon rules, RRISL yields, or HS `NAR` requirements."
+        )
+    return (
+        f"**{assistant_name} is ready to help you check your rubber plot:**\n"
+        "- **Read a deed or permit:** Attach a photo or PDF in RAM to pre-fill form fields (NICs are masked).\n"
+        "- **Center on your village:** Type or speak your GN division or district "
+        "(for example, `Dodangoda, Kalutara`).\n"
+        "- **EUDR & Form RC123 guidance:** Ask about the **4.00 ha** polygon rule or family land without a deed."
+    )
+
+
+def _localized_voice_degraded_reply(language: LanguageCode, reason: str | None) -> str:
+    if language == "si":
+        return "හඬ පණිවිඩය පිටපත් කිරීමට නොහැකි විය. කරුණාකර නැවත කතා කරන්න හෝ ඔබේ ප්‍රශ්නය ටයිප් කරන්න."
+    if language == "ta":
+        return "குரல் பதிவை எழுத்தாக மாற்ற முடியவில்லை. தயவுசெய்து மீண்டும் பேசவும் அல்லது தட்டச்சு செய்யவும்."
+    return (
+        reason
+        or "Voice transcription could not process this audio clip. "
+        "Please try speaking again or type your message."
     )
 
 
@@ -461,6 +548,15 @@ def _build_deterministic_reply(
     elif run_ctx.fix_card is not None and not audit_res:
         parts.append(f"{run_ctx.fix_card.headline}. {run_ctx.fix_card.summary}")
 
+    if not parts and is_greeting_or_support_request(run_ctx.message):
+        parts.append(
+            _build_support_greeting_reply(
+                active_tab=run_ctx.active_tab,
+                language=lang,
+                assistant_name=assistant_name,
+            )
+        )
+
     if run_ctx.citations:
         refs = ", ".join(str(c.get("section_ref")) for c in run_ctx.citations[:2] if c.get("section_ref"))
         if refs:
@@ -472,17 +568,13 @@ def _build_deterministic_reply(
                 parts.append(f"Cited references: {refs}.")
 
     if not parts:
-        if lang == "si":
-            return (
-                f"{assistant_name} ඔබේ ඉඩම, ඔප්පු විස්තර, ග්‍රාම නිලධාරී වසම සහ EUDR නීති පරීක්ෂා කිරීමට සූදානම්ය."
-            )
-        if lang == "ta":
-            return (
-                f"{assistant_name} உங்கள் நிலம், பத்திர விவரம், கிராம சேவகர் பிரிவு மற்றும் EUDR விதிகளைச் சரிபார்க்கத் தயார்."
-            )
-        return f"{assistant_name} is ready to help check plot boundaries, deeds, RDD permits, and EUDR rules."
+        return _build_support_greeting_reply(
+            active_tab=run_ctx.active_tab,
+            language=lang,
+            assistant_name=assistant_name,
+        )
 
-    return " ".join(parts)
+    return "\n\n".join(parts) if len(parts) > 1 and "\n" in parts[0] else " ".join(parts)
 
 
 class _AtlasActionAgent(BaseAgent):
@@ -1167,8 +1259,12 @@ class AtlasAgentService:
         lower = msg.lower()
         hints = extract_deterministic_form_hints(msg)
 
-        # 1. Attachment intake (image, PDF, or audio voice note in RAM only)
-        if run_ctx.attachment_bytes is not None and run_ctx.attachment_mime:
+        # 1. Attachment intake (image or PDF document strictly in RAM; audio is transcribed before ADK)
+        if (
+            run_ctx.attachment_kind == "document"
+            and run_ctx.attachment_bytes is not None
+            and run_ctx.attachment_mime
+        ):
             await self._tool_parse_attached_document(run_ctx)
 
         # 2. Tab 1 Check workflow
@@ -1193,6 +1289,10 @@ class AtlasAgentService:
                 village_q, dist_hint = _extract_village_candidate(msg, self._gis_index)
                 if village_q:
                     self._tool_center_map_on_gn(run_ctx, village_q, dist_hint)
+            elif run_ctx.transcript and self._gis_index is not None:
+                village_q, dist_hint = _extract_village_candidate(msg, self._gis_index)
+                if village_q and self._gis_index.find_gn_centroid(village_q, district=dist_hint) is not None:
+                    self._tool_center_map_on_gn(run_ctx, village_q, dist_hint)
 
             # Run plot audit if explicitly requested
             if any(kw in lower for kw in ("run audit", "check my land", "audit plot", "check plot", "verify plot")):
@@ -1215,9 +1315,10 @@ class AtlasAgentService:
                 "oppuwa",
                 "kudumba",
                 "urudhi",
-                "help",
                 "checklist",
                 "what to do",
+                "paperwork",
+                "help me fix",
             )
             if tier_for_fix == 3 or any(kw in lower for kw in fix_kws):
                 rule_id = str(run_ctx.screen_context.get("last_rule_id") or "CASE_8_PAPERWORK_OR_BOUNDARY_REVIEW")
@@ -1313,6 +1414,7 @@ class AtlasAgentService:
             tool_results=run_ctx.tool_results,
             citations=run_ctx.citations,
             screen_context=run_ctx.screen_context,
+            history=run_ctx.history,
         )
         if not ai_res.used_fallback and ai_res.reply_text.strip():
             run_ctx.reply_text = ai_res.reply_text
@@ -1334,15 +1436,91 @@ class AtlasAgentService:
         language: LanguageCode = "en",
         screen_context: dict[str, Any] | None = None,
         tenant_uid: str | None = None,
+        history: list[dict[str, Any]] | None = None,
         attachment_bytes: bytes | None = None,
         attachment_mime: str | None = None,
         attachment_kind: Literal["document", "audio"] | None = None,
     ) -> AtlasAssistResponse:
-        """Execute embedded assistant request through hard-block gates and ADK tool session."""
+        """Execute embedded assistant request through audio transcription, hard-block gates, and ADK session."""
         safe_lang: LanguageCode = language if language in ("en", "si", "ta") else "en"
         clean_msg = redact_pii_in_text((message or "").strip())
+        safe_history = _sanitize_history(history)
+        transcript: str | None = None
+        pre_steps: list[TraceStep] = []
+        audio_detected_lang: str | None = None
+
+        # 0. Dedicated RAM-only audio transcription (kept separate from deed OCR)
+        if attachment_kind == "audio" and attachment_bytes is not None and attachment_mime:
+            audio_started = time.perf_counter()
+            audio_payload = attachment_bytes
+            audio_mime = attachment_mime
+            attachment_bytes = None
+            attachment_mime = None
+            try:
+                transcription = await self._ai_gateway.transcribe_audio(
+                    audio_payload,
+                    audio_mime,
+                    language=safe_lang,
+                )
+            finally:
+                del audio_payload
+
+            if transcription.degraded:
+                pre_steps.append(
+                    TraceStep(
+                        step_id="ATLAS_TRANSCRIBE_AUDIO",
+                        level=1,
+                        agent="atlas_action_agent",
+                        tool="transcribe_audio",
+                        status="degraded",
+                        title="RAM-Only Voice Transcription",
+                        summary=redact_pii_in_text(
+                            transcription.degraded_reason or "Voice transcription unavailable."
+                        ),
+                        latency_ms=_elapsed_ms(audio_started),
+                        details={"mime_type": audio_mime},
+                    )
+                )
+                if not clean_msg:
+                    return AtlasAssistResponse(
+                        reply_text=sanitize_reply_text(
+                            _localized_voice_degraded_reply(safe_lang, transcription.degraded_reason)
+                        ),
+                        transcript=None,
+                        language=safe_lang,
+                        detected_language=safe_lang,
+                        blocked=False,
+                        refused_off_topic=False,
+                        citations=[],
+                        ui_actions=[],
+                        tools_called=[],
+                        tool_trace=pre_steps,
+                        degraded=True,
+                        used_fallback=True,
+                    )
+            else:
+                transcript = sanitize_reply_text(transcription.transcript)
+                audio_detected_lang = transcription.detected_language
+                clean_msg = f"{clean_msg}\n{transcript}".strip() if clean_msg else transcript
+                pre_steps.append(
+                    TraceStep(
+                        step_id="ATLAS_TRANSCRIBE_AUDIO",
+                        level=1,
+                        agent="atlas_action_agent",
+                        tool="transcribe_audio",
+                        status="ok",
+                        title="RAM-Only Voice Transcription",
+                        summary=f"Transcribed speech in RAM (language={audio_detected_lang}).",
+                        latency_ms=_elapsed_ms(audio_started),
+                        details={"detected_language": audio_detected_lang},
+                    )
+                )
+
         detected = detect_input_dialect(clean_msg, safe_lang)
-        has_media = bool(attachment_bytes and attachment_mime)
+        if audio_detected_lang in {"si", "ta", "singlish", "tanglish"} and detected == safe_lang:
+            detected = audio_detected_lang
+
+        has_document = bool(attachment_kind == "document" and attachment_bytes and attachment_mime)
 
         # 1. Server-enforced hard blocks (never invent GPS, never soften verdict, never sign-off/export)
         hard_block = check_hard_blocked_request(
@@ -1351,8 +1529,11 @@ class AtlasAgentService:
             assistant_name=self._settings.assistant_name,
         )
         if hard_block.blocked:
+            attachment_bytes = None
+            attachment_mime = None
             return AtlasAssistResponse(
                 reply_text=sanitize_reply_text(hard_block.reason or ""),
+                transcript=transcript,
                 language=safe_lang,
                 detected_language=detected,
                 blocked=True,
@@ -1361,7 +1542,7 @@ class AtlasAgentService:
                 citations=[],
                 ui_actions=[],
                 tools_called=[],
-                tool_trace=[],
+                tool_trace=pre_steps,
             )
 
         # 2. Off-topic guardrail
@@ -1369,11 +1550,15 @@ class AtlasAgentService:
             clean_msg,
             language=safe_lang,
             assistant_name=self._settings.assistant_name,
-            has_attachment=has_media,
+            has_attachment=has_document,
+            has_history=bool(safe_history),
         )
         if off_topic.refused_off_topic:
+            attachment_bytes = None
+            attachment_mime = None
             return AtlasAssistResponse(
                 reply_text=sanitize_reply_text(off_topic.reason or ""),
+                transcript=transcript,
                 language=safe_lang,
                 detected_language=detected,
                 blocked=False,
@@ -1381,7 +1566,7 @@ class AtlasAgentService:
                 citations=[],
                 ui_actions=[],
                 tools_called=[],
-                tool_trace=[],
+                tool_trace=pre_steps,
             )
 
         run_ctx = _AtlasRunContext(
@@ -1391,9 +1576,11 @@ class AtlasAgentService:
             detected_dialect=detected,
             screen_context=redact_pii(screen_context or {}),
             tenant_uid=tenant_uid,
-            attachment_bytes=attachment_bytes,
-            attachment_mime=attachment_mime,
-            attachment_kind=attachment_kind,
+            history=safe_history,
+            transcript=transcript,
+            attachment_bytes=attachment_bytes if has_document else None,
+            attachment_mime=attachment_mime if has_document else None,
+            attachment_kind="document" if has_document else None,
         )
 
         agent = _AtlasActionAgent(
@@ -1432,6 +1619,7 @@ class AtlasAgentService:
 
         return AtlasAssistResponse(
             reply_text=sanitize_reply_text(run_ctx.reply_text),
+            transcript=transcript,
             language=safe_lang,
             detected_language=(
                 run_ctx.intake.detected_language if run_ctx.intake else run_ctx.detected_dialect
@@ -1442,13 +1630,13 @@ class AtlasAgentService:
             citations=redact_pii(run_ctx.citations),
             ui_actions=safe_actions,
             tools_called=list(run_ctx.tools_called),
-            tool_trace=list(run_ctx.tool_trace),
+            tool_trace=pre_steps + list(run_ctx.tool_trace),
             matched_plots=redact_pii(run_ctx.matched_plots),
             intake=run_ctx.intake,
             audit_result=run_ctx.audit_result,
             fix_card=run_ctx.fix_card,
             rc123_checklist=run_ctx.rc123_checklist,
             watchdog_result=redact_pii(run_ctx.watchdog_result) if run_ctx.watchdog_result else None,
-            degraded=run_ctx.degraded,
+            degraded=run_ctx.degraded or any(step.status == "degraded" for step in pre_steps),
             used_fallback=run_ctx.used_fallback,
         )

@@ -48,6 +48,15 @@ _ALLOWED_ATLAS_MIMES = ALLOWED_DOCUMENT_MIMES | ALLOWED_AUDIO_MIMES
 _BATCH_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
+class AtlasHistoryTurn(BaseModel):
+    """Single bounded conversation history turn passed to the assistant."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=2000)
+
+
 class AtlasAssistJsonRequest(BaseModel):
     """JSON payload accepted by POST /api/v1/atlas/assist."""
 
@@ -57,6 +66,49 @@ class AtlasAssistJsonRequest(BaseModel):
     active_tab: Literal["check", "watch"] = "check"
     language: LanguageCode = "en"
     screen_context_json: dict[str, Any] = Field(default_factory=dict)
+    history: list[AtlasHistoryTurn] = Field(default_factory=list, max_length=20)
+
+
+def _parse_history_json(raw: Any) -> list[dict[str, str]]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, list):
+        parsed = raw
+    elif isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="history_json must be valid JSON.",
+            ) from exc
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid history_json format.",
+        )
+
+    if not isinstance(parsed, list):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="history_json must decode to a JSON array.",
+        )
+    if len(parsed) > 20:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="history_json exceeds maximum of 20 turns.",
+        )
+    validated: list[dict[str, str]] = []
+    for item in parsed:
+        try:
+            turn = AtlasHistoryTurn.model_validate(item)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid turn inside history_json.",
+            ) from exc
+        validated.append({"role": turn.role, "content": turn.content})
+    return validated[-6:]
 
 
 def _get_rate_limiter(request: Request) -> DistributedRateLimiter | None:
@@ -104,6 +156,7 @@ async def atlas_assist(
     active_tab: Literal["check", "watch"] = "check"
     language: LanguageCode = "en"
     screen_context: dict[str, Any] = {}
+    history: list[dict[str, str]] = []
     attachment_bytes: bytes | None = None
     attachment_mime: str | None = None
     attachment_kind: Literal["document", "audio"] | None = None
@@ -165,6 +218,7 @@ async def atlas_assist(
                 )
 
             screen_context = _parse_screen_context(form.get("screen_context_json"))
+            history = _parse_history_json(form.get("history_json"))
 
             audio_field = form.get("audio")
             file_field = form.get("file")
@@ -215,6 +269,10 @@ async def atlas_assist(
             active_tab = parsed_body.active_tab
             language = parsed_body.language
             screen_context = parsed_body.screen_context_json
+            history = [
+                {"role": turn.role, "content": turn.content}
+                for turn in parsed_body.history[-6:]
+            ]
 
         if not message and attachment_bytes is None:
             raise HTTPException(
@@ -249,6 +307,7 @@ async def atlas_assist(
             language=language,
             screen_context=screen_context,
             tenant_uid=tenant_uid,
+            history=history,
             attachment_bytes=attachment_bytes,
             attachment_mime=attachment_mime,
             attachment_kind=attachment_kind,
