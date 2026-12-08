@@ -24,9 +24,44 @@ function isIosSafariBrowser(): boolean {
 export function PwaServiceWorkerRegistrar() {
   useEffect(() => {
     if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
-    navigator.serviceWorker.register("/sw.js").catch(() => {
-      // Non-blocking SW registration.
-    });
+
+    if (process.env.NODE_ENV !== "production") {
+      navigator.serviceWorker
+        .getRegistrations()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+        .catch(() => {
+          // Non-blocking SW cleanup in local dev.
+        });
+      if ("caches" in window) {
+        window.caches
+          .keys()
+          .then((keys) =>
+            Promise.all(
+              keys
+                .filter((key) => key.startsWith("forest-check-shell-"))
+                .map((key) => window.caches.delete(key)),
+            ),
+          )
+          .catch(() => {
+            // Non-blocking cache cleanup in local dev.
+          });
+      }
+      return;
+    }
+
+    navigator.serviceWorker
+      .register("/sw.js", { updateViaCache: "none" })
+      .then((registration) => {
+        const hostname = window.location.hostname;
+        if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
+          registration.update().catch(() => {
+            // Non-blocking SW update check.
+          });
+        }
+      })
+      .catch(() => {
+        // Non-blocking SW registration.
+      });
   }, []);
 
   return null;

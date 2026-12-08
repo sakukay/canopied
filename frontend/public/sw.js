@@ -1,4 +1,4 @@
-const CACHE_NAME = "forest-check-shell-v1";
+const CACHE_NAME = "forest-check-shell-v2";
 const PRECACHE_URLS = [
   "/",
   "/check",
@@ -8,18 +8,83 @@ const PRECACHE_URLS = [
   "/apple-touch-icon.png",
 ];
 
+function isLocalHostname(hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
+function isDevOrHmrRequest(pathname) {
+  return (
+    pathname.startsWith("/_next/webpack-hmr") ||
+    pathname.startsWith("/_next/static/webpack/") ||
+    pathname.includes(".hot-update.") ||
+    pathname.startsWith("/__nextjs_")
+  );
+}
+
+function isCacheableStaticAsset(pathname) {
+  return (
+    pathname.startsWith("/_next/static/") ||
+    pathname.startsWith("/icons/") ||
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/apple-touch-icon.png"
+  );
+}
+
+function networkFirstWithCache(request, fallbackPath) {
+  return fetch(request)
+    .then((response) => {
+      if (
+        response &&
+        response.ok &&
+        (response.type === "basic" || response.type === "default")
+      ) {
+        const copy = response.clone();
+        caches
+          .open(CACHE_NAME)
+          .then((cache) => cache.put(request, copy))
+          .catch(() => {});
+      }
+      return response;
+    })
+    .catch(() =>
+      caches.match(request).then((cached) => {
+        if (cached) return cached;
+        if (fallbackPath) {
+          return caches.match(fallbackPath).then((fb) => fb || Response.error());
+        }
+        return Response.error();
+      }),
+    );
+}
+
 self.addEventListener("install", (event) => {
+  if (isLocalHostname(self.location.hostname)) {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)).then(() => self.skipWaiting()),
+    caches
+      .open(CACHE_NAME)
+      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then(() => self.skipWaiting()),
   );
 });
 
 self.addEventListener("activate", (event) => {
+  const localHost = isLocalHostname(self.location.hostname);
   event.waitUntil(
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))),
+        Promise.all(
+          keys
+            .filter((key) =>
+              localHost
+                ? key !== CACHE_NAME || key.startsWith("forest-check-shell-")
+                : key !== CACHE_NAME,
+            )
+            .map((key) => caches.delete(key)),
+        ),
       )
       .then(() => self.clients.claim()),
   );
@@ -30,42 +95,24 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/")) return;
-
-  if (request.mode === "navigate") {
-    event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-          }
-          return response;
-        })
-        .catch(() => caches.match(request).then((cached) => cached || caches.match("/check"))),
-    );
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    isDevOrHmrRequest(url.pathname)
+  ) {
     return;
   }
 
-  if (
-    url.pathname.startsWith("/_next/static/") ||
-    url.pathname.startsWith("/icons/") ||
-    url.pathname === "/manifest.webmanifest" ||
-    url.pathname === "/apple-touch-icon.png"
-  ) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
-            if (response.ok) {
-              const copy = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-            }
-            return response;
-          }),
-      ),
-    );
+  if (isLocalHostname(url.hostname)) {
+    return;
+  }
+
+  if (request.mode === "navigate") {
+    event.respondWith(networkFirstWithCache(request, "/check"));
+    return;
+  }
+
+  if (isCacheableStaticAsset(url.pathname)) {
+    event.respondWith(networkFirstWithCache(request));
   }
 });
