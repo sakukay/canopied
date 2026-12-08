@@ -107,6 +107,7 @@ async def atlas_assist(
     attachment_bytes: bytes | None = None
     attachment_mime: str | None = None
     attachment_kind: Literal["document", "audio"] | None = None
+    raw_bytes: bytes | None = None
 
     atlas_bucket_key: str | None = None
     form: FormData | None = None
@@ -277,6 +278,7 @@ async def atlas_assist(
         raise
     finally:
         attachment_bytes = None
+        raw_bytes = None
         buf.seek(0)
         buf.truncate(0)
         buf.close()

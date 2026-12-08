@@ -1182,13 +1182,13 @@ export default function SupplyWatchClient() {
             onChange={(e) => setCommandInput(e.target.value)}
             placeholder={`Ask ${BRAND.assistantName}: "Show plots within 3 km of Sinharaja" or "Scan for forest clearing"`}
             aria-label={`${BRAND.assistantName} Map Command Bar`}
-            className="min-h-[44px] w-full rounded-[6px] border border-border bg-surface px-3 text-sm text-ink-primary focus:border-border-strong focus:outline-none"
+            className="min-h-[48px] w-full rounded-[6px] border border-border bg-surface px-3 text-sm text-ink-primary focus:border-border-strong focus:outline-none"
           />
         </div>
         <div className="flex gap-2">
           <button
             type="submit"
-            className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-[6px] bg-atlas px-4 text-sm font-medium text-white hover:opacity-95 sm:flex-initial"
+            className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] bg-atlas px-4 text-sm font-medium text-white hover:opacity-95 sm:flex-initial"
           >
             <Sparkles className="h-4 w-4" aria-hidden="true" />
             <span>Ask {BRAND.assistantName}</span>
@@ -1196,7 +1196,7 @@ export default function SupplyWatchClient() {
           <button
             type="button"
             onClick={() => setRailOpen((prev) => !prev)}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-[6px] border border-border bg-surface-subtle px-3 text-xs font-medium text-ink-primary hover:border-border-strong"
+            className="inline-flex min-h-[48px] items-center justify-center rounded-[6px] border border-border bg-surface-subtle px-3 text-xs font-medium text-ink-primary hover:border-border-strong"
           >
             {railOpen ? "Hide rail" : "Open rail"}
           </button>

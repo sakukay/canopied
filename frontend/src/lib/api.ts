@@ -1248,6 +1248,7 @@ export interface AtlasMatchedPlotSummary {
   arp_display?: string;
   permit_code?: string | null;
   permit_type?: "NP" | "RP" | null;
+  legality_tier?: LegalityTier;
   owner_name?: string;
   wdpa_overlap?: boolean;
   nearest_reserve_km?: number | null;
@@ -1370,4 +1371,113 @@ export async function assistWithAtlas(
   }
 
   return (await response.json()) as AtlasAssistResponse;
+}
+
+export interface BenchmarkCategoryScore {
+  key: string;
+  label: string;
+  total: number;
+  passed: number;
+  failed: number;
+  expected_behavior: string;
+  avg_latency_ms: number;
+}
+
+export interface BenchmarkScorecard {
+  suite_name: string;
+  rule_pack_id: string;
+  rule_pack_version: string;
+  generated_at: string;
+  gis_mode: "real_hdx_wdpa_strtree" | "synthetic_fallback_strtree";
+  hdx_polygon_count: number;
+  wdpa_polygon_count: number;
+  total_cases: number;
+  passed_cases: number;
+  failed_cases: number;
+  true_positives: number;
+  false_positives: number;
+  true_negatives: number;
+  false_negatives: number;
+  precision_pct: number;
+  recall_pct: number;
+  f1_pct: number;
+  exact_verdict_accuracy_pct: number;
+  math_error_rate_pct: number;
+  pii_leakage_rate_pct: number;
+  cross_tenant_isolation_pct: number;
+  avg_case_latency_ms: number;
+  p95_case_latency_ms: number;
+  gis_avg_latency_ms: number;
+  total_runtime_ms: number;
+  categories: BenchmarkCategoryScore[];
+}
+
+export interface RulePackSummary {
+  rule_pack_id: string;
+  version: string;
+  regulation: string;
+  country_iso: string;
+  country_risk_tier: string;
+  cutoff_date: string;
+  enforcement_dates: Record<string, string>;
+  min_area_ha: number;
+  polygon_threshold_ha: number;
+  decimal_precision: number;
+  rrisl_green_max_kg_ha_yr: number;
+  rrisl_amber_max_kg_ha_yr: number;
+  hs_nar_required: string[];
+  verdict_cases_count: number;
+}
+
+export interface PrivacyProcessor {
+  name: string;
+  purpose: string;
+  data_scope: string;
+}
+
+export interface PrivacySummary {
+  statute: string;
+  billed_api_zero_training: boolean;
+  ram_only_photos: boolean;
+  nic_and_phone_masking: boolean;
+  tab1_server_storage: string;
+  tab2_tenant_storage: string;
+  offline_phone_ttl_hours: number;
+  highlights: string[];
+  processors: PrivacyProcessor[];
+}
+
+export interface RoadmapPhaseItem {
+  phase: string;
+  status: "Active" | "Planned";
+  title: string;
+  detail: string;
+}
+
+export interface SystemBenchmarkResponse {
+  scorecard: BenchmarkScorecard;
+  rule_pack: RulePackSummary;
+  privacy_notice: PrivacySummary;
+  roadmap: RoadmapPhaseItem[];
+}
+
+export async function fetchSystemBenchmark(
+  signal?: AbortSignal,
+): Promise<SystemBenchmarkResponse> {
+  const response = await fetch(`${API_BASE_URL}/system/benchmark`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    signal,
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Benchmark data unavailable (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  return (await response.json()) as SystemBenchmarkResponse;
 }

@@ -16,7 +16,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.adk.tools import FunctionTool
 from google.genai import types as genai_types
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from app.core.config import Settings
 from app.db.firestore_repo import FirestoreRepository
@@ -310,6 +310,7 @@ def _summarize_plot_for_response(plot: dict[str, Any]) -> dict[str, Any]:
             "arp_display": plot.get("arp_display"),
             "permit_code": plot.get("permit_code"),
             "permit_type": plot.get("permit_type"),
+            "legality_tier": plot.get("legality_tier"),
             "owner_name": plot.get("owner_name") or "Masked Owner",
             "wdpa_overlap": bool(plot.get("wdpa_overlap")),
             "nearest_reserve_km": plot.get("nearest_reserve_km"),
@@ -785,22 +786,35 @@ class AtlasAgentService:
 
         tier_val = ctx.get("legality_tier")
         legality_tier: Literal[1, 2, 3] = tier_val if tier_val in (1, 2, 3) else 1
-        req = PlotPipelineRequest(
-            geometry=geom,
-            declared_area_ha=ctx.get("declared_area_ha"),
-            deed_arp=ctx.get("deed_arp"),
-            acres=ctx.get("acres"),
-            roods=ctx.get("roods"),
-            perches=ctx.get("perches"),
-            deed_district=ctx.get("deed_district") or ctx.get("district"),
-            deed_gn=ctx.get("deed_gn") or ctx.get("gn_division"),
-            owner_name=ctx.get("owner_name"),
-            permit_code=ctx.get("permit_code"),
-            rdd_reference_id=ctx.get("rdd_reference_id"),
-            legality_tier=legality_tier,
-            language=run_ctx.language,
-            include_ai_explanation=False,
-        )
+        try:
+            req = PlotPipelineRequest(
+                geometry=geom,
+                declared_area_ha=ctx.get("declared_area_ha"),
+                deed_arp=ctx.get("deed_arp"),
+                acres=ctx.get("acres"),
+                roods=ctx.get("roods"),
+                perches=ctx.get("perches"),
+                deed_district=ctx.get("deed_district") or ctx.get("district"),
+                deed_gn=ctx.get("deed_gn") or ctx.get("gn_division"),
+                owner_name=ctx.get("owner_name"),
+                permit_code=ctx.get("permit_code"),
+                rdd_reference_id=ctx.get("rdd_reference_id"),
+                legality_tier=legality_tier,
+                language=run_ctx.language,
+                include_ai_explanation=False,
+            )
+        except ValidationError:
+            run_ctx.tool_results["run_plot_audit"] = {"validation_error": True}
+            _record_step(
+                run_ctx,
+                step_id="ATLAS_RUN_AUDIT",
+                tool="run_plot_audit",
+                status="warning",
+                title="Deterministic Plot Audit",
+                summary="Invalid plot fields in screen context. Please check numeric inputs and geometry.",
+                started=started,
+            )
+            return
         result = await self._plot_pipeline.run_audit(req)
         run_ctx.audit_result = result
         run_ctx.fix_card = result.fix_card
