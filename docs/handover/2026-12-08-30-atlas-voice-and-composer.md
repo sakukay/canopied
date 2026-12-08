@@ -35,8 +35,8 @@
   - Applied all reviewer `should_fix` refinements (`48px` tap targets on attachment-pill dismiss and Watch rail controls, `MediaRecorder` handler clearing on unmount in `AtlasComposer.tsx`, `/watch` voice draft forwarding in `SupplyWatchClient.tsx`, and full-array `history_json` turn validation in `atlas.py`) and re-ran full backend and frontend suites cleanly.
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1 - Issue #30):** Executed audio transcription (`AIGateway.transcribe_audio`) as a pre-guardrail RAM-only step inside `AtlasAgentService.assist()` (emitting a level-1 `transcribe_audio` `TraceStep` in `tool_trace` and returning `transcript` on `AtlasAssistResponse`) so `ALLOWED_ATLAS_TOOLS` stays locked at the exact 8 ADK tools while transcribed speech flows through all 3 server hard blocks.
-- **Auto-decided, pending review (2 - Issue #30):** Bound `history` to the last 6 non-empty turns (`<= 500` chars each, PII-masked) inside `<<<UNTRUSTED_USER_INPUT>>>`, and used browser `SpeechRecognition`/`webkitSpeechRecognition` (`en-US`, `si-LK`, `ta-LK`) with automatic RAM-only `MediaRecorder` upload fallback (`audio/webm`, `audio/mp4`, `audio/wav`).
+- **Approved (1A - Issue #30):** Executed audio transcription (`AIGateway.transcribe_audio`) as a pre-guardrail RAM-only step inside `AtlasAgentService.assist()` (emitting a level-1 `transcribe_audio` `TraceStep` in `tool_trace` and returning `transcript` on `AtlasAssistResponse`) so `ALLOWED_ATLAS_TOOLS` stays locked at the exact 8 ADK tools while transcribed speech flows through all 3 server hard blocks.
+- **Approved (2A - Issue #30):** Bound `history` to the last 6 non-empty turns (`<= 500` chars each, PII-masked) inside `<<<UNTRUSTED_USER_INPUT>>>`, and used browser `SpeechRecognition`/`webkitSpeechRecognition` (`en-US`, `si-LK`, `ta-LK`) with automatic RAM-only `MediaRecorder` upload fallback (`audio/webm`, `audio/mp4`, `audio/wav`).
 
 ## Proposed Spec / FRD Changes
 - None.
