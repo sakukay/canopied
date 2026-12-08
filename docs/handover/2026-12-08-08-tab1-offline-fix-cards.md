@@ -32,8 +32,8 @@
   - Unfiltered GN search fallback retry when `district` filter yields 0 hits in `PlotCheckClient.tsx`, precomputed lowercase search fields in `GISIndex`, and moving the last few error-fallback strings to `messages/{en,si,ta}.json`.
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1A - Issue #8):** Added open read-only `GET /api/v1/plot/gn-search` (with an offline 12-hub fallback list in `geo.ts`) so GPS-denied farmers can search any of the 14,043 HDX GN divisions and center the map without inventing plot coordinates.
-- **Auto-decided, pending review (2A - Issue #8):** Placed `Save for later (works without internet)` inside Step 3 on desktop/mobile and switched the mobile sticky bottom CTA to `Save for later` whenever `isOffline` is true so `390x844` keeps a single uncluttered `48px` sticky bottom button.
+- **Approved (1A - Issue #8):** Added open read-only `GET /api/v1/plot/gn-search` (with an offline 12-hub fallback list in `geo.ts`) so GPS-denied farmers can search any of the 14,043 HDX GN divisions and center the map without inventing plot coordinates. Include under per-IP rate limiting alongside `/plot/nearby-reserves` in Issue `#9`.
+- **Approved (2A - Issue #8):** Placed `Save for later (works without internet)` inside Step 3 on desktop/mobile and switched the mobile sticky bottom CTA to `Save for later` whenever `isOffline` is true so `390x844` keeps a single uncluttered `48px` sticky bottom button.
 
 ## Proposed Spec / FRD Changes
 - None.
