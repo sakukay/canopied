@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,6 +15,7 @@ import {
   LogOut,
   Map as MapIcon,
   MessageSquareShare,
+  Printer,
   Radar,
   Scale,
   Search,
@@ -25,10 +26,33 @@ import {
 import { BRAND } from "@/config/brand";
 import {
   bootstrapWorkspace,
+  exportBatchDossier,
+  exportBatchTraces,
+  fetchBatchReserves,
+  fetchBatchStatus,
+  fetchWorkspaceLedger,
+  inspectPlotFieldPhoto,
+  listWorkspaceBatches,
   resetWorkspaceDrafts,
+  resolveBatchPlot,
+  runWatchdogSweep,
+  signOffBatch,
+  startBatchAudit,
+  updateBatchCustoms,
+  type AnnualLedgerEntry,
+  type BatchSummaryItem,
+  type PhotoInspectionResponse,
+  type ReserveFeatureCollection,
+  type WatchdogAlertItem,
   type WorkspaceOrgType,
   type WorkspaceProfile,
 } from "@/lib/api";
+import {
+  buildSampleBatchAuditRequest,
+  mapBatchStatusToViewModel,
+  parseSupplierBatchFile,
+  type WatchBatchView,
+} from "@/lib/batchUpload";
 import {
   getCurrentIdToken,
   signOutUser,
@@ -38,11 +62,9 @@ import {
 import {
   BOM_PRESETS,
   deriveWatchdogAlerts,
-  SAMPLE_ANNUAL_LEDGER,
   SAMPLE_RESERVES,
   SAMPLE_WATCH_SCENARIOS,
   type SampleScenarioId,
-  type WatchBatchScenario,
   type WatchPlotRecord,
 } from "@/lib/sampleWatchData";
 import AssistantInspectorRail, {
@@ -80,13 +102,71 @@ function downloadJsonFile(filename: string, data: unknown) {
   URL.revokeObjectURL(url);
 }
 
+function localScenarioToView(id: SampleScenarioId): WatchBatchView {
+  const template = SAMPLE_WATCH_SCENARIOS[id];
+  const plots = template.plots.map((p) => ({ ...p }));
+  let greenHa = 0;
+  let clearingHa = 0;
+  let unresolvedRed = 0;
+  let unresolvedAmber = 0;
+  let totalHa = 0;
+  for (const p of plots) {
+    totalHa += p.areaHa;
+    if (p.verdict === "GREEN") greenHa += p.areaHa;
+    if (p.verdict === "RED") {
+      unresolvedRed += 1;
+      clearingHa += p.post2020LossHa > 0 ? p.post2020LossHa : p.areaHa;
+    }
+    if (p.verdict === "AMBER") {
+      unresolvedAmber += 1;
+      if (p.post2020LossHa > 0) clearingHa += p.post2020LossHa;
+    }
+  }
+  return {
+    id: template.id,
+    batchLabel: template.batchLabel,
+    status: "READY",
+    isSample: true,
+    isBackendSynced: false,
+    hsCode: template.hsCode,
+    naturalRubberPct: template.naturalRubberPct,
+    netMassKg: template.netMassKg,
+    harvestDays: template.harvestDays,
+    narUnits: template.narUnits,
+    completedPlots: plots.length,
+    totalPlots: plots.length,
+    progressPct: 100,
+    signedByName: null,
+    signedAt: null,
+    dossierSha256: null,
+    errorMessage: null,
+    kpis: {
+      forest_free_verified_ha: Math.round(greenHa * 100) / 100,
+      forest_clearing_found_ha: Math.round(clearingHa * 100) / 100,
+      farmers_kept_selling: 0,
+      replanting_pending_review: unresolvedAmber,
+      nearest_flagged_reserve_km: null,
+      nearest_flagged_reserve_name: null,
+      unresolved_red_count: unresolvedRed,
+      unresolved_amber_count: unresolvedAmber,
+      active_plot_count: plots.length,
+      total_active_area_ha: Math.round(totalHa * 100) / 100,
+    },
+    integrityIssues: [],
+    volumeCheck: null,
+    plots,
+  };
+}
+
 export default function SupplyWatchClient() {
   const [activeTab, setActiveTab] = useState<WatchTab>("forest_map");
-  const [batch, setBatch] = useState<WatchBatchScenario | null>(null);
-  const [approvedBatchIds, setApprovedBatchIds] = useState<Set<string>>(new Set());
-  const [signedOfficerName, setSignedOfficerName] = useState("");
-  const [signedDossierHash, setSignedDossierHash] = useState<string | null>(null);
+  const [batch, setBatch] = useState<WatchBatchView | null>(null);
+  const [workspaceBatches, setWorkspaceBatches] = useState<BatchSummaryItem[]>([]);
+  const [reservesGeoJson, setReservesGeoJson] = useState<ReserveFeatureCollection>(SAMPLE_RESERVES);
+  const [ledgerEntries, setLedgerEntries] = useState<AnnualLedgerEntry[]>([]);
+  const [ledgerYear, setLedgerYear] = useState<number>(new Date().getUTCFullYear());
 
+  const [signedOfficerName, setSignedOfficerName] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [plotFilter, setPlotFilter] = useState<PlotFilter>("ALL");
   const [selectedPlot, setSelectedPlot] = useState<WatchPlotRecord | null>(null);
@@ -94,9 +174,18 @@ export default function SupplyWatchClient() {
   const [commandInput, setCommandInput] = useState("");
   const [railOpen, setRailOpen] = useState(false);
   const [railResponse, setRailResponse] = useState<InspectorRailResponse | null>(null);
-  const [alertsExpanded, setAlertsExpanded] = useState(false);
 
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [watchdogLoading, setWatchdogLoading] = useState(false);
+  const [watchdogAlerts, setWatchdogAlerts] = useState<WatchdogAlertItem[] | null>(null);
+  const [watchdogError, setWatchdogError] = useState<string | null>(null);
+
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [customsSaving, setCustomsSaving] = useState(false);
+  const [signOffBusy, setSignOffBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [resetModalOpen, setResetModalOpen] = useState(false);
 
   const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
@@ -115,6 +204,18 @@ export default function SupplyWatchClient() {
   const [signOffError, setSignOffError] = useState<string | null>(null);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => stopPolling();
+  }, [stopPolling]);
 
   useEffect(() => {
     const unsubscribe = subscribeAuthState((user) => {
@@ -124,10 +225,72 @@ export default function SupplyWatchClient() {
     return () => unsubscribe();
   }, []);
 
+  const syncBomSelection = useCallback((view: WatchBatchView) => {
+    const match = BOM_PRESETS.find(
+      (b) => b.hsCode === view.hsCode && b.defaultPct === view.naturalRubberPct,
+    ) ?? BOM_PRESETS.find((b) => b.hsCode === view.hsCode);
+    if (match) {
+      setSelectedBomId(match.id);
+    }
+  }, []);
+
+  const loadBatchById = useCallback(
+    async (idToken: string, batchId: string) => {
+      stopPolling();
+      const statusRes = await fetchBatchStatus(idToken, batchId);
+      const view = mapBatchStatusToViewModel(statusRes);
+      setBatch(view);
+      syncBomSelection(view);
+
+      if (statusRes.status === "PROCESSING") {
+        pollTimerRef.current = setTimeout(() => {
+          void (async () => {
+            try {
+              const latestToken = await getCurrentIdToken();
+              if (latestToken) {
+                await loadBatchById(latestToken, batchId);
+              }
+            } catch {
+              // Stop polling quietly on transient disconnect.
+            }
+          })();
+        }, 750);
+        return;
+      }
+
+      try {
+        const reserves = await fetchBatchReserves(idToken, batchId);
+        if (reserves.features.length > 0) {
+          setReservesGeoJson(reserves);
+        } else {
+          setReservesGeoJson(SAMPLE_RESERVES);
+        }
+      } catch {
+        setReservesGeoJson(SAMPLE_RESERVES);
+      }
+    },
+    [stopPolling, syncBomSelection],
+  );
+
+  const refreshWorkspaceSummary = useCallback(async (idToken: string) => {
+    const [batchesList, ledgerRes] = await Promise.all([
+      listWorkspaceBatches(idToken, 25, 0),
+      fetchWorkspaceLedger(idToken),
+    ]);
+    setWorkspaceBatches(batchesList);
+    setLedgerEntries(ledgerRes.entries);
+    setLedgerYear(ledgerRes.year);
+    return batchesList;
+  }, []);
+
   useEffect(() => {
     if (!authUser) {
+      stopPolling();
       setWorkspaceProfile(null);
       setWorkspaceNotice(null);
+      setBatch(null);
+      setWorkspaceBatches([]);
+      setLedgerEntries([]);
       return;
     }
 
@@ -139,9 +302,14 @@ export default function SupplyWatchClient() {
         const pending = pendingBootstrapRef.current ?? undefined;
         pendingBootstrapRef.current = null;
         const res = await bootstrapWorkspace(idToken, pending);
-        if (!cancelled) {
-          setWorkspaceProfile(res.workspace);
-          setWorkspaceNotice(null);
+        if (cancelled) return;
+        setWorkspaceProfile(res.workspace);
+        setWorkspaceNotice(null);
+
+        const batchesList = await refreshWorkspaceSummary(idToken);
+        if (cancelled) return;
+        if (batchesList.length > 0) {
+          await loadBatchById(idToken, batchesList[0].batch_id);
         }
       } catch {
         if (!cancelled) {
@@ -155,9 +323,9 @@ export default function SupplyWatchClient() {
     return () => {
       cancelled = true;
     };
-  }, [authUser]);
+  }, [authUser, loadBatchById, refreshWorkspaceSummary, stopPolling]);
 
-  const isBatchApproved = batch ? approvedBatchIds.has(batch.id) : false;
+  const isBatchApproved = batch?.status === "APPROVED";
 
   const activePlots = useMemo(
     () => (batch ? batch.plots.filter((p) => !p.removedFromShipment) : []),
@@ -165,32 +333,74 @@ export default function SupplyWatchClient() {
   );
 
   const metrics = useMemo(() => {
+    if (batch?.kpis && batch.isBackendSynced) {
+      return {
+        greenHa: batch.kpis.forest_free_verified_ha,
+        clearingHa: batch.kpis.forest_clearing_found_ha,
+        replantingKept: batch.kpis.farmers_kept_selling,
+        nearestFlaggedKm: batch.kpis.nearest_flagged_reserve_km,
+        nearestFlaggedName: batch.kpis.nearest_flagged_reserve_name,
+      };
+    }
     let greenHa = 0;
     let clearingHa = 0;
     let replantingKept = 0;
+    let nearestFlaggedKm: number | null = null;
+    let nearestFlaggedName: string | null = null;
     for (const p of activePlots) {
       const v = effectiveVerdict(p);
-      if (v === "GREEN") {
-        greenHa += p.areaHa;
-      }
+      if (v === "GREEN") greenHa += p.areaHa;
       if (v === "RED" || (p.post2020LossHa > 0 && !p.replantingConfirmed)) {
         clearingHa += p.post2020LossHa > 0 ? p.post2020LossHa : p.areaHa;
       }
-      if (p.replantingConfirmed || p.verdict === "AMBER") {
-        replantingKept += 1;
+      if (p.replantingConfirmed) replantingKept += 1;
+      if ((v !== "GREEN" || p.wdpaOverlap) && (nearestFlaggedKm === null || p.nearestReserveKm < nearestFlaggedKm)) {
+        nearestFlaggedKm = p.nearestReserveKm;
+        nearestFlaggedName = p.nearestReserveName;
       }
     }
     return {
       greenHa,
       clearingHa,
       replantingKept,
+      nearestFlaggedKm,
+      nearestFlaggedName,
     };
-  }, [activePlots]);
+  }, [activePlots, batch]);
 
-  const watchdogAlerts = useMemo(
-    () => (batch ? deriveWatchdogAlerts(batch.plots) : []),
-    [batch],
-  );
+  const displayedAlerts = useMemo(() => {
+    if (watchdogAlerts !== null) return watchdogAlerts;
+    if (!batch) return [];
+    return deriveWatchdogAlerts(batch.plots).map((a) => ({
+      alert_id: a.id,
+      batch_id: batch.id,
+      batch_label: batch.batchLabel,
+      plot_id: a.id,
+      plot_ref: a.plotRef,
+      severity: a.severity,
+      district: a.district,
+      gn_division: a.gnDivision,
+      wdpa_overlap: a.severity === "RED",
+      nearest_reserve_name: a.nearestReserveName,
+      nearest_reserve_km: a.nearestReserveKm,
+      post_2020_loss_ha: a.post2020LossHa,
+      loss_year: null,
+      summary: a.summary,
+      wa_me_url: `https://wa.me/?text=${encodeURIComponent(
+        `Forest Watch Alert (${a.severity}): ${a.summary} No farmer personal data included.`,
+      )}`,
+      anonymized_incident_card: {
+        alert_id: a.id,
+        severity: a.severity,
+        district: a.district,
+        gn_division: a.gnDivision,
+        nearest_reserve_name: a.nearestReserveName,
+        nearest_reserve_km: a.nearestReserveKm,
+        post_2020_loss_ha: a.post2020LossHa,
+        pii_redacted: true,
+      },
+    }));
+  }, [batch, watchdogAlerts]);
 
   const filteredPlots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -224,7 +434,27 @@ export default function SupplyWatchClient() {
         totalHa: 0,
         impliedDryKg: 0,
         annualizedYield: 0,
+        cumulativeYield: 0,
+        priorApprovedKg: 0,
         zone: "GREEN" as const,
+        exportBlocked: false,
+        cumulativeReuseBlocked: false,
+        narValid: true,
+        message: "",
+      };
+    }
+    if (batch.volumeCheck) {
+      return {
+        totalHa: batch.volumeCheck.total_area_ha,
+        impliedDryKg: batch.volumeCheck.implied_dry_nr_kg,
+        annualizedYield: batch.volumeCheck.annualized_yield_kg_ha_yr,
+        cumulativeYield: batch.volumeCheck.effective_yield_kg_ha_yr,
+        priorApprovedKg: batch.volumeCheck.prior_approved_dry_kg,
+        zone: batch.volumeCheck.zone,
+        exportBlocked: batch.volumeCheck.export_blocked,
+        cumulativeReuseBlocked: batch.volumeCheck.cumulative_reuse_blocked,
+        narValid: batch.volumeCheck.nar_check.valid,
+        message: batch.volumeCheck.message,
       };
     }
     const totalHa = activePlots.reduce((sum, p) => sum + p.areaHa, 0);
@@ -234,58 +464,242 @@ export default function SupplyWatchClient() {
     const annualizedYield = totalHa > 0 ? impliedDryKg / (totalHa * yearFraction) : 0;
     const zone: "GREEN" | "AMBER" | "RED" =
       annualizedYield > 2500 ? "RED" : annualizedYield > 1500 ? "AMBER" : "GREEN";
-    return { totalHa, impliedDryKg, annualizedYield, zone };
-  }, [activePlots, batch]);
+    const narValid = !activeBom.requiresNar || Boolean(batch.narUnits && batch.narUnits > 0);
+    return {
+      totalHa,
+      impliedDryKg,
+      annualizedYield,
+      cumulativeYield: annualizedYield,
+      priorApprovedKg: 0,
+      zone,
+      exportBlocked: zone === "RED" || !narValid,
+      cumulativeReuseBlocked: false,
+      narValid,
+      message: "",
+    };
+  }, [activeBom.requiresNar, activePlots, batch]);
 
   const unresolvedIssues = useMemo(
     () => activePlots.filter((p) => effectiveVerdict(p) !== "GREEN"),
     [activePlots],
   );
 
-  function loadSampleScenario(id: SampleScenarioId) {
-    const template = SAMPLE_WATCH_SCENARIOS[id];
-    setBatch({
-      ...template,
-      plots: template.plots.map((p) => ({ ...p })),
-    });
-    setPlotFilter("ALL");
-    setSearchQuery("");
-    setAlertsExpanded(id === "rainforest");
+  async function submitBatchToBackend(
+    payload: ReturnType<typeof buildSampleBatchAuditRequest>,
+    fallbackScenarioId?: SampleScenarioId,
+  ) {
+    setBatchBusy(true);
+    setUploadError(null);
     setUploadNotice(null);
     setSignOffError(null);
-    setSignedDossierHash(null);
+    setWatchdogAlerts(null);
+    setPlotFilter("ALL");
+    setSearchQuery("");
+
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) {
+        throw new Error("Sign in to submit supplier batches.");
+      }
+      const accepted = await startBatchAudit(idToken, payload);
+      await loadBatchById(idToken, accepted.batch_id);
+      const list = await listWorkspaceBatches(idToken, 25, 0);
+      setWorkspaceBatches(list);
+      setAlertsExpanded(fallbackScenarioId === "rainforest");
+      setUploadNotice(
+        accepted.deduplicated
+          ? "Loaded existing batch matching this upload key (idempotent retry)."
+          : `Batch ${accepted.batch_id} submitted (${accepted.total_plots} plot(s)).`,
+      );
+    } catch (err) {
+      if (fallbackScenarioId) {
+        const localView = localScenarioToView(fallbackScenarioId);
+        setBatch(localView);
+        syncBomSelection(localView);
+        setAlertsExpanded(fallbackScenarioId === "rainforest");
+        setUploadNotice(
+          "Loaded offline sample preview because the backend API is currently unreachable.",
+        );
+      } else {
+        setUploadError(err instanceof Error ? err.message : "Failed to start batch audit.");
+      }
+    } finally {
+      setBatchBusy(false);
+    }
+  }
+
+  async function loadSampleScenario(id: SampleScenarioId) {
     setAttestIdChecked(false);
     setAttestPermitChecked(false);
     setAttestEudrChecked(false);
+    const payload = buildSampleBatchAuditRequest(id);
+    await submitBatchToBackend(payload, id);
   }
 
   async function handleSupplierFileUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (!file) return;
-    setUploadNotice(
-      `Preview parsed ${file.name} (${Math.max(1, Math.round(file.size / 1024))} KB). Multi-plot Firestore persistence and GEE batch execution activate in Milestone #10. You can also inspect any sample batch below.`,
-    );
     event.target.value = "";
+    if (!file) return;
+    try {
+      setUploadError(null);
+      const payload = await parseSupplierBatchFile(file, {
+        hsCode: activeBom.hsCode,
+        naturalRubberPct: activeBom.defaultPct,
+      });
+      setAttestIdChecked(false);
+      setAttestPermitChecked(false);
+      setAttestEudrChecked(false);
+      await submitBatchToBackend(payload);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Could not parse supplier batch file.");
+    }
   }
 
-  function handleConfirmReplanting(plotId: string) {
+  async function handleConfirmReplanting(plotId: string) {
     if (!batch || isBatchApproved) return;
-    setBatch({
-      ...batch,
-      plots: batch.plots.map((p) =>
-        p.id === plotId ? { ...p, replantingConfirmed: true } : p,
-      ),
+    if (!batch.isBackendSynced) {
+      setBatch({
+        ...batch,
+        plots: batch.plots.map((p) =>
+          p.id === plotId ? { ...p, replantingConfirmed: true } : p,
+        ),
+      });
+      return;
+    }
+    const idToken = await getCurrentIdToken();
+    if (!idToken) return;
+    const updated = await resolveBatchPlot(idToken, batch.id, plotId, "CONFIRMED_REPLANTING");
+    setBatch((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        kpis: updated.kpis,
+        integrityIssues: updated.integrity_issues,
+        volumeCheck: updated.volume_check,
+        plots: prev.plots.map((p) =>
+          p.id === plotId ? { ...p, replantingConfirmed: true } : p,
+        ),
+      };
     });
   }
 
-  function handleRemovePlot(plotId: string) {
+  async function handleRemovePlot(plotId: string) {
     if (!batch || isBatchApproved) return;
-    setBatch({
-      ...batch,
-      plots: batch.plots.map((p) =>
-        p.id === plotId ? { ...p, removedFromShipment: true } : p,
-      ),
+    if (!batch.isBackendSynced) {
+      setBatch({
+        ...batch,
+        plots: batch.plots.map((p) =>
+          p.id === plotId ? { ...p, removedFromShipment: true } : p,
+        ),
+      });
+      return;
+    }
+    const idToken = await getCurrentIdToken();
+    if (!idToken) return;
+    const updated = await resolveBatchPlot(idToken, batch.id, plotId, "REMOVED");
+    setBatch((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        kpis: updated.kpis,
+        integrityIssues: updated.integrity_issues,
+        volumeCheck: updated.volume_check,
+        plots: prev.plots.map((p) =>
+          p.id === plotId ? { ...p, removedFromShipment: true } : p,
+        ),
+      };
     });
+  }
+
+  async function handleInspectFieldPhoto(
+    plotId: string,
+    file: File,
+  ): Promise<PhotoInspectionResponse | null> {
+    if (!batch || !batch.isBackendSynced) {
+      return null;
+    }
+    const idToken = await getCurrentIdToken();
+    if (!idToken) {
+      throw new Error("Sign in to analyze field photos.");
+    }
+    const res = await inspectPlotFieldPhoto(idToken, batch.id, plotId, file, "en");
+    setBatch((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        plots: prev.plots.map((p) =>
+          p.id === plotId
+            ? {
+                ...p,
+                photoObservationNote: res.observation_note,
+                photoCanopyAssessment: res.canopy_assessment,
+              }
+            : p,
+        ),
+      };
+    });
+    return res;
+  }
+
+  async function handleRunWatchdogSweep() {
+    if (!batch) return;
+    if (!alertsExpanded) {
+      setAlertsExpanded(true);
+    }
+    if (!batch.isBackendSynced) {
+      return;
+    }
+    setWatchdogLoading(true);
+    setWatchdogError(null);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) return;
+      const res = await runWatchdogSweep(idToken, batch.id);
+      setWatchdogAlerts(res.alerts);
+    } catch (err) {
+      setWatchdogError(err instanceof Error ? err.message : "Watchdog sweep failed.");
+    } finally {
+      setWatchdogLoading(false);
+    }
+  }
+
+  async function persistBatchCustoms(nextFields: {
+    hsCode?: string;
+    naturalRubberPct?: number;
+    netMassKg?: number;
+    harvestDays?: number;
+    narUnits?: number | null;
+  }) {
+    if (!batch || isBatchApproved) return;
+    const merged: WatchBatchView = {
+      ...batch,
+      hsCode: nextFields.hsCode ?? batch.hsCode,
+      naturalRubberPct: nextFields.naturalRubberPct ?? batch.naturalRubberPct,
+      netMassKg: nextFields.netMassKg ?? batch.netMassKg,
+      harvestDays: nextFields.harvestDays ?? batch.harvestDays,
+      narUnits:
+        nextFields.narUnits !== undefined ? nextFields.narUnits : batch.narUnits,
+    };
+    setBatch(merged);
+    if (!merged.isBackendSynced) return;
+
+    setCustomsSaving(true);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) return;
+      const updated = await updateBatchCustoms(idToken, merged.id, {
+        hs_code: merged.hsCode,
+        net_mass_kg: Math.max(0.01, merged.netMassKg),
+        commodity_content_ratio: Math.min(1, Math.max(0.01, merged.naturalRubberPct / 100)),
+        harvest_days: Math.max(1, Math.min(366, merged.harvestDays)),
+        supplementary_unit_value: merged.narUnits,
+      });
+      setBatch(mapBatchStatusToViewModel(updated));
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Failed to save customs parameters.");
+    } finally {
+      setCustomsSaving(false);
+    }
   }
 
   function runAssistantCommand(rawQuery: string) {
@@ -340,7 +754,7 @@ export default function SupplyWatchClient() {
     }
 
     if (lower.includes("scan") || lower.includes("clearing") || lower.includes("alert")) {
-      setAlertsExpanded(true);
+      void handleRunWatchdogSweep();
       const flagged = activePlots.filter(
         (p) => effectiveVerdict(p) !== "GREEN" || p.post2020LossHa > 0,
       );
@@ -370,16 +784,19 @@ export default function SupplyWatchClient() {
 
   async function handleClearDraftAndDemo() {
     setResetModalOpen(false);
-    if (isBatchApproved) {
-      return;
-    }
-    setBatch(null);
-    setRailResponse(null);
+    setWatchdogAlerts(null);
     setAlertsExpanded(false);
+    setRailResponse(null);
     try {
       const idToken = await getCurrentIdToken();
       if (idToken) {
         const result = await resetWorkspaceDrafts(idToken);
+        const list = await refreshWorkspaceSummary(idToken);
+        if (list.length > 0) {
+          await loadBatchById(idToken, list[0].batch_id);
+        } else {
+          setBatch(null);
+        }
         setUploadNotice(
           `Cleared ${result.deleted_draft_batches} draft batch(es). Preserved ${result.preserved_approved_batches} signed APPROVED batch(es).`,
         );
@@ -388,13 +805,20 @@ export default function SupplyWatchClient() {
     } catch {
       // Fall back to local clear notice if backend is offline.
     }
+    if (!isBatchApproved) {
+      setBatch(null);
+    }
     setUploadNotice("Cleared draft and sample batch records. Signed APPROVED records remain immutable.");
   }
 
-  function handleSignOffAndApprove() {
+  async function handleSignOffAndApprove() {
     if (!batch) return;
     setSignOffError(null);
 
+    if (batch.status === "PROCESSING") {
+      setSignOffError("Batch audit is still running. Wait until all plots finish auditing.");
+      return;
+    }
     if (unresolvedIssues.length > 0) {
       setSignOffError(
         `Cannot sign off: ${unresolvedIssues.length} RED or AMBER plot(s) remain unresolved in this batch.`,
@@ -407,19 +831,117 @@ export default function SupplyWatchClient() {
       );
       return;
     }
+    if (volumeStats.exportBlocked) {
+      setSignOffError(
+        volumeStats.message || "Volume or cumulative annual ledger limit exceeded (> 2,500 kg/ha/yr).",
+      );
+      return;
+    }
     if (!attestIdChecked || !attestPermitChecked || !attestEudrChecked) {
       setSignOffError("Please confirm all three human compliance officer attestations.");
       return;
     }
-    if (!signedOfficerName.trim()) {
-      setSignOffError("Please enter the compliance officer name.");
+    if (!signedOfficerName.trim() || signedOfficerName.trim().length < 2) {
+      setSignOffError("Please enter the compliance officer full name.");
       return;
     }
 
-    setApprovedBatchIds((prev) => new Set(prev).add(batch.id));
-    setSignedDossierHash(
-      `sha256:sample-${batch.id}-${activePlots.length}plots-immutable-preview`,
-    );
+    if (!batch.isBackendSynced) {
+      setBatch({
+        ...batch,
+        status: "APPROVED",
+        signedByName: signedOfficerName.trim(),
+        dossierSha256: `sha256:sample-${batch.id}-${activePlots.length}plots-immutable-preview`,
+      });
+      return;
+    }
+
+    setSignOffBusy(true);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) {
+        throw new Error("Authentication required for compliance officer sign-off.");
+      }
+      await signOffBatch(idToken, batch.id, {
+        officer_name: signedOfficerName.trim(),
+        attest_physical_id: attestIdChecked,
+        attest_original_permit: attestPermitChecked,
+        attest_eudr_compliance: attestEudrChecked,
+        hs_code: batch.hsCode,
+        net_mass_kg: batch.netMassKg,
+        commodity_content_ratio: Math.min(1, Math.max(0.01, batch.naturalRubberPct / 100)),
+        harvest_days: batch.harvestDays,
+        supplementary_unit_value: batch.narUnits,
+      });
+      await Promise.all([loadBatchById(idToken, batch.id), refreshWorkspaceSummary(idToken)]);
+    } catch (err) {
+      setSignOffError(err instanceof Error ? err.message : "Batch sign-off failed.");
+    } finally {
+      setSignOffBusy(false);
+    }
+  }
+
+  async function handleDownloadTraces() {
+    if (!batch) return;
+    if (!batch.isBackendSynced) {
+      downloadJsonFile(`traces-sample-${batch.id}.geojson`, {
+        type: "FeatureCollection",
+        name: batch.batchLabel,
+        features: activePlots.map((p) => ({
+          type: "Feature",
+          properties: {
+            plot_ref: p.plotRef,
+            CountryOfProduction: "LK",
+            Area: p.areaHa,
+            area_ha: p.areaHa,
+            hs_code: activeBom.hsCode,
+          },
+          geometry: p.geometry,
+        })),
+      });
+      return;
+    }
+    setExportBusy(true);
+    setSignOffError(null);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) return;
+      const geojson = await exportBatchTraces(idToken, batch.id);
+      downloadJsonFile(`traces-${batch.id}.geojson`, geojson);
+    } catch (err) {
+      setSignOffError(err instanceof Error ? err.message : "TRACES export failed.");
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  async function handleDownloadDossier() {
+    if (!batch) return;
+    if (!batch.isBackendSynced) {
+      downloadJsonFile(`audit-dossier-${batch.id}.json`, {
+        batch_id: batch.id,
+        status: "APPROVED",
+        signed_by: batch.signedByName || signedOfficerName,
+        dossier_sha256: batch.dossierSha256,
+        hs_code: activeBom.hsCode,
+        natural_rubber_pct: batch.naturalRubberPct,
+        nar_units: batch.narUnits,
+        plot_count: activePlots.length,
+      });
+      return;
+    }
+    setExportBusy(true);
+    setSignOffError(null);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) return;
+      const dossier = await exportBatchDossier(idToken, batch.id);
+      downloadJsonFile(`audit-dossier-${batch.id}.json`, dossier);
+    } catch (err) {
+      setSignOffError(err instanceof Error ? err.message : "Dossier export failed.");
+    } finally {
+      setExportBusy(false);
+    }
   }
 
   if (authLoading) {
@@ -438,8 +960,13 @@ export default function SupplyWatchClient() {
   if (!authUser) {
     return (
       <WatchAuthGate
+        onBeforeRegister={(profile) => {
+          pendingBootstrapRef.current = profile;
+        }}
         onAuthenticated={(profile) => {
-          pendingBootstrapRef.current = profile ?? null;
+          if (profile) {
+            pendingBootstrapRef.current = profile;
+          }
         }}
       />
     );
@@ -447,6 +974,15 @@ export default function SupplyWatchClient() {
 
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-6 sm:px-6">
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept=".geojson,.json,.csv"
+        onChange={handleSupplierFileUpload}
+        className="sr-only"
+        aria-label="Upload supplier plots GeoJSON or CSV"
+      />
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-2">
@@ -588,9 +1124,39 @@ export default function SupplyWatchClient() {
         </div>
       </form>
 
+      {uploadError && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-[8px] border border-block-border bg-block-bg px-4 py-3 text-xs leading-[18px] text-block-ink"
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{uploadError}</span>
+        </div>
+      )}
+
       {uploadNotice && (
         <div className="rounded-[8px] border border-border bg-surface px-4 py-3 text-xs leading-[18px] text-ink-secondary">
           {uploadNotice}
+        </div>
+      )}
+
+      {batch && batch.status === "PROCESSING" && (
+        <div
+          aria-live="polite"
+          className="flex flex-col gap-2 rounded-[8px] border border-border bg-surface p-4"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-ink-primary">
+            <span>
+              Auditing plot {batch.completedPlots} of {batch.totalPlots}...
+            </span>
+            <span className="tabular-nums text-ink-secondary">{batch.progressPct.toFixed(0)}%</span>
+          </div>
+          <div className="h-2 w-full overflow-hidden rounded-full bg-surface-subtle">
+            <div
+              className="h-full bg-brand transition-all duration-300"
+              style={{ width: `${Math.max(5, Math.min(100, batch.progressPct))}%` }}
+            />
+          </div>
         </div>
       )}
 
@@ -612,21 +1178,16 @@ export default function SupplyWatchClient() {
               </div>
 
               <div className="flex flex-wrap gap-3">
-                <input
-                  ref={uploadInputRef}
-                  type="file"
-                  accept=".geojson,.json,.csv"
-                  onChange={handleSupplierFileUpload}
-                  className="sr-only"
-                  aria-label="Upload supplier plots GeoJSON or CSV"
-                />
                 <button
                   type="button"
+                  disabled={batchBusy}
                   onClick={() => uploadInputRef.current?.click()}
-                  className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white hover:bg-brand-hover"
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-60"
                 >
                   <FileUp className="h-4 w-4" aria-hidden="true" />
-                  <span>Upload supplier plots (GeoJSON / CSV)</span>
+                  <span>
+                    {batchBusy ? "Starting batch audit..." : "Upload supplier plots (GeoJSON / CSV)"}
+                  </span>
                 </button>
               </div>
 
@@ -641,8 +1202,11 @@ export default function SupplyWatchClient() {
                       <button
                         key={id}
                         type="button"
-                        onClick={() => loadSampleScenario(id)}
-                        className="flex min-h-[48px] flex-col gap-1 rounded-[8px] border border-border bg-surface-subtle p-4 text-left transition-colors hover:border-border-strong hover:bg-surface"
+                        disabled={batchBusy}
+                        onClick={() => {
+                          void loadSampleScenario(id);
+                        }}
+                        className="flex min-h-[48px] flex-col gap-1 rounded-[8px] border border-border bg-surface-subtle p-4 text-left transition-colors hover:border-border-strong hover:bg-surface disabled:opacity-60"
                       >
                         <span className="text-sm font-semibold text-ink-primary">
                           {scenario.title}
@@ -660,32 +1224,74 @@ export default function SupplyWatchClient() {
 
           {activeTab === "forest_map" && batch && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border bg-surface px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-border bg-surface px-4 py-3">
                 <div className="flex flex-col gap-0.5">
                   <span className="text-sm font-semibold text-ink-primary">
                     {batch.batchLabel}
                   </span>
                   <span className="tabular-nums text-xs text-ink-muted">
-                    {activePlots.length} active plot(s) | Sample data preview
+                    {activePlots.length} active plot(s) | Status: {batch.status}
+                    {batch.isSample ? " | Sample data" : ""}
                   </span>
                 </div>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {workspaceBatches.length > 1 && (
+                    <select
+                      aria-label="Switch workspace batch"
+                      value={batch.id}
+                      onChange={async (e) => {
+                        const targetId = e.target.value;
+                        const idToken = await getCurrentIdToken();
+                        if (idToken && targetId) {
+                          await loadBatchById(idToken, targetId);
+                        }
+                      }}
+                      className="min-h-[40px] rounded-[6px] border border-border bg-surface px-2.5 text-xs text-ink-primary"
+                    >
+                      {workspaceBatches.map((item) => (
+                        <option key={item.batch_id} value={item.batch_id}>
+                          {item.label || item.batch_id} ({item.status})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={batchBusy}
+                    onClick={() => uploadInputRef.current?.click()}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[6px] border border-brand bg-brand-soft px-3 text-xs font-medium text-brand hover:bg-surface disabled:opacity-60"
+                  >
+                    <FileUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Upload supplier plots</span>
+                  </button>
+
                   {(Object.keys(SAMPLE_WATCH_SCENARIOS) as SampleScenarioId[]).map((id) => (
                     <button
                       key={id}
                       type="button"
-                      onClick={() => loadSampleScenario(id)}
-                      className={`min-h-[40px] rounded-[6px] border px-3 text-xs font-medium ${
-                        batch.id === id
-                          ? "border-brand bg-brand-soft text-brand"
-                          : "border-border bg-surface text-ink-secondary hover:border-border-strong"
-                      }`}
+                      disabled={batchBusy}
+                      onClick={() => {
+                        void loadSampleScenario(id);
+                      }}
+                      className="min-h-[40px] rounded-[6px] border border-border bg-surface px-3 text-xs font-medium text-ink-secondary hover:border-border-strong disabled:opacity-60"
                     >
                       {SAMPLE_WATCH_SCENARIOS[id].title}
                     </button>
                   ))}
                 </div>
               </div>
+
+              {batch.integrityIssues.length > 0 && (
+                <div className="flex flex-col gap-1.5 rounded-[8px] border border-review-border bg-review-bg p-3.5 text-xs text-review-ink">
+                  <span className="font-semibold">Batch integrity warnings detected</span>
+                  {batch.integrityIssues.map((issue, idx) => (
+                    <p key={idx}>
+                      {issue.code}: {issue.message}
+                    </p>
+                  ))}
+                </div>
+              )}
 
               <section className="grid gap-3 sm:grid-cols-3" aria-label="Measured batch metrics">
                 <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
@@ -704,6 +1310,12 @@ export default function SupplyWatchClient() {
                   <span className="tabular-nums text-2xl font-semibold text-block-ink">
                     {metrics.clearingHa.toFixed(2)} ha
                   </span>
+                  {metrics.nearestFlaggedKm !== null && (
+                    <span className="tabular-nums text-[11px] text-ink-secondary">
+                      Nearest reserve: {metrics.nearestFlaggedKm.toFixed(1)} km (
+                      {metrics.nearestFlaggedName || "Protected Reserve"})
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
@@ -718,7 +1330,7 @@ export default function SupplyWatchClient() {
 
               <WatchForestMap
                 plots={batch.plots}
-                reserves={SAMPLE_RESERVES}
+                reserves={reservesGeoJson}
                 selectedPlotId={selectedPlot?.id ?? null}
                 onSelectPlot={(plot) => setSelectedPlot(plot)}
               />
@@ -728,79 +1340,107 @@ export default function SupplyWatchClient() {
                   <div className="flex items-center gap-2">
                     <Radar className="h-4 w-4 text-block-ink" aria-hidden="true" />
                     <h2 className="text-[15px] font-semibold text-ink-primary">
-                      Rainforest Watchdog Sweep ({watchdogAlerts.length} alert
-                      {watchdogAlerts.length === 1 ? "" : "s"})
+                      Rainforest Watchdog Sweep ({displayedAlerts.length} alert
+                      {displayedAlerts.length === 1 ? "" : "s"})
                     </h2>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setAlertsExpanded((prev) => !prev)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-xs font-medium text-ink-primary hover:bg-surface"
-                  >
-                    <span>
-                      {alertsExpanded ? "Hide alerts" : "Scan for forest clearing"}
-                    </span>
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    {alertsExpanded && displayedAlerts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadJsonFile(`watchdog-sweep-${batch.id}.json`, {
+                            batch_id: batch.id,
+                            total_alerts: displayedAlerts.length,
+                            pii_redacted: true,
+                            alerts: displayedAlerts.map((a) => a.anonymized_incident_card),
+                          })
+                        }
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 text-xs font-medium text-ink-primary hover:border-border-strong"
+                      >
+                        <Download className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
+                        <span>Export anonymized alerts</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={watchdogLoading}
+                      onClick={() => {
+                        if (alertsExpanded) {
+                          setAlertsExpanded(false);
+                        } else {
+                          void handleRunWatchdogSweep();
+                        }
+                      }}
+                      className="inline-flex min-h-[44px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-xs font-medium text-ink-primary hover:bg-surface disabled:opacity-60"
+                    >
+                      <span>
+                        {watchdogLoading
+                          ? "Scanning reserves..."
+                          : alertsExpanded
+                            ? "Hide alerts"
+                            : "Scan for forest clearing"}
+                      </span>
+                    </button>
+                  </div>
                 </div>
+
+                {watchdogError && (
+                  <p className="text-xs text-block-ink">{watchdogError}</p>
+                )}
 
                 {alertsExpanded && (
                   <div className="flex flex-col gap-2.5">
-                    {watchdogAlerts.length === 0 ? (
+                    {displayedAlerts.length === 0 ? (
                       <p className="text-xs text-ink-secondary">
                         Zero reserve overlaps or post-2020 clearing alerts in this batch.
                       </p>
                     ) : (
-                      watchdogAlerts.map((alert) => {
-                        const waText = `Forest Watch Alert: ${alert.summary} (No farmer personal data included.)`;
-                        return (
-                          <div
-                            key={alert.id}
-                            className="flex flex-col justify-between gap-3 rounded-[6px] border border-border bg-surface-subtle p-3 sm:flex-row sm:items-center"
-                          >
-                            <div className="flex flex-col gap-1">
-                              <div className="flex items-center gap-2">
-                                <StatusBadge verdict={alert.severity} />
-                                <span className="text-xs font-semibold text-ink-primary">
-                                  {alert.plotRef}
-                                </span>
-                              </div>
-                              <p className="text-xs leading-[18px] text-ink-secondary">
-                                {alert.summary}
-                              </p>
+                      displayedAlerts.map((alert) => (
+                        <div
+                          key={alert.alert_id}
+                          className="flex flex-col justify-between gap-3 rounded-[6px] border border-border bg-surface-subtle p-3 sm:flex-row sm:items-center"
+                        >
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-2">
+                              <StatusBadge verdict={alert.severity} />
+                              <span className="text-xs font-semibold text-ink-primary">
+                                {alert.plot_ref}
+                              </span>
                             </div>
-                            <div className="flex flex-wrap gap-2">
-                              <a
-                                href={`https://wa.me/?text=${encodeURIComponent(waText)}`}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 text-xs font-medium text-ink-primary hover:border-border-strong"
-                              >
-                                <MessageSquareShare className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
-                                <span>Share alert on WhatsApp</span>
-                              </a>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  downloadJsonFile(`watchdog-alert-${alert.plotRef}.json`, {
-                                    alert_id: alert.id,
-                                    severity: alert.severity,
-                                    district: alert.district,
-                                    gn_division: alert.gnDivision,
-                                    nearest_reserve: alert.nearestReserveName,
-                                    nearest_reserve_km: alert.nearestReserveKm,
-                                    post_2020_loss_ha: alert.post2020LossHa,
-                                    pii_redacted: true,
-                                  })
-                                }
-                                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 text-xs font-medium text-ink-primary hover:border-border-strong"
-                              >
-                                <Download className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
-                                <span>Share alert report (no personal data)</span>
-                              </button>
-                            </div>
+                            <p className="text-xs leading-[18px] text-ink-secondary">
+                              {alert.summary}
+                            </p>
                           </div>
-                        );
-                      })
+                          <div className="flex flex-wrap gap-2">
+                            <a
+                              href={alert.wa_me_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 text-xs font-medium text-ink-primary hover:border-border-strong"
+                            >
+                              <MessageSquareShare
+                                className="h-3.5 w-3.5 text-brand"
+                                aria-hidden="true"
+                              />
+                              <span>Share alert on WhatsApp</span>
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadJsonFile(
+                                  `watchdog-alert-${alert.plot_ref}.json`,
+                                  alert.anonymized_incident_card,
+                                )
+                              }
+                              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 text-xs font-medium text-ink-primary hover:border-border-strong"
+                            >
+                              <Download className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
+                              <span>Share alert report (no personal data)</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))
                     )}
                   </div>
                 )}
@@ -808,7 +1448,7 @@ export default function SupplyWatchClient() {
 
               <section className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="relative flex-1 min-w-[200px]">
+                  <div className="relative min-w-[200px] flex-1">
                     <Search
                       className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-muted"
                       aria-hidden="true"
@@ -857,7 +1497,7 @@ export default function SupplyWatchClient() {
                         <th className="py-2.5 pr-3 font-medium">Area</th>
                         <th className="py-2.5 pr-3 font-medium">Reserve</th>
                         <th className="py-2.5 pr-3 font-medium">Status</th>
-                        <th className="py-2.5 font-medium text-right">Actions</th>
+                        <th className="py-2.5 text-right font-medium">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -867,7 +1507,9 @@ export default function SupplyWatchClient() {
                           <tr key={plot.id} className="border-b border-border last:border-b-0">
                             <td className="py-3 pr-3 font-semibold text-ink-primary">
                               <div>{plot.plotRef}</div>
-                              <div className="font-normal text-ink-muted">{plot.nicMasked}</div>
+                              <div className="font-normal text-ink-muted">
+                                {plot.permitCode || plot.nicMasked}
+                              </div>
                             </td>
                             <td className="py-3 pr-3 text-ink-secondary">
                               <div>{plot.gnDivision}</div>
@@ -922,13 +1564,15 @@ export default function SupplyWatchClient() {
                     </h2>
                     <p className="text-xs text-ink-secondary">
                       Green &lt;= 1,500 kg/ha/yr | Amber 1,500 to 2,500 kg/ha/yr | Red &gt; 2,500
-                      kg/ha/yr
+                      kg/ha/yr {customsSaving ? "| Saving..." : ""}
                     </p>
                   </div>
                   {!batch && (
                     <button
                       type="button"
-                      onClick={() => loadSampleScenario("clean")}
+                      onClick={() => {
+                        void loadSampleScenario("clean");
+                      }}
                       className="min-h-[44px] rounded-[6px] border border-brand bg-brand-soft px-3 text-xs font-medium text-brand"
                     >
                       Load Clean Sample Batch
@@ -948,9 +1592,8 @@ export default function SupplyWatchClient() {
                         onChange={(e) => {
                           const next = BOM_PRESETS.find((b) => b.id === e.target.value);
                           setSelectedBomId(e.target.value);
-                          if (next && batch) {
-                            setBatch({
-                              ...batch,
+                          if (next) {
+                            void persistBatchCustoms({
                               hsCode: next.hsCode,
                               naturalRubberPct: next.defaultPct,
                             });
@@ -982,6 +1625,11 @@ export default function SupplyWatchClient() {
                             naturalRubberPct: Number(e.target.value) || 0,
                           })
                         }
+                        onBlur={(e) =>
+                          void persistBatchCustoms({
+                            naturalRubberPct: Math.min(100, Math.max(1, Number(e.target.value) || 100)),
+                          })
+                        }
                         className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-sm tabular-nums text-ink-primary"
                       />
                     </label>
@@ -992,13 +1640,18 @@ export default function SupplyWatchClient() {
                       </span>
                       <input
                         type="number"
-                        min="0"
+                        min="1"
                         disabled={isBatchApproved}
                         value={batch.netMassKg}
                         onChange={(e) =>
                           setBatch({
                             ...batch,
                             netMassKg: Number(e.target.value) || 0,
+                          })
+                        }
+                        onBlur={(e) =>
+                          void persistBatchCustoms({
+                            netMassKg: Math.max(1, Number(e.target.value) || 1),
                           })
                         }
                         className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-sm tabular-nums text-ink-primary"
@@ -1015,9 +1668,11 @@ export default function SupplyWatchClient() {
                     </p>
                   </div>
                   <div className="rounded-[6px] border border-border bg-surface-subtle p-3.5">
-                    <span className="text-xs text-ink-muted">Annualized Yield</span>
+                    <span className="text-xs text-ink-muted">
+                      Cumulative Annualized Yield
+                    </span>
                     <p className="tabular-nums text-lg font-semibold text-ink-primary">
-                      {Math.round(volumeStats.annualizedYield).toLocaleString("en-US")} kg/ha/yr
+                      {Math.round(volumeStats.cumulativeYield).toLocaleString("en-US")} kg/ha/yr
                     </p>
                   </div>
                   <div className="flex flex-col justify-between rounded-[6px] border border-border bg-surface-subtle p-3.5">
@@ -1027,60 +1682,84 @@ export default function SupplyWatchClient() {
                     </div>
                   </div>
                 </div>
+
+                {volumeStats.cumulativeReuseBlocked && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-[6px] border border-block-border bg-block-bg p-3 text-xs text-block-ink"
+                  >
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <span>{volumeStats.message}</span>
+                  </div>
+                )}
               </div>
 
               <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h3 className="text-[15px] font-semibold text-ink-primary">
-                      Rubber already supplied per plot this year (2026 Ledger)
+                      Rubber already supplied per plot this year ({ledgerYear} Ledger)
                     </h3>
                     <p className="text-xs text-ink-secondary">
-                      Prevents plot reuse across multiple shipments beyond RRISL capacity.
+                      Persisted in Cloud Firestore across shipments to block plot reuse beyond RRISL
+                      capacity.
                     </p>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => setResetModalOpen(true)}
-                    disabled={isBatchApproved}
-                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] border border-block-border bg-block-bg px-3 text-xs font-medium text-block-ink disabled:opacity-50"
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] border border-block-border bg-block-bg px-3 text-xs font-medium text-block-ink"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Clear draft &amp; demo records</span>
                   </button>
                 </div>
 
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-border text-ink-muted">
-                        <th className="py-2 pr-3 font-medium">Plot</th>
-                        <th className="py-2 pr-3 font-medium">Permit</th>
-                        <th className="py-2 pr-3 font-medium">Area</th>
-                        <th className="py-2 pr-3 font-medium">Approved Dry NR (YTD)</th>
-                        <th className="py-2 font-medium">Ledger Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {SAMPLE_ANNUAL_LEDGER.map((row) => (
-                        <tr key={row.plotRef} className="border-b border-border last:border-b-0">
-                          <td className="py-2.5 pr-3 font-semibold text-ink-primary">
-                            {row.plotRef}
-                          </td>
-                          <td className="py-2.5 pr-3 text-ink-secondary">{row.permitCode}</td>
-                          <td className="tabular-nums py-2.5 pr-3 text-ink-primary">
-                            {row.areaHa.toFixed(2)} ha
-                          </td>
-                          <td className="tabular-nums py-2.5 pr-3 text-ink-primary">
-                            {row.approvedDryKg.toLocaleString("en-US")} kg
-                          </td>
-                          <td className="py-2.5 text-ink-secondary">{row.status}</td>
+                {ledgerEntries.length === 0 ? (
+                  <p className="rounded-[6px] border border-border bg-surface-subtle p-4 text-xs text-ink-secondary">
+                    No approved shipments recorded in the {ledgerYear} annual ledger yet. Signed
+                    APPROVED batches accumulate here automatically.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-border text-ink-muted">
+                          <th className="py-2 pr-3 font-medium">Plot / Permit Key</th>
+                          <th className="py-2 pr-3 font-medium">Area</th>
+                          <th className="py-2 pr-3 font-medium">Approved Dry NR (YTD)</th>
+                          <th className="py-2 pr-3 font-medium">Yield (kg/ha/yr)</th>
+                          <th className="py-2 font-medium">Ledger Status</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {ledgerEntries.map((row) => (
+                          <tr key={row.plot_key} className="border-b border-border last:border-b-0">
+                            <td className="py-2.5 pr-3 font-semibold text-ink-primary">
+                              {row.plot_key}
+                            </td>
+                            <td className="tabular-nums py-2.5 pr-3 text-ink-primary">
+                              {row.area_ha.toFixed(2)} ha
+                            </td>
+                            <td className="tabular-nums py-2.5 pr-3 text-ink-primary">
+                              {Math.round(row.total_approved_dry_kg).toLocaleString("en-US")} kg
+                            </td>
+                            <td className="tabular-nums py-2.5 pr-3 text-ink-secondary">
+                              {Math.round(row.cumulative_yield_kg_ha_yr ?? 0).toLocaleString("en-US")}
+                            </td>
+                            <td className="py-2.5">
+                              <StatusBadge
+                                verdict={row.zone ?? "GREEN"}
+                                label={row.status_label ?? "Within normal cap"}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </section>
           )}
@@ -1098,7 +1777,7 @@ export default function SupplyWatchClient() {
                   <button
                     type="button"
                     onClick={() => {
-                      loadSampleScenario("clean");
+                      void loadSampleScenario("clean");
                     }}
                     className="inline-flex min-h-[48px] w-fit items-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white"
                   >
@@ -1118,11 +1797,17 @@ export default function SupplyWatchClient() {
                       </p>
                     </div>
                     <StatusBadge
-                      verdict={unresolvedIssues.length === 0 ? "GREEN" : "RED"}
+                      verdict={
+                        unresolvedIssues.length === 0 && !volumeStats.exportBlocked
+                          ? "GREEN"
+                          : "RED"
+                      }
                       label={
-                        unresolvedIssues.length === 0
+                        unresolvedIssues.length === 0 && !volumeStats.exportBlocked
                           ? "Zero unresolved flags"
-                          : `${unresolvedIssues.length} flag(s) open`
+                          : unresolvedIssues.length > 0
+                            ? `${unresolvedIssues.length} flag(s) open`
+                            : "Volume / NAR gate open"
                       }
                     />
                   </div>
@@ -1153,8 +1838,7 @@ export default function SupplyWatchClient() {
                               const next = BOM_PRESETS.find((b) => b.id === e.target.value);
                               setSelectedBomId(e.target.value);
                               if (next) {
-                                setBatch({
-                                  ...batch,
+                                void persistBatchCustoms({
                                   hsCode: next.hsCode,
                                   naturalRubberPct: next.defaultPct,
                                 });
@@ -1186,6 +1870,14 @@ export default function SupplyWatchClient() {
                                 naturalRubberPct: Number(e.target.value) || 0,
                               })
                             }
+                            onBlur={(e) =>
+                              void persistBatchCustoms({
+                                naturalRubberPct: Math.min(
+                                  100,
+                                  Math.max(1, Number(e.target.value) || 100),
+                                ),
+                              })
+                            }
                             className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-sm tabular-nums text-ink-primary"
                           />
                         </label>
@@ -1206,6 +1898,11 @@ export default function SupplyWatchClient() {
                                 narUnits: e.target.value ? Number(e.target.value) : null,
                               })
                             }
+                            onBlur={(e) =>
+                              void persistBatchCustoms({
+                                narUnits: e.target.value ? Number(e.target.value) : null,
+                              })
+                            }
                             className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-sm tabular-nums text-ink-primary"
                           />
                         </label>
@@ -1222,7 +1919,7 @@ export default function SupplyWatchClient() {
                       <input
                         type="checkbox"
                         disabled={isBatchApproved}
-                        checked={attestIdChecked}
+                        checked={isBatchApproved || attestIdChecked}
                         onChange={(e) => setAttestIdChecked(e.target.checked)}
                         className="mt-1 h-4 w-4 accent-brand"
                       />
@@ -1236,7 +1933,7 @@ export default function SupplyWatchClient() {
                       <input
                         type="checkbox"
                         disabled={isBatchApproved}
-                        checked={attestPermitChecked}
+                        checked={isBatchApproved || attestPermitChecked}
                         onChange={(e) => setAttestPermitChecked(e.target.checked)}
                         className="mt-1 h-4 w-4 accent-brand"
                       />
@@ -1250,7 +1947,7 @@ export default function SupplyWatchClient() {
                       <input
                         type="checkbox"
                         disabled={isBatchApproved}
-                        checked={attestEudrChecked}
+                        checked={isBatchApproved || attestEudrChecked}
                         onChange={(e) => setAttestEudrChecked(e.target.checked)}
                         className="mt-1 h-4 w-4 accent-brand"
                       />
@@ -1267,7 +1964,7 @@ export default function SupplyWatchClient() {
                       <input
                         type="text"
                         disabled={isBatchApproved}
-                        value={signedOfficerName}
+                        value={isBatchApproved ? batch.signedByName || signedOfficerName : signedOfficerName}
                         onChange={(e) => setSignedOfficerName(e.target.value)}
                         placeholder="e.g. R. Fernando"
                         className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-sm text-ink-primary"
@@ -1287,65 +1984,59 @@ export default function SupplyWatchClient() {
                     {!isBatchApproved ? (
                       <button
                         type="button"
-                        onClick={handleSignOffAndApprove}
-                        className="inline-flex min-h-[48px] w-fit items-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white hover:bg-brand-hover"
+                        disabled={signOffBusy}
+                        onClick={() => {
+                          void handleSignOffAndApprove();
+                        }}
+                        className="inline-flex min-h-[48px] w-fit items-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-60"
                       >
                         <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                        <span>Review and sign off</span>
+                        <span>{signOffBusy ? "Signing off..." : "Review and sign off"}</span>
                       </button>
                     ) : (
                       <div className="flex flex-col gap-3 rounded-[6px] border border-pass-border bg-pass-bg p-4">
                         <div className="flex items-center gap-2 text-sm font-semibold text-pass-ink">
                           <Lock className="h-4 w-4" aria-hidden="true" />
                           <span>
-                            Batch signed by {signedOfficerName} and locked (APPROVED)
+                            Batch signed by {batch.signedByName || signedOfficerName} and locked
+                            (APPROVED)
                           </span>
                         </div>
-                        {signedDossierHash && (
-                          <p className="font-mono text-xs text-pass-ink">{signedDossierHash}</p>
+                        {batch.dossierSha256 && (
+                          <p className="break-all font-mono text-xs text-pass-ink">
+                            SHA-256: {batch.dossierSha256}
+                          </p>
                         )}
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
-                            onClick={() =>
-                              downloadJsonFile(`traces-sample-${batch.id}.geojson`, {
-                                type: "FeatureCollection",
-                                name: batch.batchLabel,
-                                features: activePlots.map((p) => ({
-                                  type: "Feature",
-                                  properties: {
-                                    plot_ref: p.plotRef,
-                                    CountryOfProduction: "LK",
-                                    area_ha: p.areaHa,
-                                    hs_code: activeBom.hsCode,
-                                  },
-                                  geometry: p.geometry,
-                                })),
-                              })
-                            }
-                            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white hover:bg-brand-hover"
+                            disabled={exportBusy}
+                            onClick={() => {
+                              void handleDownloadTraces();
+                            }}
+                            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-60"
                           >
                             <Download className="h-4 w-4" aria-hidden="true" />
                             <span>Download TRACES GeoJSON</span>
                           </button>
                           <button
                             type="button"
-                            onClick={() =>
-                              downloadJsonFile(`audit-dossier-${batch.id}.json`, {
-                                batch_id: batch.id,
-                                status: "APPROVED",
-                                signed_by: signedOfficerName,
-                                dossier_sha256: signedDossierHash,
-                                hs_code: activeBom.hsCode,
-                                natural_rubber_pct: batch.naturalRubberPct,
-                                nar_units: batch.narUnits,
-                                plot_count: activePlots.length,
-                              })
-                            }
-                            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
+                            disabled={exportBusy}
+                            onClick={() => {
+                              void handleDownloadDossier();
+                            }}
+                            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary hover:bg-surface-subtle disabled:opacity-60"
                           >
                             <FileCheck2 className="h-4 w-4 text-brand" aria-hidden="true" />
                             <span>Download audit record (tamper-proof)</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => window.print()}
+                            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border bg-surface px-4 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
+                          >
+                            <Printer className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
+                            <span>Print audit summary</span>
                           </button>
                         </div>
                       </div>
@@ -1372,9 +2063,12 @@ export default function SupplyWatchClient() {
       <PlotInspectionModal
         key={selectedPlot?.id ?? "none"}
         plot={selectedPlot}
+        isSample={Boolean(batch?.isSample)}
+        isBatchApproved={Boolean(isBatchApproved)}
         onClose={() => setSelectedPlot(null)}
         onConfirmReplanting={handleConfirmReplanting}
         onRemoveFromShipment={handleRemovePlot}
+        onInspectPhoto={batch?.isBackendSynced ? handleInspectFieldPhoto : undefined}
       />
 
       <Modal
@@ -1399,7 +2093,9 @@ export default function SupplyWatchClient() {
             </button>
             <button
               type="button"
-              onClick={handleClearDraftAndDemo}
+              onClick={() => {
+                void handleClearDraftAndDemo();
+              }}
               className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] bg-block-ink px-4 text-sm font-medium text-white"
             >
               <AlertTriangle className="h-4 w-4" aria-hidden="true" />

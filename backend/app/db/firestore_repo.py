@@ -70,6 +70,14 @@ class FirestoreRepository(ABC):
         """Fetch a batch strictly scoped to tenant_uid."""
 
     @abstractmethod
+    def get_batch_by_idempotency_key(
+        self,
+        tenant_uid: str,
+        idempotency_key: str,
+    ) -> dict[str, Any] | None:
+        """Fetch an existing tenant batch matching idempotency_key, if any."""
+
+    @abstractmethod
     def list_batches(
         self,
         tenant_uid: str,
@@ -110,6 +118,10 @@ class FirestoreRepository(ABC):
         plot_data: dict[str, Any],
     ) -> dict[str, Any]:
         """Write a plot document under /workspaces/{tenant_uid}/batches/{batch_id}/plots."""
+
+    @abstractmethod
+    def get_plot(self, tenant_uid: str, batch_id: str, plot_id: str) -> dict[str, Any] | None:
+        """Fetch a single plot document strictly scoped to tenant_uid and batch_id."""
 
     @abstractmethod
     def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
@@ -221,6 +233,18 @@ class InMemoryFirestoreRepository(FirestoreRepository):
         record = self._batches.get(tenant_uid, {}).get(batch_id)
         return deepcopy(record) if record is not None else None
 
+    def get_batch_by_idempotency_key(
+        self,
+        tenant_uid: str,
+        idempotency_key: str,
+    ) -> dict[str, Any] | None:
+        if not idempotency_key:
+            return None
+        for existing in self._batches.get(tenant_uid, {}).values():
+            if existing.get("idempotency_key") == idempotency_key:
+                return deepcopy(existing)
+        return None
+
     def list_batches(
         self,
         tenant_uid: str,
@@ -295,6 +319,12 @@ class InMemoryFirestoreRepository(FirestoreRepository):
         record = {"plot_id": plot_id, **deepcopy(plot_data)}
         batch_plots[plot_id] = record
         return deepcopy(record)
+
+    def get_plot(self, tenant_uid: str, batch_id: str, plot_id: str) -> dict[str, Any] | None:
+        if batch_id not in self._batches.get(tenant_uid, {}):
+            return None
+        record = self._plots.get(tenant_uid, {}).get(batch_id, {}).get(plot_id)
+        return deepcopy(record) if record is not None else None
 
     def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
         if batch_id not in self._batches.get(tenant_uid, {}):
@@ -461,6 +491,24 @@ class CloudFirestoreRepository(FirestoreRepository):
         )
         return snap.to_dict() if snap.exists else None
 
+    def get_batch_by_idempotency_key(
+        self,
+        tenant_uid: str,
+        idempotency_key: str,
+    ) -> dict[str, Any] | None:
+        if not idempotency_key:
+            return None
+        client = self._get_client()
+        matches = list(
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .where("idempotency_key", "==", idempotency_key)
+            .limit(1)
+            .stream()
+        )
+        return matches[0].to_dict() if matches and matches[0].exists else None
+
     def list_batches(
         self,
         tenant_uid: str,
@@ -487,6 +535,8 @@ class CloudFirestoreRepository(FirestoreRepository):
         signed_by_name: str,
         dossier_sha256: str,
     ) -> dict[str, Any] | None:
+        from google.cloud import firestore as gcf
+
         client = self._get_client()
         ref = (
             client.collection("workspaces")
@@ -494,21 +544,26 @@ class CloudFirestoreRepository(FirestoreRepository):
             .collection("batches")
             .document(batch_id)
         )
-        snap = ref.get()
-        if not snap.exists:
-            return None
-        data = snap.to_dict() or {}
-        if data.get("status") == "APPROVED":
-            raise ImmutableBatchError(f"Batch {batch_id} is already APPROVED and immutable.")
-        updates = {
-            "status": "APPROVED",
-            "signed_by_name": signed_by_name,
-            "signed_at": _utc_now_iso(),
-            "dossier_sha256": dossier_sha256,
-        }
-        ref.update(updates)
-        data.update(updates)
-        return data
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> dict[str, Any] | None:
+            snap = ref.get(transaction=transaction)
+            if not snap.exists:
+                return None
+            data = snap.to_dict() or {}
+            if data.get("status") == "APPROVED":
+                raise ImmutableBatchError(f"Batch {batch_id} is already APPROVED and immutable.")
+            updates = {
+                "status": "APPROVED",
+                "signed_by_name": signed_by_name,
+                "signed_at": _utc_now_iso(),
+                "dossier_sha256": dossier_sha256,
+            }
+            transaction.update(ref, updates)
+            data.update(updates)
+            return data
+
+        return _txn(client.transaction())
 
     def update_batch(
         self,
@@ -573,6 +628,19 @@ class CloudFirestoreRepository(FirestoreRepository):
         record = {"plot_id": plot_id, **plot_data}
         batch_ref.collection("plots").document(plot_id).set(record)
         return record
+
+    def get_plot(self, tenant_uid: str, batch_id: str, plot_id: str) -> dict[str, Any] | None:
+        client = self._get_client()
+        snap = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+            .collection("plots")
+            .document(plot_id)
+            .get()
+        )
+        return snap.to_dict() if snap.exists else None
 
     def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
         client = self._get_client()

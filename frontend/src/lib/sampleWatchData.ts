@@ -29,6 +29,12 @@ export interface WatchPlotRecord {
   replantingConfirmed: boolean;
   removedFromShipment: boolean;
   allocatedDryKg: number;
+  thumb2020Url?: string | null;
+  thumb2026Url?: string | null;
+  cloudFallbackNote?: string | null;
+  photoObservationNote?: string | null;
+  photoCanopyAssessment?: string | null;
+  officerNote?: string | null;
   traceSteps: { level: 1 | 2 | 3; title: string; summary: string; latencyMs: number }[];
 }
 
