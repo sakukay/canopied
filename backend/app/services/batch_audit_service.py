@@ -273,13 +273,27 @@ class BatchAuditService:
                     f"Plot verification could not complete: {type(exc).__name__}",
                 )
 
-        self._repo.upsert_plot(tenant_uid, batch_id, str(plot_spec["plot_id"]), record)
-        async with progress_lock:
-            progress_state["completed"] += 1
-            self._repo.update_batch(
+        try:
+            await asyncio.to_thread(
+                self._repo.upsert_plot,
                 tenant_uid,
                 batch_id,
-                {"completed_plots": progress_state["completed"]},
+                str(plot_spec["plot_id"]),
+                record,
+            )
+            async with progress_lock:
+                progress_state["completed"] += 1
+                await asyncio.to_thread(
+                    self._repo.update_batch,
+                    tenant_uid,
+                    batch_id,
+                    {"completed_plots": progress_state["completed"]},
+                )
+        except KeyError:
+            logger.info(
+                "Batch %s was cleared while plot %s finished; skipping write.",
+                batch_id,
+                plot_spec.get("plot_id"),
             )
         return record
 
@@ -311,24 +325,29 @@ class BatchAuditService:
             )
             integrity_issues = detect_batch_integrity_issues(list(records))
             kpis = compute_batch_kpis(list(records))
-            self._repo.update_batch(
-                tenant_uid,
-                batch_id,
-                {
-                    "status": "READY",
-                    "completed_plots": len(plot_specs),
-                    "total_plots": len(plot_specs),
-                    "integrity_issues": integrity_issues,
-                    "kpis": kpis,
-                    "completed_at": _utc_now_iso(),
-                },
-            )
+            try:
+                await asyncio.to_thread(
+                    self._repo.update_batch,
+                    tenant_uid,
+                    batch_id,
+                    {
+                        "status": "READY",
+                        "completed_plots": len(plot_specs),
+                        "total_plots": len(plot_specs),
+                        "integrity_issues": integrity_issues,
+                        "kpis": kpis,
+                        "completed_at": _utc_now_iso(),
+                    },
+                )
+            except KeyError:
+                logger.info("Batch %s was cleared before completion update.", batch_id)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.exception("Batch job %s failed unexpectedly: %s", batch_id, type(exc).__name__)
             try:
-                self._repo.update_batch(
+                await asyncio.to_thread(
+                    self._repo.update_batch,
                     tenant_uid,
                     batch_id,
                     {

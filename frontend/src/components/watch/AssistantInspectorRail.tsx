@@ -1,7 +1,9 @@
 "use client";
 
-import { BookOpen, Compass, ShieldAlert, X } from "lucide-react";
+import { useState } from "react";
+import { BookOpen, ChevronDown, ChevronUp, Compass, ShieldAlert, X } from "lucide-react";
 import { BRAND } from "@/config/brand";
+import type { KBCitation, TraceStep } from "@/lib/api";
 import {
   SAMPLE_EUDR_CITATIONS,
   type WatchPlotRecord,
@@ -14,6 +16,11 @@ export interface InspectorRailResponse {
   summary: string;
   blockedReason: string | null;
   matchedPlots: WatchPlotRecord[];
+  citations?: KBCitation[];
+  toolTrace?: TraceStep[];
+  toolsCalled?: string[];
+  isLoading?: boolean;
+  errorMessage?: string | null;
 }
 
 interface AssistantInspectorRailProps {
@@ -39,6 +46,19 @@ function RailContent({
   onQuickCommand: (cmd: string) => void;
   onSelectPlot: (plot: WatchPlotRecord) => void;
 }) {
+  const [traceOpen, setTraceOpen] = useState(false);
+
+  const citationsToRender: { docSource: string; sectionRef: string; snippet: string }[] =
+    response && !response.isLoading
+      ? (response.citations || []).map((c) => ({
+          docSource: c.doc_source,
+          sectionRef: c.section_ref,
+          snippet: c.snippet,
+        }))
+      : SAMPLE_EUDR_CITATIONS;
+
+  const toolTrace = response?.toolTrace || [];
+
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-1.5">
@@ -57,12 +77,35 @@ function RailContent({
         </div>
       </div>
 
-      {response ? (
+      {response?.isLoading ? (
+        <div
+          aria-live="polite"
+          className="flex flex-col gap-2.5 rounded-[8px] border border-border bg-surface p-3.5"
+        >
+          <div className="text-xs text-ink-muted">Query: {response.query}</div>
+          <div className="h-4 w-44 animate-pulse rounded bg-border" />
+          <div className="h-3 w-full animate-pulse rounded bg-surface-subtle" />
+          <div className="h-3 w-4/5 animate-pulse rounded bg-surface-subtle" />
+        </div>
+      ) : response ? (
         <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-3.5">
           <div className="text-xs text-ink-muted">Query: {response.query}</div>
 
+          {response.errorMessage && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-[6px] border border-review-border bg-review-bg p-3 text-xs leading-[18px] text-review-ink"
+            >
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>{response.errorMessage}</span>
+            </div>
+          )}
+
           {response.blockedReason ? (
-            <div className="flex items-start gap-2 rounded-[6px] border border-block-border bg-block-bg p-3 text-xs leading-[18px] text-block-ink">
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-[6px] border border-block-border bg-block-bg p-3 text-xs leading-[18px] text-block-ink"
+            >
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>{response.blockedReason}</span>
             </div>
@@ -84,12 +127,51 @@ function RailContent({
                       {plot.plotRef} ({plot.gnDivision})
                     </span>
                     <span className="tabular-nums text-[11px] text-ink-secondary">
-                      {plot.nearestReserveKm.toFixed(1)} km from {plot.nearestReserveName}
+                      {plot.wdpaOverlap
+                        ? `0.0 km (Overlap: ${plot.nearestReserveName})`
+                        : `${plot.nearestReserveKm.toFixed(1)} km from ${plot.nearestReserveName}`}
                     </span>
                   </div>
                   <StatusBadge verdict={plot.verdict} />
                 </button>
               ))}
+            </div>
+          )}
+
+          {toolTrace.length > 0 && (
+            <div className="rounded-[6px] border border-border bg-surface-subtle">
+              <button
+                type="button"
+                onClick={() => setTraceOpen((prev) => !prev)}
+                aria-expanded={traceOpen}
+                className="flex min-h-[40px] w-full items-center justify-between px-3 text-left text-xs font-medium text-ink-primary"
+              >
+                <span>
+                  See how {BRAND.assistantName} checked this ({toolTrace.length} steps)
+                </span>
+                {traceOpen ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
+                )}
+              </button>
+              {traceOpen && (
+                <div className="flex flex-col gap-1.5 border-t border-border p-2.5">
+                  {toolTrace.map((step, idx) => (
+                    <div key={idx} className="rounded-[6px] border border-border bg-surface p-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2 font-semibold text-ink-primary">
+                        <span>
+                          L{step.level}: {step.title} ({step.tool})
+                        </span>
+                        <span className="tabular-nums text-ink-muted">
+                          {step.latency_ms.toFixed(1)} ms
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-ink-secondary">{step.summary}</p>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -100,20 +182,22 @@ function RailContent({
         </div>
       )}
 
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
-          <BookOpen className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
-          <span>Cited EU Manual v3.0 Rules</span>
-        </div>
-        {SAMPLE_EUDR_CITATIONS.map((cit, idx) => (
-          <div key={idx} className="rounded-[6px] border border-border bg-surface p-3 text-xs">
-            <p className="font-semibold text-ink-primary">
-              {cit.docSource} ({cit.sectionRef})
-            </p>
-            <p className="mt-1 leading-[18px] text-ink-secondary">{cit.snippet}</p>
+      {citationsToRender.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
+            <BookOpen className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
+            <span>Cited EU Manual v3.0 Rules</span>
           </div>
-        ))}
-      </div>
+          {citationsToRender.map((cit, idx) => (
+            <div key={idx} className="rounded-[6px] border border-border bg-surface p-3 text-xs">
+              <p className="font-semibold text-ink-primary">
+                {cit.docSource} ({cit.sectionRef})
+              </p>
+              <p className="mt-1 leading-[18px] text-ink-secondary">{cit.snippet}</p>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="rounded-[6px] border border-border bg-surface-subtle p-3 text-[11px] leading-[16px] text-ink-muted">
         Safety boundaries: {BRAND.assistantName} never invents GPS coordinates, never softens RED or

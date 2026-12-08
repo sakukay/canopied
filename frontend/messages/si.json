@@ -165,5 +165,28 @@
     "shareRc123Whatsapp": "RC123 පෝරමය WhatsApp හරහා බෙදාගන්න",
     "printRc123": "RC123 පෝරමය මුද්‍රණය කරන්න",
     "downloadRc123": "RC123 පෝරමය සුරකින්න (.html)"
+  },
+  "atlas": {
+    "speakSnapTitle": "{assistant} සමඟ කතා කර හෝ ඡායාරූප ගෙන පුරවන්න",
+    "speakSnapSubtitle": "සිංහල, දෙමළ, ඉංග්‍රීසි හෝ Singlish/Tanglish වලින් ටයිප් කරන්න, කතා කරන්න, නැතහොත් ඔප්පුව ගන්න.",
+    "inputPlaceholder": "උදා: mage idama sinhala deed ekak thiyenawa, හෝ Dodangoda 2A 1R 15P",
+    "askBtn": "{assistant} ගෙන් අසන්න",
+    "askingBtn": "පරීක්ෂා කරමින්...",
+    "speakBtn": "කතා කරන්න",
+    "stopSpeakBtn": "නවත්වන්න",
+    "recordingNote": "හඬ පටිගත වෙමින් පවතී... අවසන් වූ පසු නවත්වන්න ඔබන්න.",
+    "micDenied": "මයික්‍රෆෝන අවසරය නොමැත. කරුණාකර ටයිප් කරන්න හෝ ඔප්පු ඡායාරූපය ගන්න.",
+    "offlineNote": "දැන් අන්තර්ජාලය නොමැත. පහතින් ඉඩම සුරකින්න හෝ අන්තර්ජාලයට සම්බන්ධ වී {assistant} ගෙන් අසන්න.",
+    "chipFamily": "පවුලේ ඉඩම (ඔප්පු නැත)",
+    "chipFamilyQuery": "mage idama family land ekak, oppuwa naha",
+    "chipVillage": "Dodangoda සිතියම",
+    "chipVillageQuery": "Center map on Dodangoda village in Kalutara",
+    "chipFourHa": "හෙක්ටයාර 4 EU නීතිය",
+    "chipFourHaQuery": "When do I need to draw a polygon instead of 1 GPS point?",
+    "seeTrace": "{assistant} පරීක්ෂා කළ ආකාරය ({count} පියවර)",
+    "citationsLabel": "EUDR නියාමන මූලාශ්‍ර",
+    "dismissLabel": "පිළිතුර වසන්න",
+    "rc123ReadyLabel": "RC123 පෝරම ලැයිස්තුව සූදානම් (පියවර {count})",
+    "fixCardLabel": "ඊළඟ පියවර"
   }
 }

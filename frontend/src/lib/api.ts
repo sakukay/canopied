@@ -1223,3 +1223,151 @@ export async function exportBatchDossier(
   }
   return (await response.json()) as Record<string, unknown>;
 }
+
+export type AtlasActiveTab = "check" | "watch";
+
+export interface AtlasUiAction {
+  type:
+    | "FILL_FORM"
+    | "CENTER_MAP"
+    | "FILTER_VIEW"
+    | "RUN_AUDIT"
+    | "RUN_WATCHDOG"
+    | "SHOW_FIX_CARD"
+    | "OPEN_PLOT";
+  payload: Record<string, unknown>;
+}
+
+export interface AtlasMatchedPlotSummary {
+  plot_id: string;
+  plot_ref: string;
+  district?: string;
+  ds_division?: string;
+  admin_unit?: string;
+  area_ha?: number;
+  arp_display?: string;
+  permit_code?: string | null;
+  permit_type?: "NP" | "RP" | null;
+  owner_name?: string;
+  wdpa_overlap?: boolean;
+  nearest_reserve_km?: number | null;
+  nearest_reserve_name?: string | null;
+  baseline_2020_forest?: boolean;
+  post_2020_loss_ha?: number;
+  loss_year?: number | null;
+  verdict: VerdictType;
+  verdict_rule_id?: string;
+  ui_label?: string;
+  explanation?: string;
+  officer_override?: "CONFIRMED_REPLANTING" | "REMOVED" | null;
+  removed_from_shipment?: boolean;
+  trace_steps?: {
+    level: 1 | 2 | 3;
+    title: string;
+    summary: string;
+    latency_ms: number;
+    status?: string;
+  }[];
+}
+
+export interface AtlasAssistResponse {
+  reply_text: string;
+  language: LanguageCode;
+  detected_language: string;
+  blocked: boolean;
+  block_code: string | null;
+  refused_off_topic: boolean;
+  citations: KBCitation[];
+  ui_actions: AtlasUiAction[];
+  tools_called: string[];
+  tool_trace: TraceStep[];
+  matched_plots: AtlasMatchedPlotSummary[];
+  intake: DocumentIntakeResult | null;
+  audit_result: PlotAuditResult | null;
+  fix_card: FixCard | null;
+  rc123_checklist: RC123Checklist | null;
+  watchdog_result: WatchdogSweepResponse | null;
+  degraded: boolean;
+  used_fallback: boolean;
+}
+
+export interface AtlasAssistOptions {
+  message?: string | null;
+  activeTab: AtlasActiveTab;
+  language?: LanguageCode;
+  screenContext?: Record<string, unknown>;
+  idToken?: string | null;
+  audioFile?: Blob | null;
+  audioFileName?: string;
+  documentFile?: File | null;
+  signal?: AbortSignal;
+}
+
+export async function assistWithAtlas(
+  options: AtlasAssistOptions,
+): Promise<AtlasAssistResponse> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+  };
+  if (options.idToken) {
+    headers.Authorization = `Bearer ${options.idToken}`;
+  }
+
+  const hasMedia = Boolean(options.audioFile || options.documentFile);
+  let body: BodyInit;
+
+  if (hasMedia) {
+    const mediaBlob = options.audioFile ?? options.documentFile;
+    if (!mediaBlob || mediaBlob.size <= 0) {
+      throw new ApiError(400, "Attached audio or document is empty.");
+    }
+    if (mediaBlob.size > MAX_UPLOAD_BYTES) {
+      throw new ApiError(413, "Attachment exceeds the 5 MB RAM-only upload limit.");
+    }
+    const formData = new FormData();
+    formData.append("active_tab", options.activeTab);
+    formData.append("language", options.language ?? "en");
+    formData.append("screen_context_json", JSON.stringify(options.screenContext ?? {}));
+    if (options.message && options.message.trim()) {
+      formData.append("message", options.message.trim());
+    }
+    if (options.audioFile) {
+      const audioType = (options.audioFile.type || "audio/webm").split(";")[0].trim() || "audio/webm";
+      const fileObj =
+        options.audioFile instanceof File
+          ? options.audioFile
+          : new File([options.audioFile], options.audioFileName || "voice-note.webm", {
+              type: audioType,
+            });
+      formData.append("audio", fileObj);
+    } else if (options.documentFile) {
+      formData.append("file", options.documentFile);
+    }
+    body = formData;
+  } else {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify({
+      message: options.message?.trim() || null,
+      active_tab: options.activeTab,
+      language: options.language ?? "en",
+      screen_context_json: options.screenContext ?? {},
+    });
+  }
+
+  const response = await fetch(`${API_BASE_URL}/atlas/assist`, {
+    method: "POST",
+    headers,
+    body,
+    signal: options.signal,
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Assistant request failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  return (await response.json()) as AtlasAssistResponse;
+}

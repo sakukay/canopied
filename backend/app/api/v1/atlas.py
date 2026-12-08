@@ -1,0 +1,288 @@
+"""Embedded action assistant endpoint supporting Tab 1 open access and Tab 2 tenant-scoped queries (F-22)."""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+from typing import Any, Literal, cast
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, ConfigDict, Field
+from starlette.datastructures import FormData, UploadFile
+from starlette.formparsers import MultiPartException
+from starlette.requests import ClientDisconnect
+
+from app.api.ram_multipart import (
+    CHUNK_SIZE,
+    MULTIPART_FIELD_OVERHEAD_BYTES,
+    RamOnlyMultiPartParser,
+    normalize_mime,
+)
+from app.core.auth import get_current_user
+from app.core.config import Settings
+from app.core.rate_limit import (
+    DistributedRateLimiter,
+    RateLimitExceededError,
+    extract_client_ip,
+    raise_rate_limit_http_error,
+)
+from app.domain.remediation import LanguageCode
+from app.services.ai_gateway import (
+    ALLOWED_AUDIO_MIMES,
+    ALLOWED_DOCUMENT_MIMES,
+    DailyQuotaExceededError,
+    UploadTooLargeError,
+)
+from app.services.atlas_agent import (
+    AtlasAgentService,
+    AtlasAssistResponse,
+    BatchNotFoundError,
+)
+
+router = APIRouter(prefix="/atlas", tags=["atlas"])
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+_ALLOWED_ATLAS_MIMES = ALLOWED_DOCUMENT_MIMES | ALLOWED_AUDIO_MIMES
+_BATCH_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+class AtlasAssistJsonRequest(BaseModel):
+    """JSON payload accepted by POST /api/v1/atlas/assist."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    message: str | None = Field(default=None, max_length=2000)
+    active_tab: Literal["check", "watch"] = "check"
+    language: LanguageCode = "en"
+    screen_context_json: dict[str, Any] = Field(default_factory=dict)
+
+
+def _get_rate_limiter(request: Request) -> DistributedRateLimiter | None:
+    return getattr(request.app.state, "rate_limiter", None)
+
+
+def _parse_screen_context(raw: Any) -> dict[str, Any]:
+    if raw is None or raw == "":
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="screen_context_json must be valid JSON.",
+            ) from exc
+        if not isinstance(parsed, dict):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="screen_context_json must decode to a JSON object.",
+            )
+        return parsed
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail="Invalid screen_context_json format.",
+    )
+
+
+@router.post("/assist", response_model=AtlasAssistResponse)
+async def atlas_assist(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> AtlasAssistResponse:
+    """Run embedded assistant with 8 ADK tools, 3 server hard blocks, and EN/SI/TA/Singlish/Tanglish support."""
+    settings: Settings = request.app.state.settings
+    atlas_agent: AtlasAgentService = request.app.state.atlas_agent
+    rate_limiter = _get_rate_limiter(request)
+    max_bytes = int(settings.max_upload_bytes)
+
+    content_type = normalize_mime(request.headers.get("content-type"))
+    message: str | None = None
+    active_tab: Literal["check", "watch"] = "check"
+    language: LanguageCode = "en"
+    screen_context: dict[str, Any] = {}
+    attachment_bytes: bytes | None = None
+    attachment_mime: str | None = None
+    attachment_kind: Literal["document", "audio"] | None = None
+
+    atlas_bucket_key: str | None = None
+    form: FormData | None = None
+    uploaded: UploadFile | None = None
+    parser: RamOnlyMultiPartParser | None = None
+    buf = io.BytesIO()
+
+    try:
+        if content_type == "multipart/form-data":
+            async def _bounded_stream():
+                total_stream_bytes = 0
+                max_total_stream = max_bytes + MULTIPART_FIELD_OVERHEAD_BYTES
+                try:
+                    async for chunk in request.stream():
+                        if not chunk:
+                            continue
+                        total_stream_bytes += len(chunk)
+                        if total_stream_bytes > max_total_stream:
+                            raise UploadTooLargeError(
+                                f"Uploaded payload exceeds maximum allowed size of {max_bytes} bytes."
+                            )
+                        yield chunk
+                except ClientDisconnect as exc:
+                    raise HTTPException(status_code=400, detail="Client disconnected during upload.") from exc
+
+            parser = RamOnlyMultiPartParser(
+                request.headers,
+                _bounded_stream(),
+                max_file_bytes=max_bytes,
+            )
+            form = await parser.parse()
+
+            raw_tab = str(form.get("active_tab") or "check").strip().lower()
+            if raw_tab not in ("check", "watch"):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="active_tab must be 'check' or 'watch'.",
+                )
+            active_tab = cast(Literal["check", "watch"], raw_tab)
+
+            raw_lang = str(form.get("language") or "en").strip().lower()
+            if raw_lang not in ("en", "si", "ta"):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Invalid language; expected 'en', 'si', or 'ta'.",
+                )
+            language = cast(LanguageCode, raw_lang)
+
+            raw_msg = form.get("message")
+            message = str(raw_msg).strip() if isinstance(raw_msg, str) and raw_msg.strip() else None
+            if message and len(message) > 2000:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="message exceeds maximum length of 2000 characters.",
+                )
+
+            screen_context = _parse_screen_context(form.get("screen_context_json"))
+
+            audio_field = form.get("audio")
+            file_field = form.get("file")
+            chosen_field = audio_field if isinstance(audio_field, UploadFile) else (
+                file_field if isinstance(file_field, UploadFile) else None
+            )
+            if chosen_field is not None:
+                uploaded = chosen_field
+                clean_mime = normalize_mime(uploaded.content_type)
+                if clean_mime not in _ALLOWED_ATLAS_MIMES:
+                    raise HTTPException(
+                        status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                        detail=(
+                            f"Unsupported media type {clean_mime or uploaded.content_type!r}. "
+                            "Allowed: JPEG, PNG, WebP, PDF, WebM, MP4, WAV."
+                        ),
+                    )
+                total_read = 0
+                while True:
+                    chunk = await uploaded.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    total_read += len(chunk)
+                    if total_read > max_bytes:
+                        raise UploadTooLargeError(
+                            f"Uploaded file exceeds maximum allowed size of {max_bytes} bytes."
+                        )
+                    buf.write(chunk)
+                raw_bytes = buf.getvalue()
+                if not raw_bytes:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Uploaded attachment is empty.",
+                    )
+                attachment_bytes = raw_bytes
+                attachment_mime = clean_mime
+                attachment_kind = "audio" if clean_mime in ALLOWED_AUDIO_MIMES else "document"
+        else:
+            try:
+                body_raw = await request.json()
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="Invalid JSON payload.",
+                ) from exc
+            parsed_body = AtlasAssistJsonRequest.model_validate(body_raw)
+            message = parsed_body.message.strip() if parsed_body.message else None
+            active_tab = parsed_body.active_tab
+            language = parsed_body.language
+            screen_context = parsed_body.screen_context_json
+
+        if not message and attachment_bytes is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Provide a text message or an attached document/audio clip.",
+            )
+
+        tenant_uid: str | None = None
+        if active_tab == "watch":
+            current_user = await get_current_user(request, creds)
+            tenant_uid = current_user.uid
+            raw_bid = screen_context.get("batch_id")
+            if raw_bid is not None and raw_bid != "":
+                if not isinstance(raw_bid, str) or not _BATCH_ID_RE.match(raw_bid):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        detail="Invalid batch_id in screen_context_json.",
+                    )
+
+        if rate_limiter is not None:
+            if attachment_bytes is not None:
+                rate_limiter.check_daily_gemini_cap()
+            atlas_bucket_key, _ = rate_limiter.reserve_hourly_quota(
+                "atlas",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_atlas_per_hour,
+            )
+
+        response = await atlas_agent.assist(
+            message=message,
+            active_tab=active_tab,
+            language=language,
+            screen_context=screen_context,
+            tenant_uid=tenant_uid,
+            attachment_bytes=attachment_bytes,
+            attachment_mime=attachment_mime,
+            attachment_kind=attachment_kind,
+        )
+        if response.degraded and attachment_bytes is not None and rate_limiter is not None and atlas_bucket_key:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
+        return response
+    except MultiPartException as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
+    except (RateLimitExceededError, DailyQuotaExceededError) as exc:
+        if rate_limiter is not None and atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
+        raise_rate_limit_http_error(exc)
+    except BatchNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except HTTPException:
+        if rate_limiter is not None and atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
+        raise
+    except Exception:
+        if rate_limiter is not None and atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
+        raise
+    finally:
+        attachment_bytes = None
+        buf.seek(0)
+        buf.truncate(0)
+        buf.close()
+        if uploaded is not None:
+            await uploaded.close()
+        if parser is not None:
+            parser.wipe_buffers()
+        if form is not None:
+            await form.close()

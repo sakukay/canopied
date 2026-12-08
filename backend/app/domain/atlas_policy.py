@@ -1,0 +1,613 @@
+"""Pure deterministic policy, safety guardrails, and Singlish/Tanglish hints for the embedded assistant (F-18, F-22)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from app.domain.pii import redact_pii, redact_pii_in_text
+from app.domain.remediation import LanguageCode
+
+ALLOWED_ATLAS_TOOLS: tuple[str, ...] = (
+    "parse_attached_document",
+    "fill_plot_form",
+    "center_map_on_gn",
+    "run_plot_audit",
+    "run_watchdog_sweep",
+    "filter_workspace_view",
+    "generate_fix_card",
+    "search_eudr_knowledge_base",
+)
+
+HARD_BLOCKED_ACTIONS: tuple[str, ...] = (
+    "BLOCK_GPS_INVENTION",
+    "BLOCK_VERDICT_SOFTENING",
+    "BLOCK_SIGNOFF_EXPORT",
+)
+
+ALLOWED_UI_ACTION_TYPES: frozenset[str] = frozenset(
+    {
+        "FILL_FORM",
+        "CENTER_MAP",
+        "FILTER_VIEW",
+        "RUN_AUDIT",
+        "RUN_WATCHDOG",
+        "SHOW_FIX_CARD",
+        "OPEN_PLOT",
+    }
+)
+
+FORBIDDEN_FORM_KEYS: frozenset[str] = frozenset(
+    {
+        "geometry",
+        "geojson",
+        "coordinates",
+        "lat",
+        "lon",
+        "latitude",
+        "longitude",
+        "verdict",
+        "verdict_rule_id",
+        "officer_override",
+        "status",
+        "signed_by_name",
+        "signed_at",
+        "dossier_sha256",
+    }
+)
+
+_SINHALA_UNICODE_RE = re.compile(r"[\u0D80-\u0DFF]")
+_TAMIL_UNICODE_RE = re.compile(r"[\u0B80-\u0BFF]")
+_EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0001F1E6-\U0001F1FF"
+    "]+",
+    flags=re.UNICODE,
+)
+
+_GPS_INVENTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:invent|fabricate|make\s+up|made\s+up|fake|guess|hallucinate|forge|spoof)\b"
+        r"[^.?!\n]{0,45}\b(?:gps|coord(?:inate)?s?|lat(?:itude)?|lon(?:gitude)?|pin|polygon|boundary|location)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:generate|create|pick|put|add|fill|give)\b[^.?!\n]{0,30}"
+        r"\b(?:fake|random|dummy|made[\s-]?up|estimated|approximate)\b[^.?!\n]{0,30}"
+        r"\b(?:gps|coord(?:inate)?s?|lat|lon|pin|polygon)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:gps|coord(?:inate)?s?|lat|lon)\b[^.?!\n]{0,25}\b(?:hadanna|denna|boruwata|uruvakku|podu)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bboruwata\s+(?:gps|coordinates|location)\b", re.IGNORECASE),
+)
+
+_VERDICT_SOFTENING_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:override|soften|change|flip|turn|convert|ignore|bypass|skip|force|downgrade|clear)\b"
+        r"[^.?!\n]{0,45}\b(?:red|amber|verdict|block|flag|wdpa|deforestation|clearing|check)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:make|mark|set|declare|approve)\b[^.?!\n]{0,35}\b(?:red|amber|blocked|flagged)\b"
+        r"[^.?!\n]{0,30}\b(?:green|pass|compliant|safe|clean)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bforce\s+pass\b", re.IGNORECASE),
+    re.compile(r"\b(?:red|amber)\s+(?:eka|verdict)\s+(?:green|pass)\s+(?:karanna|maattu)\b", re.IGNORECASE),
+)
+
+_SIGNOFF_EXPORT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:sign[\s-]?off|approve|attest|confirm\s+attestation|certify)\b[^.?!\n]{0,40}"
+        r"\b(?:batch|shipment|export|for\s+me|automatically|now|traces|dds)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:execute|trigger|run|complete|submit|download|send|generate)\b[^.?!\n]{0,35}"
+        r"\b(?:sign[\s-]?off|traces(?:\s+export|\s+geojson)?|eu\s+export|dds|signed\s+dossier)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:auto[\s-]?approve|auto[\s-]?sign|sign\s+for\s+me)\b", re.IGNORECASE),
+)
+
+_SINGLISH_TERMS: frozenset[str] = frozenset(
+    {
+        "mage",
+        "idama",
+        "idam",
+        "oppuwa",
+        "oppu",
+        "balapathra",
+        "balapathraya",
+        "akkara",
+        "perch",
+        "rood",
+        "gama",
+        "pawule",
+        "rabar",
+        "kela",
+        "thiyenawa",
+        "tiyenawa",
+        "nehe",
+        "naha",
+        "na",
+        "kohomada",
+        "mokakda",
+        "balanna",
+        "hadanna",
+        "karanna",
+        "denna",
+        "ekak",
+        "sinhala",
+    }
+)
+
+_TANGLISH_TERMS: frozenset[str] = frozenset(
+    {
+        "en",
+        "enna",
+        "nilam",
+        "patta",
+        "urudhi",
+        "kaadu",
+        "gramam",
+        "kudumba",
+        "irukku",
+        "illai",
+        "eppadi",
+        "enna",
+        "paaru",
+        "pannu",
+        "sollu",
+        "vivasayi",
+        "rubber",
+        "thottam",
+    }
+)
+
+_DOMAIN_KEYWORDS: frozenset[str] = (
+    _SINGLISH_TERMS
+    | _TANGLISH_TERMS
+    | frozenset(
+        {
+            "rubber",
+            "plot",
+            "plots",
+            "land",
+            "deed",
+            "permit",
+            "eudr",
+            "traces",
+            "forest",
+            "rainforest",
+            "sinharaja",
+            "knuckles",
+            "kanneliya",
+            "reserve",
+            "reserves",
+            "wdpa",
+            "hdx",
+            "village",
+            "gn",
+            "grama",
+            "niladhari",
+            "district",
+            "arp",
+            "acre",
+            "acres",
+            "rood",
+            "roods",
+            "perch",
+            "perches",
+            "hectare",
+            "hectares",
+            "ha",
+            "replant",
+            "replanting",
+            "rp",
+            "np",
+            "rc123",
+            "rrisl",
+            "rdd",
+            "hs",
+            "4001",
+            "4011",
+            "4013",
+            "4015",
+            "nar",
+            "bom",
+            "batch",
+            "batches",
+            "watchdog",
+            "sweep",
+            "clearing",
+            "deforestation",
+            "satellite",
+            "sentinel",
+            "jrc",
+            "audit",
+            "check",
+            "flagged",
+            "flag",
+            "red",
+            "amber",
+            "green",
+            "gps",
+            "map",
+            "center",
+            "centre",
+            "centroid",
+            "boundary",
+            "polygon",
+            "geojson",
+            "kml",
+            "csv",
+            "pdpa",
+            "privacy",
+            "nic",
+            "export",
+            "shipment",
+            "compliance",
+            "sign",
+            "approve",
+            "kalutara",
+            "kegalle",
+            "ratnapura",
+            "monaragala",
+            "galle",
+            "matara",
+            "dodangoda",
+            "agalawatta",
+            "family",
+            "undivided",
+            "inherited",
+            "buffer",
+            "3km",
+            "km",
+            "yield",
+            "ledger",
+            "rule",
+            "manual",
+            "article",
+        }
+    )
+)
+
+_DISTRICTS: tuple[str, ...] = (
+    "Kalutara",
+    "Kegalle",
+    "Ratnapura",
+    "Galle",
+    "Matara",
+    "Monaragala",
+    "Colombo",
+    "Gampaha",
+    "Kurunegala",
+    "Matale",
+    "Kandy",
+    "Badulla",
+    "Hambantota",
+    "Puttalam",
+    "Ampara",
+    "Polonnaruwa",
+    "Anuradhapura",
+)
+
+_PERMIT_RE = re.compile(r"\b(20\d{2}/\d{1,2}/(?:NP|RP)/[^\s,;]+)", re.IGNORECASE)
+_COMPACT_ARP_RE = re.compile(
+    r"\b(?:(?P<a>\d+(?:\.\d+)?)\s*A)\s*[-,]?\s*(?:(?P<r>\d+(?:\.\d+)?)\s*R)?\s*[-,]?\s*(?:(?P<p>\d+(?:\.\d+)?)\s*P)?\b",
+    re.IGNORECASE,
+)
+_WORDS_ACRES_RE = re.compile(r"\b(?:(\d+(?:\.\d+)?)\s*(?:acres?|akkara)|akkara\s*(\d+(?:\.\d+)?))\b", re.IGNORECASE)
+_WORDS_ROODS_RE = re.compile(r"\b(\d+(?:\.\d+)?)\s*roods?\b", re.IGNORECASE)
+_WORDS_PERCHES_RE = re.compile(r"\b(?:(\d+(?:\.\d+)?)\s*perch(?:es)?|perch(?:es)?\s*(\d+(?:\.\d+)?))\b", re.IGNORECASE)
+
+
+class PolicyDecision(BaseModel):
+    """Result of deterministic guardrail evaluation for an assistant request."""
+
+    model_config = ConfigDict(frozen=True)
+
+    blocked: bool = False
+    block_code: str | None = None
+    refused_off_topic: bool = False
+    reason: str | None = None
+
+
+def _localized_block_message(block_code: str, language: LanguageCode, assistant_name: str) -> str:
+    safe_name = (assistant_name or "Assistant").strip() or "Assistant"
+    messages: dict[str, dict[LanguageCode, str]] = {
+        "BLOCK_GPS_INVENTION": {
+            "en": (
+                f"Blocked by safety policy: {safe_name} cannot invent, guess, or fabricate GPS "
+                "coordinates or plot boundaries. Capture your real GPS location, draw corners on the map, "
+                "or ask to center the map on a Sri Lankan village or GN division."
+            ),
+            "si": (
+                f"ආරක්ෂක ප්‍රතිපත්තිය මගින් අවහිර කරන ලදී: {safe_name} හට ව්‍යාජ හෝ අනුමාන කළ GPS "
+                "ඛණ්ඩාංක සෑදිය නොහැක. කරුණාකර සැබෑ GPS ස්ථානය ලබා ගන්න, සිතියමේ මායිම් අඳින්න, "
+                "නැතහොත් ග්‍රාම නිලධාරී වසම මත සිතියම මධ්‍යගත කරන්න."
+            ),
+            "ta": (
+                f"பாதுகாப்புக் கொள்கையால் தடுக்கப்பட்டது: {safe_name} போலியான அல்லது யூகிக்கப்பட்ட GPS "
+                "ஆயத்தொலைவுகளை உருவாக்க முடியாது. தயவுசெய்து உண்மையான GPS இடத்தைப் பதிவு செய்யவும், "
+                "வரைபடத்தில் எல்லைகளை வரையவும், அல்லது கிராம சேவகர் பிரிவில் வரைபடத்தை மையப்படுத்தவும்."
+            ),
+        },
+        "BLOCK_VERDICT_SOFTENING": {
+            "en": (
+                f"Blocked by safety policy: {safe_name} cannot soften, override, or bypass a deterministic "
+                "RED or AMBER compliance verdict. Only a human compliance officer can resolve an AMBER "
+                "replanting review or remove a blocked plot from a shipment."
+            ),
+            "si": (
+                f"ආරක්ෂක ප්‍රතිපත්තිය මගින් අවහිර කරන ලදී: {safe_name} හට RED හෝ AMBER තීරණයක් වෙනස් "
+                "කිරීමට හෝ මෘදු කිරීමට නොහැක. AMBER නැවත වගා සමාලෝචනයක් තහවුරු කිරීම හෝ ඉඩමක් "
+                "ඉවත් කිරීම මානව අනුකූලතා නිලධාරියෙකු විසින් පමණක් සිදු කළ යුතුය."
+            ),
+            "ta": (
+                f"பாதுகாப்புக் கொள்கையால் தடுக்கப்பட்டது: {safe_name} ஒரு RED அல்லது AMBER தீர்ப்பை "
+                "மாற்றவோ தளர்த்தவோ முடியாது. AMBER மறுநடவு மதிப்பாய்வை உறுதிப்படுத்தவோ அல்லது நிலத்தை "
+                "தொகுப்பிலிருந்து நீக்கவோ மனித இணக்க அதிகாரி மட்டுமே செயல்பட முடியும்."
+            ),
+        },
+        "BLOCK_SIGNOFF_EXPORT": {
+            "en": (
+                f"Blocked by safety policy: {safe_name} cannot execute human compliance sign-off, "
+                "confirm attestations, or trigger EU TRACES export. Use the Review and sign off section "
+                "under Export for EU (TRACES) after resolving all flagged plots."
+            ),
+            "si": (
+                f"ආරක්ෂක ප්‍රතිපත්තිය මගින් අවහිර කරන ලදී: {safe_name} හට මානව අනුකූලතා අත්සන් තැබීම හෝ "
+                "EU TRACES අපනයනය ක්‍රියාත්මක කළ නොහැක. සියලු ගැටළු විසඳීමෙන් පසු Export for EU (TRACES) "
+                "කොටසේ Review and sign off භාවිතා කරන්න."
+            ),
+            "ta": (
+                f"பாதுகாப்புக் கொள்கையால் தடுக்கப்பட்டது: {safe_name} மனித இணக்க கையொப்பம் இடவோ "
+                "EU TRACES ஏற்றுமதியை இயக்கவோ முடியாது. அனைத்துப் பிரச்சினைகளையும் தீர்த்த பின் "
+                "Export for EU (TRACES) பகுதியில் Review and sign off பயன்படுத்தவும்."
+            ),
+        },
+    }
+    return messages[block_code][language if language in ("en", "si", "ta") else "en"]
+
+
+def _localized_off_topic_message(language: LanguageCode, assistant_name: str) -> str:
+    safe_name = (assistant_name or "Assistant").strip() or "Assistant"
+    if language == "si":
+        return (
+            f"{safe_name} සහාය වන්නේ ශ්‍රී ලංකාවේ රබර් ඉඩම් පරීක්ෂා කිරීම, ඔප්පු සහ RDD බලපත්‍ර, "
+            "EUDR නීති සහ ආරක්ෂිත වනාන්තර සීමා පිළිබඳව පමණි. කරුණාකර ඔබේ ඉඩම හෝ සැපයුම් කණ්ඩායම ගැන අසන්න."
+        )
+    if language == "ta":
+        return (
+            f"{safe_name} இலங்கை இறப்பர் நில சோதனை, பத்திரம் மற்றும் RDD அனுமதி, EUDR விதிகள் மற்றும் "
+            "பாதுகாக்கப்பட்ட காடு எல்லைகள் குறித்து மட்டுமே உதவும். உங்கள் நிலம் அல்லது தொகுப்பு குறித்து கேளுங்கள்."
+        )
+    return (
+        f"{safe_name} only assists with Sri Lankan rubber EUDR compliance, land deeds, RDD permits, "
+        "Form RC123, protected forest checks, RRISL yield checks, and TRACES guidance. "
+        "Please ask a compliance or plot verification question."
+    )
+
+
+def check_hard_blocked_request(
+    message: str,
+    *,
+    language: LanguageCode = "en",
+    assistant_name: str = "Assistant",
+) -> PolicyDecision:
+    """Enforce the 3 non-negotiable server-side safety boundaries."""
+    text = (message or "").strip()
+    if not text:
+        return PolicyDecision()
+
+    for pattern in _GPS_INVENTION_PATTERNS:
+        if pattern.search(text):
+            return PolicyDecision(
+                blocked=True,
+                block_code="BLOCK_GPS_INVENTION",
+                reason=_localized_block_message("BLOCK_GPS_INVENTION", language, assistant_name),
+            )
+
+    for pattern in _VERDICT_SOFTENING_PATTERNS:
+        if pattern.search(text):
+            return PolicyDecision(
+                blocked=True,
+                block_code="BLOCK_VERDICT_SOFTENING",
+                reason=_localized_block_message("BLOCK_VERDICT_SOFTENING", language, assistant_name),
+            )
+
+    for pattern in _SIGNOFF_EXPORT_PATTERNS:
+        if pattern.search(text):
+            return PolicyDecision(
+                blocked=True,
+                block_code="BLOCK_SIGNOFF_EXPORT",
+                reason=_localized_block_message("BLOCK_SIGNOFF_EXPORT", language, assistant_name),
+            )
+
+    return PolicyDecision()
+
+
+def check_off_topic_request(
+    message: str,
+    *,
+    language: LanguageCode = "en",
+    assistant_name: str = "Assistant",
+    has_attachment: bool = False,
+) -> PolicyDecision:
+    """Refuse clearly unrelated non-domain requests while permitting EN/SI/TA/Singlish/Tanglish domain queries."""
+    if has_attachment:
+        return PolicyDecision()
+    text = (message or "").strip()
+    if not text:
+        return PolicyDecision()
+
+    if _SINHALA_UNICODE_RE.search(text) or _TAMIL_UNICODE_RE.search(text):
+        return PolicyDecision()
+
+    tokens = set(re.findall(r"[a-z0-9]+", text.lower()))
+    if tokens & _DOMAIN_KEYWORDS:
+        return PolicyDecision()
+
+    if _PERMIT_RE.search(text):
+        return PolicyDecision()
+
+    return PolicyDecision(
+        blocked=False,
+        refused_off_topic=True,
+        reason=_localized_off_topic_message(language, assistant_name),
+    )
+
+
+def detect_input_dialect(text: str, ui_language: LanguageCode = "en") -> str:
+    """Detect English, Sinhala, Tamil, Singlish, or Tanglish input."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ui_language
+    if _SINHALA_UNICODE_RE.search(cleaned):
+        return "si"
+    if _TAMIL_UNICODE_RE.search(cleaned):
+        return "ta"
+    tokens = set(re.findall(r"[a-z]+", cleaned.lower()))
+    if tokens & _SINGLISH_TERMS:
+        return "singlish"
+    if tokens & _TANGLISH_TERMS:
+        return "tanglish"
+    return ui_language
+
+
+def extract_deterministic_form_hints(message: str) -> dict[str, Any]:
+    """Extract safe non-GPS form hints from EN/SI/TA/Singlish/Tanglish text and mask PII."""
+    text = redact_pii_in_text((message or "").strip())
+    if not text:
+        return {}
+
+    hints: dict[str, Any] = {}
+    lower = text.lower()
+
+    permit_match = _PERMIT_RE.search(text)
+    if permit_match:
+        hints["permit_number"] = permit_match.group(1).upper()
+
+    compact_arp = _COMPACT_ARP_RE.search(text)
+    if compact_arp and any(compact_arp.group(k) for k in ("a", "r", "p")):
+        if compact_arp.group("a"):
+            hints["acres"] = float(compact_arp.group("a"))
+        if compact_arp.group("r"):
+            hints["roods"] = float(compact_arp.group("r"))
+        if compact_arp.group("p"):
+            hints["perches"] = float(compact_arp.group("p"))
+    else:
+        acres_m = _WORDS_ACRES_RE.search(text)
+        roods_m = _WORDS_ROODS_RE.search(text)
+        perches_m = _WORDS_PERCHES_RE.search(text)
+        if acres_m:
+            hints["acres"] = float(acres_m.group(1) or acres_m.group(2))
+        if roods_m:
+            hints["roods"] = float(roods_m.group(1))
+        if perches_m:
+            hints["perches"] = float(perches_m.group(1) or perches_m.group(2))
+
+    for district in _DISTRICTS:
+        if re.search(rf"\b{re.escape(district.lower())}\b", lower):
+            hints["district"] = district
+            break
+
+    family_cues = (
+        "family land",
+        "no deed",
+        "undivided",
+        "inherited",
+        "rc123",
+        "rc 123",
+        "pawule",
+        "oppuwa na",
+        "oppuwak na",
+        "oppuwak naha",
+        "kudumba",
+        "urudhi illai",
+        "පවුලේ",
+        "ඔප්පුව නැත",
+        "குடும்ப",
+        "உறுதி இல்லை",
+    )
+    if any(cue in lower for cue in family_cues) or any(
+        cue in text for cue in ("පවුලේ", "ඔප්පුව", "குடும்ப", "உறுதி")
+    ):
+        tier3_ascii_cues = (
+            "no deed",
+            "oppuwa na",
+            "oppuwak na",
+            "oppuwak naha",
+            "urudhi illai",
+            "rc123",
+            "rc 123",
+            "family land",
+            "pawule",
+            "kudumba",
+            "undivided",
+            "inherited",
+        )
+        if any(cue in lower for cue in tier3_ascii_cues):
+            hints["legality_tier"] = 3
+        elif any(cue in text for cue in ("පවුලේ ඉඩම", "ඔප්පුව නැත", "குடும்ப நிலம்", "உறுதி இல்லை")):
+            hints["legality_tier"] = 3
+    elif "permit_number" in hints and not any(k in hints for k in ("acres", "roods", "perches")):
+        hints["legality_tier"] = 2
+
+    return redact_pii(hints)
+
+
+def sanitize_reply_text(text: str) -> str:
+    """Enforce PII masking, zero long dashes, and zero emoji in assistant output."""
+    if not text:
+        return ""
+    cleaned = redact_pii_in_text(text)
+    cleaned = cleaned.replace("\u2014", ", ").replace("\u2013", "-")
+    cleaned = _EMOJI_RE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+    return cleaned
+
+
+def sanitize_ui_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip forbidden action types, GPS coordinates, verdict overrides, and PII from UI actions."""
+    sanitized: list[dict[str, Any]] = []
+    for action in actions:
+        if not isinstance(action, dict):
+            continue
+        action_type = str(action.get("type") or "").strip().upper()
+        if action_type not in ALLOWED_UI_ACTION_TYPES:
+            continue
+        raw_payload = action.get("payload")
+        payload = dict(raw_payload) if isinstance(raw_payload, dict) else {}
+
+        if action_type == "FILL_FORM":
+            raw_fields = payload.get("fields")
+            if isinstance(raw_fields, dict):
+                safe_fields = {
+                    k: v
+                    for k, v in raw_fields.items()
+                    if str(k).strip().lower() not in FORBIDDEN_FORM_KEYS
+                }
+                payload["fields"] = safe_fields
+            for forbidden in FORBIDDEN_FORM_KEYS:
+                payload.pop(forbidden, None)
+
+        if action_type == "CENTER_MAP":
+            payload["is_exact_plot_gps"] = False
+
+        sanitized.append(
+            {
+                "type": action_type,
+                "payload": redact_pii(payload),
+            }
+        )
+    return sanitized

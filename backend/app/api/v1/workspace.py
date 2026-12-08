@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
@@ -105,6 +105,14 @@ class BatchAuditRequest(BaseModel):
     harvest_days: int = Field(default=365, ge=1, le=366)
     supplementary_unit_value: int | None = Field(default=None, ge=0)
 
+    @field_validator("hs_code")
+    @classmethod
+    def _validate_hs_code(cls, value: str) -> str:
+        digits = re.sub(r"\D", "", value)
+        if len(digits) < 4:
+            raise ValueError("hs_code must contain at least 4 digits (e.g. 4001 or 4011).")
+        return value.strip()
+
 
 class BatchCustomsUpdateRequest(BaseModel):
     """Editable EU customs and BOM parameters on an unsigned batch."""
@@ -116,6 +124,16 @@ class BatchCustomsUpdateRequest(BaseModel):
     commodity_content_ratio: float | None = Field(default=None, gt=0.0, le=1.0)
     harvest_days: int | None = Field(default=None, ge=1, le=366)
     supplementary_unit_value: int | None = Field(default=None, ge=0)
+
+    @field_validator("hs_code")
+    @classmethod
+    def _validate_hs_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        digits = re.sub(r"\D", "", value)
+        if len(digits) < 4:
+            raise ValueError("hs_code must contain at least 4 digits (e.g. 4001 or 4011).")
+        return value.strip()
 
 
 class PlotResolutionUpdateRequest(BaseModel):
@@ -160,6 +178,16 @@ class BatchSignOffRequest(BaseModel):
     harvest_days: int | None = Field(default=None, ge=1, le=366)
     supplementary_unit_value: int | None = Field(default=None, ge=0)
     plot_resolutions: list[PlotResolutionItem] = Field(default_factory=list)
+
+    @field_validator("hs_code")
+    @classmethod
+    def _validate_hs_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        digits = re.sub(r"\D", "", value)
+        if len(digits) < 4:
+            raise ValueError("hs_code must contain at least 4 digits (e.g. 4001 or 4011).")
+        return value.strip()
 
 
 def _current_utc_year() -> int:
@@ -365,9 +393,10 @@ async def start_workspace_batch_audit(
         }
 
     rate_limiter = _get_rate_limiter(request)
+    audit_bucket_key: str | None = None
     if rate_limiter is not None:
         try:
-            rate_limiter.reserve_hourly_quota(
+            audit_bucket_key, _ = rate_limiter.reserve_hourly_quota(
                 "audit",
                 extract_client_ip(request, settings.trusted_proxy_hops),
                 settings.rate_limit_audit_per_hour,
@@ -404,6 +433,8 @@ async def start_workspace_batch_audit(
             },
         )
     except DuplicateIdempotencyKeyError:
+        if rate_limiter is not None and audit_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(audit_bucket_key)
         existing_race = repo.get_batch_by_idempotency_key(current_user.uid, payload.idempotency_key)
         if existing_race is not None:
             return {
@@ -667,9 +698,10 @@ async def run_workspace_watchdog_sweep(
     """Sweep tenant plots for WDPA overlaps and post-2020 clearing; emit PII-free alert cards."""
     settings: Settings = request.app.state.settings
     rate_limiter = _get_rate_limiter(request)
+    audit_bucket_key: str | None = None
     if rate_limiter is not None:
         try:
-            rate_limiter.reserve_hourly_quota(
+            audit_bucket_key, _ = rate_limiter.reserve_hourly_quota(
                 "audit",
                 extract_client_ip(request, settings.trusted_proxy_hops),
                 settings.rate_limit_audit_per_hour,
@@ -944,7 +976,13 @@ async def sign_off_workspace_batch(
     if "supplementary_unit_value" in payload.model_fields_set:
         customs_updates["supplementary_unit_value"] = payload.supplementary_unit_value
     if customs_updates:
-        batch = repo.update_batch(current_user.uid, batch_id, customs_updates) or batch
+        try:
+            batch = repo.update_batch(current_user.uid, batch_id, customs_updates) or batch
+        except ImmutableBatchError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
 
     hs_code = str(batch.get("hs_code") or "").strip()
     if hs_code:
@@ -1018,20 +1056,26 @@ async def sign_off_workspace_batch(
                 detail=str(volume_check.get("message") or "Volume or cumulative annual ledger check blocked export."),
             )
 
-    for plot in updated_plots:
-        pid = str(plot.get("plot_id") or "")
-        if pid in resolutions:
-            repo.upsert_plot(current_user.uid, batch_id, pid, plot)
+    try:
+        for plot in updated_plots:
+            pid = str(plot.get("plot_id") or "")
+            if pid in resolutions:
+                repo.upsert_plot(current_user.uid, batch_id, pid, plot)
 
-    kpis = compute_batch_kpis(updated_plots)
-    repo.update_batch(
-        current_user.uid,
-        batch_id,
-        {
-            "kpis": kpis,
-            "integrity_issues": detect_batch_integrity_issues(updated_plots),
-        },
-    )
+        kpis = compute_batch_kpis(updated_plots)
+        repo.update_batch(
+            current_user.uid,
+            batch_id,
+            {
+                "kpis": kpis,
+                "integrity_issues": detect_batch_integrity_issues(updated_plots),
+            },
+        )
+    except ImmutableBatchError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
 
     canonical_digest_payload = json.dumps(
         {
