@@ -877,7 +877,7 @@ export default function PlotCheckClient() {
           rdd_reference_id: rddReferenceId.trim() || null,
           last_rule_id: auditResult?.verdict.rule_id ?? null,
         }}
-        onSnapDeed={() => deedUploadRef.current?.triggerPicker()}
+        onDeedFileSelected={(file) => deedUploadRef.current?.processFile(file)}
         onOpenGuide={() => setGuideOpen(true)}
         onResponse={handleAtlasAssistResponse}
       />

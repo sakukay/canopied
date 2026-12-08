@@ -1,7 +1,10 @@
 "use client";
 
 import { useImperativeHandle, useRef, useState } from "react";
-import { AlertTriangle, Camera, CheckCircle2, FileText, ShieldCheck } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, ShieldCheck } from "lucide-react";
+import MediaCaptureButtons, {
+  type MediaCaptureButtonsHandle,
+} from "@/components/ui/MediaCaptureButtons";
 import { BRAND } from "@/config/brand";
 import {
   ALLOWED_DOCUMENT_MIMES,
@@ -16,7 +19,9 @@ import { getMessages, interpolate } from "@/lib/i18n";
 import { type CompressedPhotoResult, compressPhotoForOffline } from "@/lib/imageCompress";
 
 export interface DeedUploadHandle {
-  triggerPicker: () => void;
+  openCamera: () => void;
+  openFilePicker: () => void;
+  processFile: (file: File) => void;
 }
 
 interface DeedUploadCardProps {
@@ -38,15 +43,23 @@ export default function DeedUploadCard({
   onOfflinePhotoReady,
   onIntakeComplete,
 }: DeedUploadCardProps) {
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const mediaCaptureRef = useRef<MediaCaptureButtonsHandle | null>(null);
   const [isReading, setIsReading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [intakeResult, setIntakeResult] = useState<DocumentIntakeResult | null>(null);
 
   useImperativeHandle(ref, () => ({
-    triggerPicker: () => {
-      inputRef.current?.click();
+    openCamera: () => {
+      mediaCaptureRef.current?.openCamera();
+    },
+    openFilePicker: () => {
+      mediaCaptureRef.current?.openFilePicker();
+    },
+    processFile: (file: File) => {
+      cardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      void processSelectedFile(file);
     },
   }));
 
@@ -66,28 +79,22 @@ export default function DeedUploadCard({
     phone_masked: m.check.maskedPhoneLabel,
   };
 
-  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
+  async function processSelectedFile(file: File) {
     setFileName(file.name);
     setErrorMsg(null);
     setIntakeResult(null);
 
     if (file.size <= 0) {
-      setErrorMsg("Selected file is empty.");
-      event.target.value = "";
+      setErrorMsg(m.check.deedEmptyFile);
       return;
     }
     if (file.size > MAX_UPLOAD_BYTES) {
-      setErrorMsg("File exceeds the 5 MB RAM-only upload limit.");
-      event.target.value = "";
+      setErrorMsg(m.check.deedTooLarge);
       return;
     }
     const normalizedMime = (file.type || "").split(";")[0].trim().toLowerCase();
     if (normalizedMime && !ALLOWED_DOCUMENT_MIMES.has(normalizedMime)) {
-      setErrorMsg("Unsupported file type. Please choose a JPEG, PNG, WebP, or PDF document.");
-      event.target.value = "";
+      setErrorMsg(m.check.deedUnsupportedType);
       return;
     }
 
@@ -101,13 +108,11 @@ export default function DeedUploadCard({
         setErrorMsg(
           compressErr instanceof Error ? compressErr.message : m.check.offlinePdfTooLarge,
         );
-        event.target.value = "";
         return;
       }
     }
 
     if (isOffline) {
-      event.target.value = "";
       return;
     }
 
@@ -132,7 +137,6 @@ export default function DeedUploadCard({
       }
     } finally {
       setIsReading(false);
-      event.target.value = "";
     }
   }
 
@@ -140,8 +144,11 @@ export default function DeedUploadCard({
   const maskedPhone = intakeResult?.fields.phone_masked?.value;
 
   return (
-    <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+    <div
+      ref={cardRef}
+      className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4"
+    >
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-start gap-3">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-atlas-soft text-atlas">
             <Camera className="h-5 w-5" aria-hidden="true" />
@@ -152,25 +159,21 @@ export default function DeedUploadCard({
           </div>
         </div>
 
-        <input
-          ref={inputRef}
-          type="file"
+        <MediaCaptureButtons
+          ref={mediaCaptureRef}
           accept="image/jpeg,image/png,image/webp,application/pdf"
-          capture="environment"
-          onChange={handleFileChange}
-          className="sr-only"
-          aria-label={m.check.deedTitle}
-        />
-
-        <button
-          type="button"
-          onClick={() => inputRef.current?.click()}
           disabled={isReading}
-          className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle disabled:opacity-60"
-        >
-          <FileText className="h-4 w-4 text-atlas" aria-hidden="true" />
-          <span>{isReading ? m.check.deedReading : m.check.deedChoose}</span>
-        </button>
+          busy={isReading}
+          takePhotoLabel={m.check.takePhotoBtn}
+          chooseFileLabel={m.check.chooseFileGalleryBtn}
+          busyLabel={m.check.deedReading}
+          fileInputAriaLabel={m.check.deedTitle}
+          fileNamePrefix="deed-photo"
+          cameraLabels={m.camera}
+          onFileSelected={(file) => {
+            void processSelectedFile(file);
+          }}
+        />
       </div>
 
       {fileName && !isReading && (
