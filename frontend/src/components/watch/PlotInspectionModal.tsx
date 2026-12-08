@@ -2,7 +2,6 @@
 
 import { useState } from "react";
 import {
-  Camera,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -10,8 +9,9 @@ import {
   Trash2,
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
-import type { PhotoInspectionResponse } from "@/lib/api";
+import { MAX_UPLOAD_BYTES, type PhotoInspectionResponse } from "@/lib/api";
 import type { WatchPlotRecord } from "@/lib/sampleWatchData";
+import MediaCaptureButtons from "@/components/ui/MediaCaptureButtons";
 import Modal from "@/components/ui/Modal";
 import StatusBadge from "@/components/ui/StatusBadge";
 
@@ -50,12 +50,29 @@ export default function PlotInspectionModal({
   const displayedAssessment =
     photoResult?.canopy_assessment ?? plot.photoCanopyAssessment ?? null;
 
-  async function handleFieldPhotoUpload(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || !plot) return;
+  async function processFieldPhoto(file: File) {
+    if (!plot) return;
 
     setPhotoError(null);
+    if (file.size <= 0) {
+      setPhotoError("Selected canopy photo is empty.");
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setPhotoError("Canopy photo exceeds the 5 MB RAM-only upload limit.");
+      return;
+    }
+    const normalizedMime = (file.type || "").split(";")[0].trim().toLowerCase();
+    if (
+      normalizedMime &&
+      normalizedMime !== "image/jpeg" &&
+      normalizedMime !== "image/png" &&
+      normalizedMime !== "image/webp"
+    ) {
+      setPhotoError("Unsupported file type. Please choose a JPEG, PNG, or WebP photo.");
+      return;
+    }
+
     if (!onInspectPhoto) {
       setPhotoResult({
         plot_id: plot.id,
@@ -220,23 +237,25 @@ export default function PlotInspectionModal({
                   Discarded from RAM immediately after observation. Never auto-approves verdict.
                 </span>
               </div>
-              <label
-                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] border border-border-strong bg-surface px-3 text-xs font-medium text-ink-primary ${
-                  isBatchApproved || photoUploading
-                    ? "cursor-not-allowed opacity-60"
-                    : "cursor-pointer hover:bg-surface-subtle"
-                }`}
-              >
-                <Camera className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
-                <span>{photoUploading ? "Inspecting in RAM..." : "Attach canopy photo"}</span>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  disabled={isBatchApproved || photoUploading}
-                  onChange={handleFieldPhotoUpload}
-                  className="sr-only"
-                />
-              </label>
+              <MediaCaptureButtons
+                accept="image/jpeg,image/png,image/webp"
+                disabled={isBatchApproved}
+                busy={photoUploading}
+                takePhotoLabel="Take photo"
+                chooseFileLabel="Choose file / Gallery"
+                busyLabel="Inspecting in RAM..."
+                fileInputAriaLabel="Attach canopy photo"
+                fileNamePrefix="canopy-photo"
+                cameraLabels={{
+                  permissionDenied:
+                    "Camera permission was denied or blocked by your browser. Choose an existing JPEG, PNG, or WebP photo from your device instead.",
+                  noCameraDevice:
+                    "No camera device is available on this device. Choose an existing JPEG, PNG, or WebP photo from your device instead.",
+                }}
+                onFileSelected={(file) => {
+                  void processFieldPhoto(file);
+                }}
+              />
             </div>
             {photoError && (
               <p className="text-xs font-medium text-block-ink">{photoError}</p>

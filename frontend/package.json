@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test scripts/test-next-config-and-sw.mjs",
+    "test": "node --test scripts/test-next-config-and-sw.mjs scripts/test-camera-capture.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

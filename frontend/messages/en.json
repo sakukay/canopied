@@ -56,6 +56,11 @@
     "deedTitle": "Snap or upload deed / permit photo",
     "deedSubtitle": "JPEG, PNG, WebP, or PDF up to 5 MB. Processed in server RAM only and discarded immediately.",
     "deedChoose": "Snap or Choose File",
+    "takePhotoBtn": "Take photo",
+    "chooseFileGalleryBtn": "Choose file / Gallery",
+    "deedEmptyFile": "Selected file is empty.",
+    "deedTooLarge": "File exceeds the 5 MB RAM-only upload limit.",
+    "deedUnsupportedType": "Unsupported file type. Please choose a JPEG, PNG, WebP, or PDF document.",
     "deedReading": "Reading paper...",
     "deedReadingNote": "{assistant} is reading your deed in RAM and masking NIC numbers...",
     "deedSelected": "Selected file",
@@ -188,5 +193,19 @@
     "dismissLabel": "Close assistant reply",
     "rc123ReadyLabel": "Form RC123 checklist ready ({count} steps)",
     "fixCardLabel": "Next step guide"
+  },
+  "camera": {
+    "title": "Take photo",
+    "subtitle": "Align the document or canopy clearly inside the frame.",
+    "captureBtn": "Capture",
+    "retakeBtn": "Retake",
+    "usePhotoBtn": "Use photo",
+    "switchCameraBtn": "Switch camera",
+    "startingNote": "Starting camera...",
+    "permissionDenied": "Camera permission was denied or blocked by your browser. Choose an existing photo or PDF from your device instead.",
+    "noCameraDevice": "No camera device is available on this device. Choose an existing photo or PDF from your device instead.",
+    "fallbackChooseFileBtn": "Choose file / Gallery",
+    "closeLabel": "Close camera dialog",
+    "ramPrivacyNote": "Captured photos stay in RAM until you submit or save offline."
   }
 }

@@ -83,6 +83,7 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
 
   async function handleGoogleAuth() {
     setErrorMsg(null);
+    onBeforeRegister?.(null);
     setSubmitting(true);
     try {
       await signInWithGoogle();
@@ -328,6 +329,9 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
             >
               <span>Continue with Google</span>
             </button>
+            <p className="text-center text-xs leading-[18px] text-ink-muted">
+              Signs in or creates a new isolated workspace automatically.
+            </p>
           </form>
         </section>
       </div>

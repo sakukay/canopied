@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BookOpen,
-  Camera,
   ChevronDown,
   ChevronUp,
   FileCheck2,
@@ -13,6 +12,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import MediaCaptureButtons from "@/components/ui/MediaCaptureButtons";
 import { BRAND } from "@/config/brand";
 import {
   ApiError,
@@ -26,7 +26,7 @@ interface AtlasSpeakSnapBarProps {
   language: LanguageCode;
   isOffline: boolean;
   screenContext: Record<string, unknown>;
-  onSnapDeed: () => void;
+  onDeedFileSelected: (file: File) => void;
   onOpenGuide: () => void;
   onResponse: (response: AtlasAssistResponse) => void;
 }
@@ -35,7 +35,7 @@ export default function AtlasSpeakSnapBar({
   language,
   isOffline,
   screenContext,
-  onSnapDeed,
+  onDeedFileSelected,
   onOpenGuide,
   onResponse,
 }: AtlasSpeakSnapBarProps) {
@@ -248,14 +248,16 @@ export default function AtlasSpeakSnapBar({
             <span>{recording ? m.atlas.stopSpeakBtn : m.atlas.speakBtn}</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onSnapDeed}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-atlas px-4 text-sm font-medium text-white transition-colors hover:opacity-95"
-          >
-            <Camera className="h-4 w-4" aria-hidden="true" />
-            <span>{m.check.snapQuickBtn}</span>
-          </button>
+          <MediaCaptureButtons
+            variant="atlas"
+            accept="image/jpeg,image/png,image/webp,application/pdf"
+            takePhotoLabel={m.check.takePhotoBtn}
+            chooseFileLabel={m.check.chooseFileGalleryBtn}
+            fileInputAriaLabel={m.check.deedTitle}
+            fileNamePrefix="deed-photo"
+            cameraLabels={m.camera}
+            onFileSelected={onDeedFileSelected}
+          />
 
           <button
             type="button"
