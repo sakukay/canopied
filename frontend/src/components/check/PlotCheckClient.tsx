@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeft,
+  BookmarkPlus,
   BookOpen,
   Camera,
   CheckCircle2,
@@ -14,7 +15,9 @@ import {
   FileUp,
   Languages,
   MapPin,
+  Pencil,
   RotateCcw,
+  Search,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
@@ -25,9 +28,11 @@ import {
   type DocumentIntakeResult,
   fetchNearbyReserves,
   type GeoJsonGeometry,
+  type GnCentroid,
   type LanguageCode,
   type LegalityTier,
   type PlotAuditResult,
+  searchGnDivisions,
   type ReserveFeatureCollection,
 } from "@/lib/api";
 import {
@@ -35,6 +40,7 @@ import {
   getGeometryCenter,
   parseUploadedMapFile,
   roundCoord6,
+  searchOfflineVillages,
 } from "@/lib/geo";
 import {
   getMessages,
@@ -42,7 +48,17 @@ import {
   readStoredLanguage,
   writeStoredLanguage,
 } from "@/lib/i18n";
+import type { CompressedPhotoResult } from "@/lib/imageCompress";
+import {
+  clearAllOfflineDrafts,
+  deleteOfflineDraft,
+  listOfflineDrafts,
+  type OfflineDraftRecord,
+  saveOfflineDraft,
+  syncOfflineDrafts,
+} from "@/lib/offlineQueue";
 import DeedUploadCard, { type DeedUploadHandle } from "@/components/check/DeedUploadCard";
+import OfflineDraftQueueCard from "@/components/check/OfflineDraftQueueCard";
 import type { MapFocusTarget } from "@/components/check/PlotMap";
 import VerdictResultPanel from "@/components/check/VerdictResultPanel";
 import { IosInstallHint } from "@/components/pwa/PwaSupport";
@@ -80,6 +96,8 @@ export default function PlotCheckClient() {
     initialLangParam === "si" || initialLangParam === "ta" ? initialLangParam : "en";
 
   const [language, setLanguage] = useState<LanguageCode>(initialLanguage);
+  const [isOffline, setIsOffline] = useState(false);
+
   const [geometry, setGeometry] = useState<GeoJsonGeometry | null>(() =>
     buildPointGeometry(80.12, 6.58),
   );
@@ -92,10 +110,17 @@ export default function PlotCheckClient() {
     zoom: 14,
     seq: 0,
   });
+  const [drawPolygonTrigger, setDrawPolygonTrigger] = useState(0);
   const [reserves, setReserves] = useState<ReserveFeatureCollection | null>(null);
   const [gpsMessage, setGpsMessage] = useState<string | null>(null);
   const [mapError, setMapError] = useState<string | null>(null);
   const [centroidNotice, setCentroidNotice] = useState<string | null>(null);
+
+  const [villageQuery, setVillageQuery] = useState("");
+  const [villageResults, setVillageResults] = useState<GnCentroid[]>([]);
+  const [isSearchingVillage, setIsSearchingVillage] = useState(false);
+  const [villageNote, setVillageNote] = useState<string | null>(null);
+  const [highlightVillageFallback, setHighlightVillageFallback] = useState(false);
 
   const [legalityTier, setLegalityTier] = useState<LegalityTier>(1);
   const [ownerName, setOwnerName] = useState("");
@@ -109,6 +134,15 @@ export default function PlotCheckClient() {
 
   const [filledFields, setFilledFields] = useState<Set<string>>(new Set());
   const [lowConfFields, setLowConfFields] = useState<Set<string>>(new Set());
+  const [pendingOfflinePhoto, setPendingOfflinePhoto] = useState<CompressedPhotoResult | null>(
+    null,
+  );
+
+  const [drafts, setDrafts] = useState<OfflineDraftRecord[]>([]);
+  const [isSavingOffline, setIsSavingOffline] = useState(false);
+  const [isSyncingOffline, setIsSyncingOffline] = useState(false);
+  const [queueStatusMessage, setQueueStatusMessage] = useState<string | null>(null);
+  const [queueStatusError, setQueueStatusError] = useState<string | null>(null);
 
   const [isAuditing, setIsAuditing] = useState(false);
   const [auditError, setAuditError] = useState<string | null>(null);
@@ -119,6 +153,7 @@ export default function PlotCheckClient() {
   const deedUploadRef = useRef<DeedUploadHandle | null>(null);
   const resultSectionRef = useRef<HTMLDivElement | null>(null);
   const seqCounterRef = useRef(1);
+  const isSyncingRef = useRef(false);
 
   useEffect(() => {
     const paramLang = searchParams.get("lang");
@@ -140,6 +175,33 @@ export default function PlotCheckClient() {
       document.documentElement.lang = "en";
     };
   }, [language]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsOffline(!window.navigator.onLine);
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void listOfflineDrafts()
+      .then((records) => {
+        if (active) setDrafts(records);
+      })
+      .catch(() => {
+        // Ignore IndexedDB unavailability on restricted contexts.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const messages = useMemo(() => getMessages(language), [language]);
 
@@ -218,9 +280,11 @@ export default function PlotCheckClient() {
   function handleCaptureGps() {
     setMapError(null);
     setGpsMessage(null);
+    setHighlightVillageFallback(false);
 
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGpsMessage(messages.check.gpsUnavailable);
+      setHighlightVillageFallback(true);
       return;
     }
 
@@ -235,14 +299,24 @@ export default function PlotCheckClient() {
         triggerMapFocus(lat, lon, 16);
         void loadReservesForCoord(lat, lon);
         setGpsMessage(
-          `GPS location captured (${lat.toFixed(6)}, ${lon.toFixed(6)}). Verify your plot size below.`,
+          interpolate(messages.check.gpsCaptured, {
+            lat: lat.toFixed(6),
+            lon: lon.toFixed(6),
+          }),
         );
       },
       () => {
         setGpsMessage(messages.check.gpsDenied);
+        setHighlightVillageFallback(true);
       },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 },
     );
+  }
+
+  function handleStartPolygonDraw() {
+    setMapError(null);
+    setDrawPolygonTrigger((prev) => prev + 1);
+    setGpsMessage(messages.check.drawModeStarted);
   }
 
   function handleSetPinFromInputs() {
@@ -251,11 +325,11 @@ export default function PlotCheckClient() {
     const lat = Number.parseFloat(latInput);
     const lon = Number.parseFloat(lonInput);
     if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
-      setMapError("Latitude must be a valid number between -90 and 90.");
+      setMapError(messages.check.invalidLat);
       return;
     }
     if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
-      setMapError("Longitude must be a valid number between -180 and 180.");
+      setMapError(messages.check.invalidLon);
       return;
     }
     const nextGeom = buildPointGeometry(lon, lat);
@@ -284,11 +358,75 @@ export default function PlotCheckClient() {
         triggerMapFocus(parsed.center.lat, parsed.center.lon, 15);
       }
       void loadReservesForCoord(parsed.center.lat, parsed.center.lon);
-      setGpsMessage(`Loaded boundary from ${file.name}.`);
+      setGpsMessage(interpolate(messages.check.mapLoaded, { filename: file.name }));
     } catch (err) {
-      setMapError(err instanceof Error ? err.message : "Could not parse uploaded map file.");
+      setMapError(err instanceof Error ? err.message : messages.check.mapParseError);
     } finally {
       event.target.value = "";
+    }
+  }
+
+  async function handleVillageSearch(event?: React.FormEvent) {
+    if (event) event.preventDefault();
+    const trimmed = villageQuery.trim();
+    if (trimmed.length < 2) {
+      setVillageResults([]);
+      setVillageNote(messages.check.villageNoMatch);
+      return;
+    }
+
+    setVillageNote(null);
+    setIsSearchingVillage(true);
+    try {
+      if (isOffline) {
+        const offlineHits = searchOfflineVillages(trimmed, 8);
+        setVillageResults(offlineHits);
+        setVillageNote(
+          offlineHits.length > 0
+            ? messages.check.villageOfflineFallbackNote
+            : messages.check.villageNoMatch,
+        );
+        return;
+      }
+
+      const results = await searchGnDivisions(trimmed, deedDistrict.trim() || null, 8);
+      if (results.length > 0) {
+        setVillageResults(results);
+        setVillageNote(null);
+      } else {
+        const offlineHits = searchOfflineVillages(trimmed, 8);
+        setVillageResults(offlineHits);
+        setVillageNote(
+          offlineHits.length > 0 ? null : messages.check.villageNoMatch,
+        );
+      }
+    } catch {
+      const offlineHits = searchOfflineVillages(trimmed, 8);
+      setVillageResults(offlineHits);
+      setVillageNote(
+        offlineHits.length > 0
+          ? messages.check.villageOfflineFallbackNote
+          : messages.check.villageNoMatch,
+      );
+    } finally {
+      setIsSearchingVillage(false);
+    }
+  }
+
+  function handleSelectVillageCentroid(item: GnCentroid) {
+    triggerMapFocus(item.center_lat, item.center_lon, 14);
+    void loadReservesForCoord(item.center_lat, item.center_lon);
+    setCentroidNotice(
+      interpolate(messages.check.villageCenteredNotice, {
+        gn: item.gn_division,
+        district: item.district,
+      }),
+    );
+    if (!deedDistrict.trim()) {
+      setDeedDistrict(item.district);
+    }
+    if (!deedGn.trim()) {
+      setDeedGn(item.gn_division);
     }
   }
 
@@ -337,7 +475,10 @@ export default function PlotCheckClient() {
       triggerMapFocus(intake.gn_centroid.center_lat, intake.gn_centroid.center_lon, 14);
       void loadReservesForCoord(intake.gn_centroid.center_lat, intake.gn_centroid.center_lon);
       setCentroidNotice(
-        `Map centered near ${intake.gn_centroid.gn_division} GN (${intake.gn_centroid.district}). Tap the map or capture GPS to set your exact plot pin.`,
+        interpolate(messages.check.centroidNotice, {
+          gn: intake.gn_centroid.gn_division,
+          district: intake.gn_centroid.district,
+        }),
       );
     } else {
       setCentroidNotice(null);
@@ -356,6 +497,151 @@ export default function PlotCheckClient() {
     setFilledFields(new Set());
     setLowConfFields(new Set());
     setCentroidNotice(null);
+    setPendingOfflinePhoto(null);
+  }
+
+  async function handleSaveForLater() {
+    setQueueStatusMessage(null);
+    setQueueStatusError(null);
+    if (!geometry) {
+      setQueueStatusError(messages.check.missingGeom);
+      return;
+    }
+
+    setIsSavingOffline(true);
+    try {
+      await saveOfflineDraft({
+        geometry_geojson: geometry,
+        declared_area_ha: parseOptionalNumber(areaInput),
+        deed_blob_compressed: pendingOfflinePhoto?.blob ?? null,
+        deed_file_name: pendingOfflinePhoto?.fileName ?? null,
+        legality_tier: legalityTier,
+        owner_name: ownerName,
+        acres: parseOptionalNumber(acresInput),
+        roods: parseOptionalNumber(roodsInput),
+        perches: parseOptionalNumber(perchesInput),
+        permit_code: permitCode,
+        rdd_reference_id: rddReferenceId,
+        district: deedDistrict,
+        gn_division: deedGn,
+        language,
+      });
+      setPendingOfflinePhoto(null);
+      const updated = await listOfflineDrafts();
+      setDrafts(updated);
+      setQueueStatusMessage(messages.check.savedOfflineToast);
+    } catch (err) {
+      setQueueStatusError(
+        err instanceof Error ? err.message : "Could not save offline plot draft.",
+      );
+    } finally {
+      setIsSavingOffline(false);
+    }
+  }
+
+  async function handleSyncSavedDrafts() {
+    if (isSyncingRef.current) return;
+    isSyncingRef.current = true;
+    setIsSyncingOffline(true);
+    setQueueStatusMessage(null);
+    setQueueStatusError(null);
+
+    try {
+      const summary = await syncOfflineDrafts({
+        onDraftProgress: () => {
+          void listOfflineDrafts().then(setDrafts);
+        },
+      });
+      setDrafts(summary.drafts);
+
+      if (summary.attempted > 0) {
+        setQueueStatusMessage(
+          interpolate(messages.check.offlineSyncSummary, {
+            succeeded: summary.succeeded,
+            attempted: summary.attempted,
+          }),
+        );
+      }
+      if (summary.failed > 0) {
+        setQueueStatusError(
+          interpolate(messages.check.offlineSyncFailedOne, {
+            failed: summary.failed,
+          }),
+        );
+      }
+
+      const firstSynced = summary.drafts.find((d) => d.synced && d.last_audit_result);
+      if (firstSynced?.last_audit_result) {
+        setAuditResult(firstSynced.last_audit_result);
+      }
+    } catch (err) {
+      setQueueStatusError(
+        err instanceof Error ? err.message : messages.check.auditErrorGeneric,
+      );
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncingOffline(false);
+    }
+  }
+
+  async function handleClearAllSavedDrafts() {
+    setQueueStatusMessage(null);
+    setQueueStatusError(null);
+    try {
+      await clearAllOfflineDrafts();
+      setPendingOfflinePhoto(null);
+      setDrafts([]);
+      setQueueStatusMessage(messages.check.deletedSavedToast);
+    } catch (err) {
+      setQueueStatusError(
+        err instanceof Error ? err.message : "Could not delete saved drafts from this phone.",
+      );
+    }
+  }
+
+  async function handleRemoveSingleDraft(draftId: string) {
+    setQueueStatusMessage(null);
+    setQueueStatusError(null);
+    try {
+      await deleteOfflineDraft(draftId);
+      const updated = await listOfflineDrafts();
+      setDrafts(updated);
+    } catch (err) {
+      setQueueStatusError(
+        err instanceof Error ? err.message : "Could not remove saved draft.",
+      );
+    }
+  }
+
+  function handleLoadDraftIntoForm(draft: OfflineDraftRecord) {
+    setGeometry(draft.geometry_geojson);
+    const center = getGeometryCenter(draft.geometry_geojson);
+    setLatInput(center.lat.toFixed(6));
+    setLonInput(center.lon.toFixed(6));
+    setAreaInput(draft.declared_area_ha !== null ? draft.declared_area_ha.toFixed(2) : "");
+    triggerMapFocus(center.lat, center.lon, 15);
+    void loadReservesForCoord(center.lat, center.lon);
+
+    setLegalityTier(draft.legality_tier);
+    setOwnerName(draft.owner_name);
+    setAcresInput(draft.acres !== null ? String(draft.acres) : "");
+    setRoodsInput(draft.roods !== null ? String(draft.roods) : "");
+    setPerchesInput(draft.perches !== null ? String(draft.perches) : "");
+    setDeedDistrict(draft.district);
+    setDeedGn(draft.gn_division);
+    setPermitCode(draft.permit_code);
+    setRddReferenceId(draft.rdd_reference_id);
+    if (draft.last_audit_result) {
+      setAuditResult(draft.last_audit_result);
+    }
+  }
+
+  function handleViewDraftResult(result: PlotAuditResult, draft: OfflineDraftRecord) {
+    handleLoadDraftIntoForm(draft);
+    setAuditResult(result);
+    setTimeout(() => {
+      resultSectionRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
+    }, 50);
   }
 
   async function handleCheckPlot() {
@@ -389,6 +675,7 @@ export default function PlotCheckClient() {
         include_ai_explanation: true,
       });
       setAuditResult(result);
+      setPendingOfflinePhoto(null);
       setTimeout(() => {
         resultSectionRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
       }, 50);
@@ -398,7 +685,7 @@ export default function PlotCheckClient() {
       } else if (err instanceof Error) {
         setAuditError(err.message);
       } else {
-        setAuditError("Could not complete plot check. Please try again.");
+        setAuditError(messages.check.auditErrorGeneric);
       }
     } finally {
       setIsAuditing(false);
@@ -538,14 +825,23 @@ export default function PlotCheckClient() {
               <span className="text-xs text-ink-muted">{messages.check.epsgNote}</span>
             </div>
 
-            <div className="grid gap-2 sm:grid-cols-2">
+            <div className="grid gap-2 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={handleCaptureGps}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-brand px-3 text-sm font-medium text-white transition-colors hover:bg-brand-hover"
               >
-                <Compass className="h-4 w-4" aria-hidden="true" />
+                <Compass className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{messages.check.captureLocation}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleStartPolygonDraw}
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
+              >
+                <Pencil className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                <span>{messages.check.drawCorners}</span>
               </button>
 
               <input
@@ -554,14 +850,14 @@ export default function PlotCheckClient() {
                 accept=".geojson,.json,.kml,application/geo+json,application/json"
                 onChange={handleMapFileUpload}
                 className="sr-only"
-                aria-label="Upload GeoJSON or KML boundary"
+                aria-label={messages.check.uploadMap}
               />
               <button
                 type="button"
                 onClick={() => mapFileInputRef.current?.click()}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
               >
-                <FileUp className="h-4 w-4 text-brand" aria-hidden="true" />
+                <FileUp className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
                 <span>{messages.check.uploadMap}</span>
               </button>
             </div>
@@ -592,8 +888,65 @@ export default function PlotCheckClient() {
               geometry={geometry}
               reserves={reserves}
               focusTarget={focusTarget}
+              drawPolygonTrigger={drawPolygonTrigger}
               onGeometryChange={handleMapGeometryChange}
             />
+
+            <form
+              onSubmit={handleVillageSearch}
+              className={`flex flex-col gap-2 rounded-[6px] border p-3 ${
+                highlightVillageFallback
+                  ? "border-review-border bg-review-bg"
+                  : "border-border bg-surface-subtle"
+              }`}
+            >
+              <label
+                htmlFor="village-search-input"
+                className="text-xs font-medium text-ink-secondary"
+              >
+                {messages.check.villageSearchLabel}
+              </label>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  id="village-search-input"
+                  type="text"
+                  value={villageQuery}
+                  onChange={(e) => setVillageQuery(e.target.value)}
+                  placeholder={messages.check.villageSearchPlaceholder}
+                  className="min-h-[48px] flex-1 rounded-[6px] border border-border bg-surface px-3 text-[15px] text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
+                />
+                <button
+                  type="submit"
+                  disabled={isSearchingVillage}
+                  className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary hover:bg-surface-subtle disabled:opacity-60"
+                >
+                  <Search className="h-4 w-4 text-brand" aria-hidden="true" />
+                  <span>
+                    {isSearchingVillage
+                      ? messages.check.villageSearching
+                      : messages.check.villageSearchBtn}
+                  </span>
+                </button>
+              </div>
+              {villageNote && <p className="text-xs text-ink-secondary">{villageNote}</p>}
+              {villageResults.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {villageResults.map((item) => (
+                    <button
+                      key={`${item.adm4_pcode}-${item.gn_division}`}
+                      type="button"
+                      onClick={() => handleSelectVillageCentroid(item)}
+                      className="inline-flex min-h-[48px] items-center gap-1.5 rounded-[6px] border border-border-strong bg-surface px-3 text-xs font-medium text-ink-primary hover:border-brand hover:bg-brand-soft"
+                    >
+                      <MapPin className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
+                      <span>
+                        {item.gn_division}, {item.district}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </form>
 
             <div className="grid gap-3 sm:grid-cols-12">
               <label className="flex flex-col gap-1 sm:col-span-4">
@@ -701,6 +1054,9 @@ export default function PlotCheckClient() {
             ref={deedUploadRef}
             language={language}
             legalityTier={legalityTier}
+            isOffline={isOffline}
+            pendingOfflinePhoto={pendingOfflinePhoto}
+            onOfflinePhotoReady={setPendingOfflinePhoto}
             onIntakeComplete={handleIntakeComplete}
           />
 
@@ -867,20 +1223,46 @@ export default function PlotCheckClient() {
               </div>
             )}
 
-            <div className="hidden pt-1 lg:flex">
+            <div className="flex flex-col gap-2 pt-1 sm:flex-row">
               <button
                 type="button"
                 onClick={handleCheckPlot}
-                disabled={isAuditing}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
+                disabled={isAuditing || isOffline}
+                className="hidden min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60 lg:inline-flex"
               >
                 <ShieldCheck className="h-4 w-4" aria-hidden="true" />
                 <span>{isAuditing ? messages.check.checkingBtn : messages.check.checkBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSaveForLater}
+                disabled={isSavingOffline}
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle disabled:opacity-60"
+              >
+                <BookmarkPlus className="h-4 w-4 text-brand" aria-hidden="true" />
+                <span>
+                  {isSavingOffline ? messages.check.savingOfflineBtn : messages.check.saveForLaterBtn}
+                </span>
               </button>
             </div>
           </div>
         </section>
       </div>
+
+      <OfflineDraftQueueCard
+        language={language}
+        isOffline={isOffline}
+        isSyncing={isSyncingOffline}
+        drafts={drafts}
+        statusMessage={queueStatusMessage}
+        statusError={queueStatusError}
+        onSyncAll={handleSyncSavedDrafts}
+        onClearAll={handleClearAllSavedDrafts}
+        onRemoveDraft={handleRemoveSingleDraft}
+        onLoadDraft={handleLoadDraftIntoForm}
+        onViewResult={handleViewDraftResult}
+      />
 
       {isAuditing && (
         <section
@@ -901,6 +1283,9 @@ export default function PlotCheckClient() {
             acres={parseOptionalNumber(acresInput)}
             roods={parseOptionalNumber(roodsInput)}
             perches={parseOptionalNumber(perchesInput)}
+            ownerName={ownerName.trim() || null}
+            permitCode={permitCode.trim() || null}
+            legalityTier={legalityTier}
           />
         )}
       </div>
@@ -908,12 +1293,24 @@ export default function PlotCheckClient() {
       <div className="fixed inset-x-0 bottom-0 z-[1000] border-t border-border bg-surface px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 lg:hidden">
         <button
           type="button"
-          onClick={handleCheckPlot}
-          disabled={isAuditing}
+          onClick={isOffline ? handleSaveForLater : handleCheckPlot}
+          disabled={isOffline ? isSavingOffline : isAuditing}
           className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
         >
-          <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-          <span>{isAuditing ? messages.check.checkingBtn : messages.check.checkBtn}</span>
+          {isOffline ? (
+            <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+          )}
+          <span>
+            {isOffline
+              ? isSavingOffline
+                ? messages.check.savingOfflineBtn
+                : messages.check.saveForLaterBtn
+              : isAuditing
+                ? messages.check.checkingBtn
+                : messages.check.checkBtn}
+          </span>
         </button>
       </div>
 
@@ -925,27 +1322,22 @@ export default function PlotCheckClient() {
       >
         <div className="flex flex-col gap-3 text-sm leading-6 text-ink-secondary">
           <div className="rounded-[8px] border border-border bg-surface-subtle p-3.5">
-            <h3 className="text-sm font-semibold text-ink-primary">Pin vs. Boundary Polygon</h3>
-            <p className="mt-1 text-xs leading-[18px]">
-              For rubber plots 4.00 ha or smaller, a single GPS pin plus explicit hectares is
-              accepted by EU TRACES NT. For plots over 4.00 ha, use the polygon tool on the map or
-              upload a GeoJSON or KML file.
-            </p>
+            <h3 className="text-sm font-semibold text-ink-primary">
+              {messages.check.guidePinTitle}
+            </h3>
+            <p className="mt-1 text-xs leading-[18px]">{messages.check.guidePinDesc}</p>
           </div>
           <div className="rounded-[8px] border border-border bg-surface p-3.5">
-            <h3 className="text-sm font-semibold text-ink-primary">A-R-P Deed Conversion</h3>
-            <p className="mt-1 text-xs leading-[18px]">
-              Enter Acres, Roods, and Perches from your Sri Lankan deed. Exact conversion (1 Acre =
-              0.404686 ha, 1 Rood = 40 Perches) runs in Python to cross-check mapped GPS area.
-            </p>
+            <h3 className="text-sm font-semibold text-ink-primary">
+              {messages.check.guideArpTitle}
+            </h3>
+            <p className="mt-1 text-xs leading-[18px]">{messages.check.guideArpDesc}</p>
           </div>
           <div className="rounded-[8px] border border-border bg-surface p-3.5">
-            <h3 className="text-sm font-semibold text-ink-primary">RAM-Only Deed Privacy</h3>
-            <p className="mt-1 text-xs leading-[18px]">
-              Uploaded deed or permit photos stay strictly in server RAM and are discarded
-              immediately after extraction. 9-digit and 12-digit NIC numbers are masked before
-              reaching your screen.
-            </p>
+            <h3 className="text-sm font-semibold text-ink-primary">
+              {messages.check.guidePrivacyTitle}
+            </h3>
+            <p className="mt-1 text-xs leading-[18px]">{messages.check.guidePrivacyDesc}</p>
           </div>
         </div>
       </BottomSheet>

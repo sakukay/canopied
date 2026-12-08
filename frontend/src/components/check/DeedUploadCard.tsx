@@ -4,13 +4,16 @@ import { useImperativeHandle, useRef, useState } from "react";
 import { AlertTriangle, Camera, CheckCircle2, FileText, ShieldCheck } from "lucide-react";
 import { BRAND } from "@/config/brand";
 import {
+  ALLOWED_DOCUMENT_MIMES,
   ApiError,
   type DocumentIntakeResult,
   type LanguageCode,
   type LegalityTier,
   intakeDocument,
+  MAX_UPLOAD_BYTES,
 } from "@/lib/api";
 import { getMessages, interpolate } from "@/lib/i18n";
+import { type CompressedPhotoResult, compressPhotoForOffline } from "@/lib/imageCompress";
 
 export interface DeedUploadHandle {
   triggerPicker: () => void;
@@ -20,6 +23,9 @@ interface DeedUploadCardProps {
   ref?: React.Ref<DeedUploadHandle>;
   language: LanguageCode;
   legalityTier: LegalityTier;
+  isOffline: boolean;
+  pendingOfflinePhoto: CompressedPhotoResult | null;
+  onOfflinePhotoReady: (compressed: CompressedPhotoResult | null) => void;
   onIntakeComplete: (result: DocumentIntakeResult) => void;
 }
 
@@ -27,6 +33,9 @@ export default function DeedUploadCard({
   ref,
   language,
   legalityTier,
+  isOffline,
+  pendingOfflinePhoto,
+  onOfflinePhotoReady,
   onIntakeComplete,
 }: DeedUploadCardProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -51,10 +60,10 @@ export default function DeedUploadCard({
     gn_division: m.check.gnLabel,
     owner_name: m.check.ownerLabel,
     permit_number: m.check.permitLabel,
-    replanting_year: "Replanting year",
+    replanting_year: m.check.replantingYearLabel,
     rdd_reference_id: m.check.rddRefLabel,
-    owner_nic_masked: "Masked NIC",
-    phone_masked: "Masked phone",
+    owner_nic_masked: m.check.maskedNicLabel,
+    phone_masked: m.check.maskedPhoneLabel,
   };
 
   async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
@@ -63,14 +72,55 @@ export default function DeedUploadCard({
 
     setFileName(file.name);
     setErrorMsg(null);
-    setIsReading(true);
+    setIntakeResult(null);
 
+    if (file.size <= 0) {
+      setErrorMsg("Selected file is empty.");
+      event.target.value = "";
+      return;
+    }
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setErrorMsg("File exceeds the 5 MB RAM-only upload limit.");
+      event.target.value = "";
+      return;
+    }
+    const normalizedMime = (file.type || "").split(";")[0].trim().toLowerCase();
+    if (normalizedMime && !ALLOWED_DOCUMENT_MIMES.has(normalizedMime)) {
+      setErrorMsg("Unsupported file type. Please choose a JPEG, PNG, WebP, or PDF document.");
+      event.target.value = "";
+      return;
+    }
+
+    let compressedPhoto: CompressedPhotoResult | null = null;
+    try {
+      compressedPhoto = await compressPhotoForOffline(file, file.name);
+      onOfflinePhotoReady(compressedPhoto);
+    } catch (compressErr) {
+      onOfflinePhotoReady(null);
+      if (isOffline) {
+        setErrorMsg(
+          compressErr instanceof Error ? compressErr.message : m.check.offlinePdfTooLarge,
+        );
+        event.target.value = "";
+        return;
+      }
+    }
+
+    if (isOffline) {
+      event.target.value = "";
+      return;
+    }
+
+    setIsReading(true);
     try {
       const result = await intakeDocument(file, {
         language,
         legalityTierHint: legalityTier,
       });
       setIntakeResult(result);
+      if (!result.degraded) {
+        onOfflinePhotoReady(null);
+      }
       onIntakeComplete(result);
     } catch (err) {
       if (err instanceof ApiError) {
@@ -129,6 +179,16 @@ export default function DeedUploadCard({
         </p>
       )}
 
+      {pendingOfflinePhoto && !isReading && !intakeResult && (
+        <div className="flex items-center justify-between gap-2 rounded-[6px] border border-pass-border bg-pass-bg px-3 py-2 text-xs text-pass-ink">
+          <span className="tabular-nums">
+            {interpolate(m.check.offlinePhotoCompressed, {
+              kb: Math.max(1, Math.round(pendingOfflinePhoto.compressedBytes / 1024)),
+            })}
+          </span>
+        </div>
+      )}
+
       {isReading && (
         <div
           className="flex flex-col gap-2 rounded-[6px] border border-border bg-surface-subtle p-3"
@@ -185,9 +245,9 @@ export default function DeedUploadCard({
 
           {(maskedNic || maskedPhone) && (
             <p className="text-xs leading-[18px]">
-              {maskedNic ? `NIC: ${String(maskedNic)}` : ""}
+              {maskedNic ? `${m.check.maskedNicLabel}: ${String(maskedNic)}` : ""}
               {maskedNic && maskedPhone ? " | " : ""}
-              {maskedPhone ? `Phone: ${String(maskedPhone)}` : ""}
+              {maskedPhone ? `${m.check.maskedPhoneLabel}: ${String(maskedPhone)}` : ""}
             </p>
           )}
 

@@ -25,6 +25,7 @@ interface PlotMapProps {
   geometry: GeoJsonGeometry | null;
   reserves: ReserveFeatureCollection | null;
   focusTarget: MapFocusTarget | null;
+  drawPolygonTrigger?: number;
   onGeometryChange: (geometry: GeoJsonGeometry | null, estimatedAreaHa?: number | null) => void;
 }
 
@@ -91,6 +92,7 @@ export default function PlotMap({
   geometry,
   reserves,
   focusTarget,
+  drawPolygonTrigger = 0,
   onGeometryChange,
 }: PlotMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -100,6 +102,7 @@ export default function PlotMap({
   const onGeometryChangeRef = useRef(onGeometryChange);
   const lastSyncedJsonRef = useRef<string>("");
   const lastFocusSeqRef = useRef<number>(-1);
+  const lastDrawTriggerRef = useRef<number>(0);
 
   onGeometryChangeRef.current = onGeometryChange;
 
@@ -287,6 +290,17 @@ export default function PlotMap({
       animate: false,
     });
   }, [focusTarget]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || drawPolygonTrigger <= 0) return;
+    if (drawPolygonTrigger === lastDrawTriggerRef.current) return;
+    lastDrawTriggerRef.current = drawPolygonTrigger;
+    map.pm.enableDraw("Polygon", {
+      snappable: true,
+      allowSelfIntersection: false,
+    });
+  }, [drawPolygonTrigger]);
 
   useEffect(() => {
     const reserveGroup = reserveLayerGroupRef.current;

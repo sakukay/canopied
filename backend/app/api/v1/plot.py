@@ -297,6 +297,26 @@ async def get_nearby_reserves(
     )
 
 
+@router.get("/gn-search")
+async def search_gn_divisions(
+    request: Request,
+    q: str = Query(..., min_length=2, max_length=80),
+    district: str | None = Query(default=None, max_length=60),
+    limit: int = Query(default=8, ge=1, le=10),
+) -> dict[str, list[dict[str, Any]]]:
+    """Read-only village / GN division centroid search for GPS-denied map centering."""
+    gis_index: GISIndex | None = getattr(request.app.state, "gis_index", None)
+    if gis_index is None:
+        return {"results": []}
+    return {
+        "results": gis_index.search_gn_divisions(
+            q,
+            district=district,
+            limit=limit,
+        )
+    }
+
+
 @router.post("/audit", response_model=PlotPipelineResult)
 async def audit_plot(
     request: Request,

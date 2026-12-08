@@ -8,14 +8,16 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardCheck,
+  Download,
   FileCheck2,
   MessageSquareShare,
+  Printer,
   Satellite,
   ShieldAlert,
   Trees,
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
-import type { LanguageCode, PlotAuditResult, VerdictType } from "@/lib/api";
+import type { LanguageCode, LegalityTier, PlotAuditResult, VerdictType } from "@/lib/api";
 import {
   formatAreaHa,
   formatArpDisplay,
@@ -23,6 +25,13 @@ import {
   formatReserveDistance,
 } from "@/lib/geo";
 import { getMessages, interpolate } from "@/lib/i18n";
+import {
+  buildPrintableFixCardHtml,
+  buildPrintableLandReportHtml,
+  downloadLandReportGeoJson,
+  downloadPrintableHtml,
+  printHtmlDocument,
+} from "@/lib/landReport";
 
 interface VerdictResultPanelProps {
   result: PlotAuditResult;
@@ -30,6 +39,9 @@ interface VerdictResultPanelProps {
   acres?: number | null;
   roods?: number | null;
   perches?: number | null;
+  ownerName?: string | null;
+  permitCode?: string | null;
+  legalityTier?: LegalityTier;
 }
 
 const VERDICT_STYLES: Record<
@@ -69,14 +81,17 @@ function CompositeCard({
   imageUrl,
   cloudPct,
   cloudFallback,
+  language,
 }: {
   title: string;
   windowLabel: string;
   imageUrl: string | null;
   cloudPct: number | null;
   cloudFallback: boolean;
+  language: LanguageCode;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const m = getMessages(language);
 
   return (
     <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-surface p-3">
@@ -84,7 +99,7 @@ function CompositeCard({
         <span className="text-sm font-medium text-ink-primary">{title}</span>
         {cloudPct !== null && (
           <span className="tabular-nums text-xs text-ink-muted">
-            Cloud: {cloudPct.toFixed(1)}%
+            {interpolate(m.result.cloudLabel, { pct: cloudPct.toFixed(1) })}
           </span>
         )}
       </div>
@@ -104,14 +119,14 @@ function CompositeCard({
         <div className="flex h-44 flex-col items-center justify-center gap-2 rounded-[6px] border border-border bg-surface-subtle p-4 text-center text-xs text-ink-secondary">
           <Satellite className="h-5 w-5 text-ink-muted" aria-hidden="true" />
           <span>
-            {cloudFallback
-              ? "Heavy cloud cover in this 6-month window. Deterministic stats remain active."
-              : "Preview image unavailable right now. Deterministic forest stats are shown below."}
+            {cloudFallback ? m.result.cloudFallbackMsg : m.result.previewUnavailableMsg}
           </span>
         </div>
       )}
 
-      <span className="tabular-nums text-xs text-ink-muted">Window: {windowLabel || "--"}</span>
+      <span className="tabular-nums text-xs text-ink-muted">
+        {interpolate(m.result.windowLabel, { window: windowLabel || "--" })}
+      </span>
     </div>
   );
 }
@@ -122,6 +137,9 @@ export default function VerdictResultPanel({
   acres,
   roods,
   perches,
+  ownerName,
+  permitCode,
+  legalityTier,
 }: VerdictResultPanelProps) {
   const [traceOpen, setTraceOpen] = useState(false);
   const [geojsonOpen, setGeojsonOpen] = useState(false);
@@ -138,6 +156,19 @@ export default function VerdictResultPanel({
   const hdx = result.hdx;
   const wdpa = result.wdpa;
   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(result.fix_card.whatsapp_text)}`;
+  const rc123WhatsappUrl = result.rc123_checklist
+    ? `https://wa.me/?text=${encodeURIComponent(result.rc123_checklist.whatsapp_text)}`
+    : null;
+
+  const reportContext = {
+    language,
+    acres,
+    roods,
+    perches,
+    ownerName,
+    permitCode,
+    legalityTier,
+  };
 
   const lossSummary =
     sat && sat.post_2020_loss_ha !== null
@@ -145,6 +176,30 @@ export default function VerdictResultPanel({
         ? `${sat.post_2020_loss_ha.toFixed(2)} ha${sat.loss_year ? ` (${sat.loss_year})` : ""}`
         : "0.00 ha"
       : "--";
+
+  function handleDownloadGeojson() {
+    downloadLandReportGeoJson(result, reportContext);
+  }
+
+  function handlePrintLandReport() {
+    const html = buildPrintableLandReportHtml(result, reportContext);
+    printHtmlDocument(html, "land-report-summary.html");
+  }
+
+  function handleDownloadLandReportHtml() {
+    const html = buildPrintableLandReportHtml(result, reportContext);
+    downloadPrintableHtml(html, result, "land-report");
+  }
+
+  function handlePrintFixCard() {
+    const html = buildPrintableFixCardHtml(result, reportContext);
+    printHtmlDocument(html, "fix-card.html");
+  }
+
+  function handleDownloadFixCardHtml() {
+    const html = buildPrintableFixCardHtml(result, reportContext);
+    downloadPrintableHtml(html, result, "fix-card");
+  }
 
   return (
     <section className="flex flex-col gap-4" aria-label="Plot verification result">
@@ -173,6 +228,35 @@ export default function VerdictResultPanel({
         <div className="rounded-[6px] border border-current/20 bg-surface/70 px-3 py-2 text-xs font-medium">
           {result.watermarked_notice}
         </div>
+
+        <div className="flex flex-wrap gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleDownloadGeojson}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover"
+          >
+            <Download className="h-4 w-4" aria-hidden="true" />
+            <span>{m.result.downloadLandReport}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handlePrintLandReport}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
+          >
+            <Printer className="h-4 w-4 text-brand" aria-hidden="true" />
+            <span>{m.result.printLandReport}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadLandReportHtml}
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
+          >
+            <Download className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
+            <span>{m.result.downloadLandReportHtml}</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -185,7 +269,10 @@ export default function VerdictResultPanel({
           </span>
           {result.arp && (
             <span className="tabular-nums text-xs text-ink-secondary">
-              Deed vs GPS gap: {result.arp.diff_pct.toFixed(1)}% ({result.arp.status})
+              {interpolate(m.result.deedVsGpsGap, {
+                pct: result.arp.diff_pct.toFixed(1),
+                status: result.arp.status,
+              })}
             </span>
           )}
         </div>
@@ -195,12 +282,12 @@ export default function VerdictResultPanel({
           <span className="text-[15px] font-semibold text-ink-primary">
             {hdx?.in_sri_lanka
               ? `${hdx.gn_division || "--"}, ${hdx.district || "--"}`
-              : hdx?.error_code || "Outside Sri Lanka"}
+              : hdx?.error_code || m.result.outsideSriLanka}
           </span>
           <span className="text-xs text-ink-secondary">
             {hdx?.in_sri_lanka
-              ? `${hdx.ds_division || "--"} DS Division`
-              : hdx?.message || "Verify plot coordinates."}
+              ? interpolate(m.result.dsDivisionSuffix, { ds: hdx.ds_division || "--" })
+              : hdx?.message || m.result.verifyCoords}
           </span>
         </div>
 
@@ -217,10 +304,10 @@ export default function VerdictResultPanel({
           </span>
           <span className="text-xs text-ink-secondary">
             {wdpa?.wdpa_overlap
-              ? "Intersects WDPA protected reserve"
+              ? m.result.wdpaOverlapNote
               : wdpa?.within_buffer_3km
-                ? "Within 3.0 km buffer zone"
-                : "Outside protected forest boundaries"}
+                ? m.result.wdpaBufferNote
+                : m.result.wdpaOutsideNote}
           </span>
         </div>
 
@@ -228,13 +315,13 @@ export default function VerdictResultPanel({
           <span className="text-xs text-ink-muted">{m.result.baselineLoss}</span>
           <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
             {sat?.jrc_2020_forest === true
-              ? "Forest in 2020"
+              ? m.result.forestIn2020
               : sat?.jrc_2020_forest === false
-                ? "Non-forest in 2020"
-                : "Unverified"}
+                ? m.result.nonForestIn2020
+                : m.result.unverified2020}
           </span>
           <span className="tabular-nums text-xs text-ink-secondary">
-            Post-2020 canopy loss: {lossSummary}
+            {interpolate(m.result.post2020LossPrefix, { loss: lossSummary })}
           </span>
         </div>
 
@@ -242,12 +329,13 @@ export default function VerdictResultPanel({
           <span className="text-xs text-ink-muted">{m.result.rrislCapacity}</span>
           <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
             {result.rrisl_capacity
-              ? `${formatKg(result.rrisl_capacity.normal_annual_capacity_kg)} normal max / ${formatKg(result.rrisl_capacity.ceiling_annual_capacity_kg)} ceiling`
+              ? interpolate(m.result.rrislCapFormula, {
+                  normal: formatKg(result.rrisl_capacity.normal_annual_capacity_kg),
+                  ceiling: formatKg(result.rrisl_capacity.ceiling_annual_capacity_kg),
+                })
               : "--"}
           </span>
-          <span className="tabular-nums text-xs text-ink-secondary">
-            Normal cap: 1,500 kg/ha/yr; elite clone ceiling: 2,500 kg/ha/yr.
-          </span>
+          <span className="tabular-nums text-xs text-ink-secondary">{m.result.rrislCapNote}</span>
         </div>
       </div>
 
@@ -261,15 +349,14 @@ export default function VerdictResultPanel({
               </h3>
             </div>
             <span className="tabular-nums text-xs text-ink-muted">
-              {sat.provider} | {sat.cache_hit ? "Cached" : "Live"} ({sat.latency_ms.toFixed(0)} ms)
+              {sat.provider} | {sat.cache_hit ? m.result.cachedTag : m.result.liveTag} (
+              {sat.latency_ms.toFixed(0)} ms)
             </span>
           </div>
 
           {(sat.degraded || sat.cloud_fallback) && (
             <div className="rounded-[6px] border border-review-border bg-review-bg px-3 py-2 text-xs text-review-ink">
-              {sat.degraded_reason ||
-                sat.cloud_fallback_note ||
-                "High cloud cover or temporary satellite timeout; verification stayed fail-closed."}
+              {sat.degraded_reason || sat.cloud_fallback_note || m.result.satelliteDegradedFallback}
             </div>
           )}
 
@@ -280,6 +367,7 @@ export default function VerdictResultPanel({
               imageUrl={sat.thumb_2020_url}
               cloudPct={sat.cloud_pct_2020}
               cloudFallback={sat.cloud_fallback}
+              language={language}
             />
             <CompositeCard
               title={m.result.recent2026}
@@ -287,28 +375,55 @@ export default function VerdictResultPanel({
               imageUrl={sat.thumb_2026_url}
               cloudPct={sat.cloud_pct_2026}
               cloudFallback={sat.cloud_fallback}
+              language={language}
             />
           </div>
         </div>
       )}
 
       <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <ClipboardCheck className="h-4 w-4 text-brand" aria-hidden="true" />
-            <h3 className="text-[15px] font-semibold text-ink-primary">
-              {result.fix_card.headline}
-            </h3>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs font-medium text-ink-muted">
+              {m.result.fixCardDownloadOrShare}
+            </span>
+            <div className="flex items-center gap-2">
+              <ClipboardCheck className="h-4 w-4 text-brand" aria-hidden="true" />
+              <h3 className="text-[15px] font-semibold text-ink-primary">
+                {result.fix_card.headline}
+              </h3>
+            </div>
           </div>
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
-          >
-            <MessageSquareShare className="h-4 w-4 text-brand" aria-hidden="true" />
-            <span>{m.result.shareWhatsapp}</span>
-          </a>
+
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
+            >
+              <MessageSquareShare className="h-4 w-4 text-brand" aria-hidden="true" />
+              <span>{m.result.shareWhatsapp}</span>
+            </a>
+
+            <button
+              type="button"
+              onClick={handlePrintFixCard}
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
+            >
+              <Printer className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
+              <span>{m.result.printFixCard}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadFixCardHtml}
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
+            >
+              <Download className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
+              <span>{m.result.downloadFixCard}</span>
+            </button>
+          </div>
         </div>
 
         <p className="text-sm leading-6 text-ink-secondary">{result.fix_card.summary}</p>
@@ -322,12 +437,45 @@ export default function VerdictResultPanel({
 
       {result.rc123_checklist && (
         <div className="flex flex-col gap-3 rounded-[8px] border border-review-border bg-surface p-4">
-          <div className="flex items-center gap-2">
-            <FileCheck2 className="h-4 w-4 text-review-ink" aria-hidden="true" />
-            <h3 className="text-[15px] font-semibold text-ink-primary">
-              {result.rc123_checklist.title}
-            </h3>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <FileCheck2 className="h-4 w-4 text-review-ink" aria-hidden="true" />
+              <h3 className="text-[15px] font-semibold text-ink-primary">
+                {result.rc123_checklist.title}
+              </h3>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {rc123WhatsappUrl && (
+                <a
+                  href={rc123WhatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
+                >
+                  <MessageSquareShare className="h-4 w-4 text-brand" aria-hidden="true" />
+                  <span>{m.result.shareRc123Whatsapp}</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={handlePrintFixCard}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
+              >
+                <Printer className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
+                <span>{m.result.printRc123}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadFixCardHtml}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
+              >
+                <Download className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
+                <span>{m.result.downloadRc123}</span>
+              </button>
+            </div>
           </div>
+
           <p className="text-sm text-ink-secondary">{result.rc123_checklist.subtitle}</p>
           <ol className="flex flex-col gap-2">
             {result.rc123_checklist.checklist_items.map((item) => (
@@ -340,7 +488,7 @@ export default function VerdictResultPanel({
                 </p>
                 <p className="mt-1 text-xs leading-[18px] text-ink-secondary">{item.detail}</p>
                 <p className="mt-1 text-xs font-medium text-ink-muted">
-                  Office: {item.responsible_office}
+                  {m.result.officeLabel}: {item.responsible_office}
                 </p>
               </li>
             ))}
