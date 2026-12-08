@@ -31,8 +31,8 @@
 - Non-blocking `should_fix` polish items resolved prior to commit: guarded `setLoading(false)` with `!signal?.aborted`, upgraded modal `Retry` button to `min-h-[48px]`, and added `legality_tier?: LegalityTier` to `AtlasMatchedPlotSummary` in `frontend/src/lib/api.ts`.
 
 ## Auto-Decided, Pending Review
-- **1A (Issue #12):** Updated `docs/design-deviations.md` to clear the resolved `How it works & accuracy` placeholder Known Gap and record the live benchmark modal layout under `Pending Review` for human sign-off.
-- **2A (Issue #12):** Committed aggregate PII-free `backend/app/data/benchmark_scorecard.json` (generated from local `14,043` HDX + `679` WDPA `STRtree`, zero WDPA geometries) as a read-only fallback for environments where `GISIndex` is not loaded at startup, while preferring live `run_50_plot_benchmark` whenever `GISIndex` is loaded.
+- **Approved (1A - Issue #12):** Updated `docs/design-deviations.md` to clear the resolved `How it works & accuracy` placeholder Known Gap and approve the live benchmark modal layout.
+- **Approved (2A - Issue #12):** Committed aggregate PII-free `backend/app/data/benchmark_scorecard.json` (generated from local `14,043` HDX + `679` WDPA `STRtree`, zero WDPA geometries) as a read-only fallback for environments where `GISIndex` is not loaded at startup, while preferring live `run_50_plot_benchmark` whenever `GISIndex` is loaded.
 
 ## Proposed Spec / FRD Changes
 - None.
