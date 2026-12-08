@@ -318,6 +318,10 @@ class AIGateway:
             logger.warning("Daily AI cap lookup failed: %s", type(exc).__name__)
             return False
 
+    def is_daily_cap_reached(self) -> bool:
+        """Return whether the distributed daily AI call budget has been reached."""
+        return self._is_daily_cap_reached()
+
     def _record_successful_ai_call(self) -> None:
         """Increment daily budget counter ONLY after a successful upstream AI response."""
         if self._repo is None:

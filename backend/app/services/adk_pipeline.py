@@ -820,6 +820,7 @@ class _ExplanationRemediationAgent(BaseAgent):
             locked,
             {"explanation_text": explanation_text},
         )
+        daily_cap_reached = self.run_ctx.ai_gateway.is_daily_cap_reached()
         exp_step = TraceStep(
             step_id="L3_VERDICT_EXPLANATION",
             level=3,
@@ -832,7 +833,11 @@ class _ExplanationRemediationAgent(BaseAgent):
                 f"({'deterministic fallback' if used_fallback else 'AI explainer'}) locked to {locked.verdict}."
             ),
             latency_ms=_elapsed_ms(t0),
-            details={"used_fallback": used_fallback, "locked_verdict": locked.verdict},
+            details={
+                "used_fallback": used_fallback,
+                "locked_verdict": locked.verdict,
+                "daily_cap_reached": daily_cap_reached,
+            },
         )
         self.run_ctx.trace_steps.append(exp_step)
         yield _trace_event(

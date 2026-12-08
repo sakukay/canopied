@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,7 +12,7 @@ import {
   FileCheck2,
   FileUp,
   Lock,
-  LogIn,
+  LogOut,
   Map as MapIcon,
   MessageSquareShare,
   Radar,
@@ -23,6 +23,18 @@ import {
   Trash2,
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
+import {
+  bootstrapWorkspace,
+  resetWorkspaceDrafts,
+  type WorkspaceOrgType,
+  type WorkspaceProfile,
+} from "@/lib/api";
+import {
+  getCurrentIdToken,
+  signOutUser,
+  subscribeAuthState,
+  type AuthSessionUser,
+} from "@/lib/firebaseAuth";
 import {
   BOM_PRESETS,
   deriveWatchdogAlerts,
@@ -37,6 +49,7 @@ import AssistantInspectorRail, {
   type InspectorRailResponse,
 } from "@/components/watch/AssistantInspectorRail";
 import PlotInspectionModal from "@/components/watch/PlotInspectionModal";
+import WatchAuthGate from "@/components/watch/WatchAuthGate";
 import Modal from "@/components/ui/Modal";
 import StatusBadge from "@/components/ui/StatusBadge";
 
@@ -85,10 +98,14 @@ export default function SupplyWatchClient() {
 
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
   const [resetModalOpen, setResetModalOpen] = useState(false);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authNotice, setAuthNotice] = useState<string | null>(null);
+
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceProfile | null>(null);
+  const [workspaceNotice, setWorkspaceNotice] = useState<string | null>(null);
+  const pendingBootstrapRef = useRef<{ org_name?: string; org_type?: WorkspaceOrgType } | null>(
+    null,
+  );
 
   const [selectedBomId, setSelectedBomId] = useState("hs4001-dry");
   const [customsOpen, setCustomsOpen] = useState(true);
@@ -98,6 +115,47 @@ export default function SupplyWatchClient() {
   const [signOffError, setSignOffError] = useState<string | null>(null);
 
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAuthState((user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!authUser) {
+      setWorkspaceProfile(null);
+      setWorkspaceNotice(null);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const idToken = await getCurrentIdToken();
+        if (!idToken || cancelled) return;
+        const pending = pendingBootstrapRef.current ?? undefined;
+        pendingBootstrapRef.current = null;
+        const res = await bootstrapWorkspace(idToken, pending);
+        if (!cancelled) {
+          setWorkspaceProfile(res.workspace);
+          setWorkspaceNotice(null);
+        }
+      } catch {
+        if (!cancelled) {
+          setWorkspaceNotice(
+            "Signed in with Firebase. Backend workspace sync will retry automatically when API is reachable.",
+          );
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser]);
 
   const isBatchApproved = batch ? approvedBatchIds.has(batch.id) : false;
 
@@ -310,7 +368,7 @@ export default function SupplyWatchClient() {
     });
   }
 
-  function handleClearDraftAndDemo() {
+  async function handleClearDraftAndDemo() {
     setResetModalOpen(false);
     if (isBatchApproved) {
       return;
@@ -318,6 +376,18 @@ export default function SupplyWatchClient() {
     setBatch(null);
     setRailResponse(null);
     setAlertsExpanded(false);
+    try {
+      const idToken = await getCurrentIdToken();
+      if (idToken) {
+        const result = await resetWorkspaceDrafts(idToken);
+        setUploadNotice(
+          `Cleared ${result.deleted_draft_batches} draft batch(es). Preserved ${result.preserved_approved_batches} signed APPROVED batch(es).`,
+        );
+        return;
+      }
+    } catch {
+      // Fall back to local clear notice if backend is offline.
+    }
     setUploadNotice("Cleared draft and sample batch records. Signed APPROVED records remain immutable.");
   }
 
@@ -352,6 +422,29 @@ export default function SupplyWatchClient() {
     );
   }
 
+  if (authLoading) {
+    return (
+      <div
+        aria-busy="true"
+        aria-label="Checking authentication"
+        className="mx-auto flex w-full max-w-4xl flex-col gap-4 px-4 py-8 sm:px-6"
+      >
+        <div className="h-20 animate-pulse rounded-[8px] border border-border bg-surface" />
+        <div className="h-64 animate-pulse rounded-[8px] border border-border bg-surface" />
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <WatchAuthGate
+        onAuthenticated={(profile) => {
+          pendingBootstrapRef.current = profile ?? null;
+        }}
+      />
+    );
+  }
+
   return (
     <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 py-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -378,15 +471,33 @@ export default function SupplyWatchClient() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setAuthModalOpen(true)}
-          className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border bg-surface px-4 text-sm font-medium text-ink-primary hover:border-border-strong hover:bg-surface-subtle"
-        >
-          <LogIn className="h-4 w-4 text-brand" aria-hidden="true" />
-          <span>Sign in / Account</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-h-[48px] flex-col justify-center rounded-[6px] border border-border bg-surface px-3 py-1.5">
+            <span className="text-xs font-semibold text-ink-primary">
+              {workspaceProfile?.org_name || "Isolated workspace"}
+            </span>
+            <span className="text-[11px] text-ink-muted">
+              {authUser.email || authUser.uid}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void signOutUser();
+            }}
+            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border bg-surface px-4 text-sm font-medium text-ink-primary hover:border-border-strong hover:bg-surface-subtle"
+          >
+            <LogOut className="h-4 w-4 text-brand" aria-hidden="true" />
+            <span>Sign out</span>
+          </button>
+        </div>
       </div>
+
+      {workspaceNotice && (
+        <div className="rounded-[8px] border border-review-border bg-review-bg px-4 py-3 text-xs leading-[18px] text-review-ink">
+          {workspaceNotice}
+        </div>
+      )}
 
       <div
         role="tablist"
@@ -1296,67 +1407,6 @@ export default function SupplyWatchClient() {
             </button>
           </div>
         </div>
-      </Modal>
-
-      <Modal
-        open={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
-        title="Sign in to Supply & Forest Watch"
-        subtitle="Production Firebase Authentication connects in Milestone #9"
-        maxWidthClass="max-w-md"
-      >
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            setAuthNotice(
-              "Route B preview: Firebase JWT workspace authentication activates in Milestone #9. Close this dialog to continue exploring sample batches.",
-            );
-          }}
-          className="flex flex-col gap-3"
-        >
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-ink-secondary">Work email</span>
-            <input
-              type="email"
-              value={authEmail}
-              onChange={(e) => setAuthEmail(e.target.value)}
-              placeholder="compliance@exporter.lk"
-              className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-sm text-ink-primary"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-ink-secondary">Password</span>
-            <input
-              type="password"
-              value={authPassword}
-              onChange={(e) => setAuthPassword(e.target.value)}
-              placeholder="Enter password"
-              className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-sm text-ink-primary"
-            />
-          </label>
-          {authNotice && (
-            <p className="rounded-[6px] border border-border bg-surface-subtle p-3 text-xs leading-[18px] text-ink-secondary">
-              {authNotice}
-            </p>
-          )}
-          <button
-            type="submit"
-            className="min-h-[48px] rounded-[6px] bg-brand px-4 text-sm font-medium text-white hover:bg-brand-hover"
-          >
-            Sign in with Email
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              setAuthNotice(
-                "Google Sign-In activates with Firebase Auth in Milestone #9.",
-              )
-            }
-            className="min-h-[48px] rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
-          >
-            Continue with Google
-          </button>
-        </form>
       </Modal>
     </div>
   );

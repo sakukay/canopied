@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import firebase_admin
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -12,6 +14,17 @@ from pydantic import BaseModel
 from app.core.config import Settings, get_settings
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+_VALID_UID_RE = re.compile(r"^[A-Za-z0-9._:@-]{1,128}$")
+
+
+def _validate_uid(raw_uid: str) -> str:
+    uid = (raw_uid or "").strip()
+    if not uid or ".." in uid or "/" in uid or "\\" in uid or not _VALID_UID_RE.fullmatch(uid):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid tenant UID claim.",
+        )
+    return uid
 
 
 class AuthenticatedUser(BaseModel):
@@ -45,12 +58,7 @@ def _verify_test_token(token: str) -> AuthenticatedUser:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid test authorization token.",
         )
-    uid = token.removeprefix("test-uid:").strip()
-    if not uid:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Empty tenant UID in test authorization token.",
-        )
+    uid = _validate_uid(token.removeprefix("test-uid:"))
     return AuthenticatedUser(uid=uid, email=f"{uid}@test.local")
 
 
@@ -64,12 +72,7 @@ def _verify_firebase_token(token: str, settings: Settings) -> AuthenticatedUser:
             detail="Invalid or expired Firebase authentication token.",
         ) from exc
 
-    uid = str(decoded.get("uid") or "").strip()
-    if not uid:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authenticated token missing uid claim.",
-        )
+    uid = _validate_uid(str(decoded.get("uid") or ""))
     return AuthenticatedUser(uid=uid, email=decoded.get("email"))
 
 
