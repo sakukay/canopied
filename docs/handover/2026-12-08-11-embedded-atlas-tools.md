@@ -37,8 +37,8 @@
   - Merge `filledFields` when both `FILL_FORM` and `response.intake` are present in `PlotCheckClient.tsx`, and consider `min-h-[48px]` touch targets on `/watch` Map Command Bar & quick-query chips.
 
 ## Auto-Decided, Pending Review
-- **1A (Issue #11 - Pending Review):** Added `AtlasSpeakSnapBar` at the top of `/check` (logged in `docs/design-deviations.md`) supporting text, RAM-only `MediaRecorder` audio, and 3 localized starter chips while preserving the existing `Snap deed or permit` and `Map & paper help` triggers.
-- **2A (Issue #11 - Pending Review):** Configured `POST /api/v1/atlas/assist` so deterministic text-only queries (KB citations, GN centroid centering, workspace filter/watchdog, and hard-block enforcement) continue working via deterministic trilingual fallback when `DAILY_GEMINI_CAP` is reached, while media attachments (`file`/`audio`) enforce `DAILY_GEMINI_CAP` (`429`).
+- **Approved (1A - Issue #11):** Added `AtlasSpeakSnapBar` at the top of `/check` (approved in `docs/design-deviations.md`) supporting text, RAM-only `MediaRecorder` audio, and 3 localized starter chips while preserving the existing `Snap deed or permit` and `Map & paper help` triggers.
+- **Approved (2A - Issue #11):** Configured `POST /api/v1/atlas/assist` so deterministic text-only queries (KB citations, GN centroid centering, workspace filter/watchdog, and hard-block enforcement) continue working via deterministic trilingual fallback when `DAILY_GEMINI_CAP` is reached, while media attachments (`file`/`audio`) enforce `DAILY_GEMINI_CAP` (`429`).
 
 ## Proposed Spec / FRD Changes
 - None.
