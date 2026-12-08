@@ -34,9 +34,9 @@
   - Require explicit `True` on all three attestations in `BatchSignOffRequest` (remove `True` defaults on `attest_original_permit` and `attest_eudr_compliance`) and validate `batch_id` path parameters in `workspace.py`.
 
 ## Auto-Decided, Pending Review
-- **1A (Issue #9):** Kept `validate_runtime_security` blocking `ENVIRONMENT=production` with `AUTH_MODE=test` while allowing `ENVIRONMENT=staging` in unit tests so existing `test_gis_bootstrap.py` GCS-loader coverage stays green (`staging` Cloud Run deployments enforce `AUTH_MODE=firebase` via service env).
-- **2A (Issue #9):** Added a `public_read` distributed hourly rate limit (`120 req/hr per IP`, configurable via `RATE_LIMIT_PUBLIC_READ_PER_HOUR`) on `GET /api/v1/plot/gn-search`, `GET /api/v1/plot/nearby-reserves`, and `GET /api/v1/kb/search` (per Issue #8 handover 1A).
-- **3A (Issue #9):** Resolved client IPs from the rightmost trusted `X-Forwarded-For` hop (`TRUSTED_PROXY_HOPS=1`) and stored only 16-char SHA-256 IP hashes in Firestore rate-limit bucket IDs so raw IPs are never persisted.
+- **Approved (1A - Issue #9):** Kept `validate_runtime_security` blocking `ENVIRONMENT=production` with `AUTH_MODE=test` while allowing `ENVIRONMENT=staging` in unit tests so existing `test_gis_bootstrap.py` GCS-loader coverage stays green (`staging` Cloud Run deployments enforce `AUTH_MODE=firebase` via service env).
+- **Approved (2A - Issue #9):** Added a `public_read` distributed hourly rate limit (`120 req/hr per IP`, configurable via `RATE_LIMIT_PUBLIC_READ_PER_HOUR`) on `GET /api/v1/plot/gn-search`, `GET /api/v1/plot/nearby-reserves`, and `GET /api/v1/kb/search` (per Issue #8 handover 1A).
+- **Approved (3A - Issue #9):** Resolved client IPs from the rightmost trusted `X-Forwarded-For` hop (`TRUSTED_PROXY_HOPS=1`) and stored only 16-char SHA-256 IP hashes in Firestore rate-limit bucket IDs so raw IPs are never persisted.
 
 ## Proposed Spec / FRD Changes
 - None.
