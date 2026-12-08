@@ -39,6 +39,7 @@ export default function PlotInspectionModal({
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [photoResult, setPhotoResult] = useState<PhotoInspectionResponse | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   if (!plot) return null;
 
@@ -294,6 +295,15 @@ export default function PlotInspectionModal({
           )}
         </div>
 
+        {actionError && (
+          <div
+            role="alert"
+            className="rounded-[6px] border border-block-border bg-block-bg px-3 py-2 text-xs text-block-ink"
+          >
+            {actionError}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
           {plot.verdict === "AMBER" && !plot.replantingConfirmed && !isBatchApproved && (
             <button
@@ -301,9 +311,14 @@ export default function PlotInspectionModal({
               disabled={actionBusy}
               onClick={async () => {
                 setActionBusy(true);
+                setActionError(null);
                 try {
                   await onConfirmReplanting(plot.id);
                   onClose();
+                } catch (err) {
+                  setActionError(
+                    err instanceof Error ? err.message : "Could not confirm replanting status.",
+                  );
                 } finally {
                   setActionBusy(false);
                 }
@@ -323,9 +338,14 @@ export default function PlotInspectionModal({
                 disabled={actionBusy}
                 onClick={async () => {
                   setActionBusy(true);
+                  setActionError(null);
                   try {
                     await onRemoveFromShipment(plot.id);
                     onClose();
+                  } catch (err) {
+                    setActionError(
+                      err instanceof Error ? err.message : "Could not remove plot from shipment.",
+                    );
                   } finally {
                     setActionBusy(false);
                   }

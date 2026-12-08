@@ -8,8 +8,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookmarkPlus,
-  BookOpen,
-  Camera,
   CheckCircle2,
   Compass,
   FileUp,
@@ -19,12 +17,12 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
-  Sparkles,
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
 import {
   ApiError,
   auditPlot,
+  type AtlasAssistResponse,
   type DocumentIntakeResult,
   fetchNearbyReserves,
   type GeoJsonGeometry,
@@ -57,6 +55,7 @@ import {
   saveOfflineDraft,
   syncOfflineDrafts,
 } from "@/lib/offlineQueue";
+import AtlasSpeakSnapBar from "@/components/check/AtlasSpeakSnapBar";
 import DeedUploadCard, { type DeedUploadHandle } from "@/components/check/DeedUploadCard";
 import OfflineDraftQueueCard from "@/components/check/OfflineDraftQueueCard";
 import type { MapFocusTarget } from "@/components/check/PlotMap";
@@ -485,6 +484,87 @@ export default function PlotCheckClient() {
     }
   }
 
+  function handleAtlasAssistResponse(response: AtlasAssistResponse) {
+    for (const action of response.ui_actions) {
+      if (action.type === "FILL_FORM") {
+        const fields = action.payload.fields as Record<string, unknown> | undefined;
+        if (fields && typeof fields === "object") {
+          const nextFilled = new Set(filledFields);
+          if (typeof fields.owner_name === "string" && fields.owner_name.trim()) {
+            setOwnerName(fields.owner_name.trim());
+            nextFilled.add("owner_name");
+          }
+          if (fields.acres !== undefined && fields.acres !== null) {
+            setAcresInput(String(fields.acres));
+            nextFilled.add("acres");
+          }
+          if (fields.roods !== undefined && fields.roods !== null) {
+            setRoodsInput(String(fields.roods));
+            nextFilled.add("roods");
+          }
+          if (fields.perches !== undefined && fields.perches !== null) {
+            setPerchesInput(String(fields.perches));
+            nextFilled.add("perches");
+          }
+          if (typeof fields.district === "string" && fields.district.trim()) {
+            setDeedDistrict(fields.district.trim());
+            nextFilled.add("district");
+          }
+          if (typeof fields.gn_division === "string" && fields.gn_division.trim()) {
+            setDeedGn(fields.gn_division.trim());
+            nextFilled.add("gn_division");
+          }
+          if (typeof fields.permit_number === "string" && fields.permit_number.trim()) {
+            setPermitCode(fields.permit_number.trim());
+            nextFilled.add("permit_number");
+          }
+          if (typeof fields.rdd_reference_id === "string" && fields.rdd_reference_id.trim()) {
+            setRddReferenceId(fields.rdd_reference_id.trim());
+            nextFilled.add("rdd_reference_id");
+          }
+          if (fields.legality_tier === 1 || fields.legality_tier === 2 || fields.legality_tier === 3) {
+            setLegalityTier(fields.legality_tier);
+          }
+          setFilledFields(nextFilled);
+        }
+        const rawLowConf = action.payload.low_confidence_fields;
+        if (Array.isArray(rawLowConf)) {
+          setLowConfFields(new Set(rawLowConf.map(String)));
+        }
+      } else if (action.type === "CENTER_MAP") {
+        const centerLat = Number(action.payload.center_lat);
+        const centerLon = Number(action.payload.center_lon);
+        const gnName = typeof action.payload.gn_division === "string" ? action.payload.gn_division : "";
+        const distName = typeof action.payload.district === "string" ? action.payload.district : "";
+        if (Number.isFinite(centerLat) && Number.isFinite(centerLon)) {
+          triggerMapFocus(centerLat, centerLon, Number(action.payload.zoom) || 14);
+          void loadReservesForCoord(centerLat, centerLon);
+          if (gnName && distName) {
+            setCentroidNotice(
+              interpolate(messages.check.centroidNotice, {
+                gn: gnName,
+                district: distName,
+              }),
+            );
+            if (!deedDistrict.trim()) setDeedDistrict(distName);
+            if (!deedGn.trim()) setDeedGn(gnName);
+          }
+        }
+      }
+    }
+
+    if (response.intake && !response.intake.degraded) {
+      handleIntakeComplete(response.intake);
+    }
+
+    if (response.audit_result) {
+      setAuditResult(response.audit_result);
+      setTimeout(() => {
+        resultSectionRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
+      }, 50);
+    }
+  }
+
   function handleResetPaperFields() {
     setOwnerName("");
     setAcresInput("");
@@ -726,7 +806,7 @@ export default function PlotCheckClient() {
 
   return (
     <div
-      className={`mx-auto flex w-full max-w-6xl flex-col gap-5 px-4 pb-28 pt-5 sm:px-6 lg:pb-12 ${langFontClass}`}
+      className={`mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5 px-4 pb-28 pt-5 sm:px-6 lg:pb-12 ${langFontClass}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
@@ -778,42 +858,27 @@ export default function PlotCheckClient() {
         <p className="text-[15px] leading-6 text-ink-secondary">{messages.check.subtitle}</p>
       </section>
 
-      <section
-        aria-label="Quick start bar"
-        className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4 sm:flex-row sm:items-center sm:justify-between"
-      >
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-atlas-soft text-atlas">
-            <Sparkles className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div className="flex flex-col gap-0.5">
-            <h2 className="text-[15px] font-semibold text-ink-primary">
-              {interpolate(messages.check.quickTitle, { assistant: BRAND.assistantName })}
-            </h2>
-            <p className="text-xs leading-[18px] text-ink-secondary">{messages.check.quickHint}</p>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => deedUploadRef.current?.triggerPicker()}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-atlas px-4 text-sm font-medium text-white transition-colors hover:opacity-95"
-          >
-            <Camera className="h-4 w-4" aria-hidden="true" />
-            <span>{messages.check.snapQuickBtn}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setGuideOpen(true)}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
-          >
-            <BookOpen className="h-4 w-4 text-brand" aria-hidden="true" />
-            <span>{messages.check.fieldGuideBtn}</span>
-          </button>
-        </div>
-      </section>
+      <AtlasSpeakSnapBar
+        language={language}
+        isOffline={isOffline}
+        screenContext={{
+          geometry,
+          declared_area_ha: parsedAreaNum,
+          legality_tier: legalityTier,
+          owner_name: ownerName.trim() || null,
+          acres: parseOptionalNumber(acresInput),
+          roods: parseOptionalNumber(roodsInput),
+          perches: parseOptionalNumber(perchesInput),
+          district: deedDistrict.trim() || null,
+          gn_division: deedGn.trim() || null,
+          permit_code: permitCode.trim() || null,
+          rdd_reference_id: rddReferenceId.trim() || null,
+          last_rule_id: auditResult?.verdict.rule_id ?? null,
+        }}
+        onSnapDeed={() => deedUploadRef.current?.triggerPicker()}
+        onOpenGuide={() => setGuideOpen(true)}
+        onResponse={handleAtlasAssistResponse}
+      />
 
       <div className="grid gap-6 lg:grid-cols-12">
         <section className="flex flex-col gap-4 lg:col-span-6">

@@ -431,12 +431,14 @@ def evaluate_batch_volume_and_ledger(
             "message": message,
         }
 
-    # Compute per-plot allocation and check cumulative annual ledger per plot_key
+    # Compute per-plot allocation and aggregate per plot_key before checking cumulative annual ledger
     plot_allocations: list[dict[str, Any]] = []
     flagged_plot_keys: list[str] = []
     total_prior_approved = 0.0
     seen_prior_keys: set[str] = set()
-    max_plot_cumulative_yield = 0.0
+    batch_dry_by_key: dict[str, float] = {}
+    key_area_by_key: dict[str, float] = {}
+    pending_rows: list[tuple[dict[str, Any], str, float, float, float]] = []
 
     for plot in active_plots:
         area_ha = max(0.0, float(plot.get("area_ha") or 0.0))
@@ -453,8 +455,19 @@ def evaluate_batch_volume_and_ledger(
             total_prior_approved += prior_dry_kg
             seen_prior_keys.add(plot_key)
 
-        cumulative_dry_kg = round(prior_dry_kg + batch_plot_dry_kg, 3)
-        cumulative_yield = round(cumulative_dry_kg / area_ha, 2) if area_ha > 0 else 0.0
+        batch_dry_by_key[plot_key] = batch_dry_by_key.get(plot_key, 0.0) + batch_plot_dry_kg
+        if plot_key not in key_area_by_key or area_ha > key_area_by_key[plot_key]:
+            key_area_by_key[plot_key] = area_ha
+        pending_rows.append((plot, plot_key, area_ha, batch_plot_dry_kg, prior_dry_kg))
+
+    max_plot_cumulative_yield = 0.0
+    for plot, plot_key, area_ha, batch_plot_dry_kg, prior_dry_kg in pending_rows:
+        agg_batch_dry_kg = round(batch_dry_by_key[plot_key], 3)
+        effective_plot_area = key_area_by_key.get(plot_key, area_ha) or area_ha
+        cumulative_dry_kg = round(prior_dry_kg + agg_batch_dry_kg, 3)
+        cumulative_yield = (
+            round(cumulative_dry_kg / effective_plot_area, 2) if effective_plot_area > 0 else 0.0
+        )
         if cumulative_yield > max_plot_cumulative_yield:
             max_plot_cumulative_yield = cumulative_yield
 

@@ -165,5 +165,28 @@
     "shareRc123Whatsapp": "RC123 படிவத்தை WhatsApp-இல் பகிர்",
     "printRc123": "RC123 படிவம் அச்சிடு",
     "downloadRc123": "RC123 படிவம் சேமி (.html)"
+  },
+  "atlas": {
+    "speakSnapTitle": "{assistant} உடன் பேசி அல்லது படம் எடுத்து நிரப்பவும்",
+    "speakSnapSubtitle": "தமிழ், சிங்களம், ஆங்கிலம் அல்லது Tanglish/Singlish-இல் தட்டச்சு செய்யவும், பேசவும், அல்லது பத்திரம் எடுக்கவும்.",
+    "inputPlaceholder": "எ.கா: en kudumba nilam urudhi illai, அல்லது Dodangoda 2A 1R 15P",
+    "askBtn": "{assistant} இடம் கேள்",
+    "askingBtn": "சரிபார்க்கிறது...",
+    "speakBtn": "பேசு",
+    "stopSpeakBtn": "நிறுத்து",
+    "recordingNote": "குரல் பதிவு செய்யப்படுகிறது... முடிந்ததும் நிறுத்து தட்டவும்.",
+    "micDenied": "மைக்ரோஃபோன் அனுமதி இல்லை. தயவுசெய்து தட்டச்சு செய்யவும் அல்லது பத்திரப் படம் எடுக்கவும்.",
+    "offlineNote": "இணையம் இல்லை. கீழே நிலத்தைச் சேமிக்கவும் அல்லது இணையத்துடன் இணைந்து {assistant} இடம் கேட்கவும்.",
+    "chipFamily": "குடும்ப நிலம் (உறுதி இல்லை)",
+    "chipFamilyQuery": "en kudumba nilam urudhi illai",
+    "chipVillage": "Dodangoda வரைபடம்",
+    "chipVillageQuery": "Center map on Dodangoda village in Kalutara",
+    "chipFourHa": "4 ஹெக்டேயர் EU விதி",
+    "chipFourHaQuery": "When do I need to draw a polygon instead of 1 GPS point?",
+    "seeTrace": "{assistant} சரிபார்த்த விதம் ({count} படிகள்)",
+    "citationsLabel": "EUDR ஒழுங்குமுறை ஆதாரங்கள்",
+    "dismissLabel": "பதிலை மூடு",
+    "rc123ReadyLabel": "RC123 சரிபார்ப்புப் பட்டியல் தயார் ({count} படிகள்)",
+    "fixCardLabel": "அடுத்த படி"
   }
 }

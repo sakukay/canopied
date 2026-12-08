@@ -165,5 +165,28 @@
     "shareRc123Whatsapp": "Share Form RC123 on WhatsApp",
     "printRc123": "Print Form RC123",
     "downloadRc123": "Save Form RC123 (.html)"
+  },
+  "atlas": {
+    "speakSnapTitle": "Speak or Snap to Fill with {assistant}",
+    "speakSnapSubtitle": "Type or speak in English, Sinhala, Tamil, Singlish, or Tanglish, or snap your deed.",
+    "inputPlaceholder": "e.g. mage idama sinhala deed ekak thiyenawa, or Dodangoda 2A 1R 15P",
+    "askBtn": "Ask {assistant}",
+    "askingBtn": "Checking...",
+    "speakBtn": "Speak",
+    "stopSpeakBtn": "Stop voice",
+    "recordingNote": "Listening in RAM... tap Stop voice when done.",
+    "micDenied": "Microphone access was denied or unavailable. Type your question or snap your deed instead.",
+    "offlineNote": "You are offline. Save your plot draft below or connect to internet to ask {assistant}.",
+    "chipFamily": "Family land (no deed)",
+    "chipFamilyQuery": "mage idama family land ekak, oppuwa naha",
+    "chipVillage": "Center Dodangoda",
+    "chipVillageQuery": "Center map on Dodangoda village in Kalutara",
+    "chipFourHa": "4 ha EU rule",
+    "chipFourHaQuery": "When do I need to draw a polygon instead of 1 GPS point?",
+    "seeTrace": "See how {assistant} checked this ({count} steps)",
+    "citationsLabel": "Cited EUDR rules",
+    "dismissLabel": "Close assistant reply",
+    "rc123ReadyLabel": "Form RC123 checklist ready ({count} steps)",
+    "fixCardLabel": "Next step guide"
   }
 }

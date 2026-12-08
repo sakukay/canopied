@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.v1.atlas import router as atlas_router
 from app.api.v1.health import router as health_router
 from app.api.v1.kb import router as kb_router
 from app.api.v1.plot import router as plot_router
@@ -23,6 +24,7 @@ from app.domain.pii import PIIRedactingLogFilter
 from app.domain.rule_pack import load_rule_pack
 from app.services.adk_pipeline import PlotAuditPipeline
 from app.services.ai_gateway import AIGateway
+from app.services.atlas_agent import AtlasAgentService
 from app.services.batch_audit_service import BatchAuditService
 from app.services.gis_bootstrap import load_startup_gis_index
 from app.services.satellite_gateway import SatelliteProvider, build_satellite_provider
@@ -67,6 +69,17 @@ def create_app(
             kb_store=application.state.kb_store,
         )
 
+    def _build_atlas_agent(application: FastAPI) -> AtlasAgentService:
+        return AtlasAgentService(
+            settings=application.state.settings,
+            repo=application.state.repo,
+            gis_index=application.state.gis_index,
+            ai_gateway=application.state.ai_gateway,
+            kb_store=application.state.kb_store,
+            plot_pipeline=application.state.adk_pipeline,
+            rule_pack=application.state.rule_pack,
+        )
+
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         validate_runtime_security(resolved_settings)
@@ -85,6 +98,7 @@ def create_app(
             application.state.gis_index = loaded_index
             application.state.gis_loaded = bool(loaded_index and loaded_index.is_loaded)
         application.state.adk_pipeline = _build_pipeline(application)
+        application.state.atlas_agent = _build_atlas_agent(application)
         application.state.batch_audit_service = BatchAuditService(
             settings=resolved_settings,
             repo=resolved_repo,
@@ -110,6 +124,7 @@ def create_app(
     application.state.gis_index = gis_index
     application.state.gis_loaded = gis_index.is_loaded if gis_index is not None else False
     application.state.adk_pipeline = _build_pipeline(application)
+    application.state.atlas_agent = _build_atlas_agent(application)
     application.state.batch_audit_service = BatchAuditService(
         settings=resolved_settings,
         repo=resolved_repo,
@@ -139,6 +154,7 @@ def create_app(
     application.include_router(plot_router, prefix="/api/v1")
     application.include_router(kb_router, prefix="/api/v1")
     application.include_router(workspace_router, prefix="/api/v1")
+    application.include_router(atlas_router, prefix="/api/v1")
     return application
 
 

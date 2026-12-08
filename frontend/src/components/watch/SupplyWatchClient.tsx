@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
 import {
+  assistWithAtlas,
   bootstrapWorkspace,
   exportBatchDossier,
   exportBatchTraces,
@@ -235,7 +236,7 @@ export default function SupplyWatchClient() {
   }, []);
 
   const loadBatchById = useCallback(
-    async (idToken: string, batchId: string) => {
+    async (idToken: string, batchId: string, wasPolling = false) => {
       stopPolling();
       const statusRes = await fetchBatchStatus(idToken, batchId);
       const view = mapBatchStatusToViewModel(statusRes);
@@ -248,7 +249,7 @@ export default function SupplyWatchClient() {
             try {
               const latestToken = await getCurrentIdToken();
               if (latestToken) {
-                await loadBatchById(latestToken, batchId);
+                await loadBatchById(latestToken, batchId, true);
               }
             } catch {
               // Stop polling quietly on transient disconnect.
@@ -256,6 +257,15 @@ export default function SupplyWatchClient() {
           })();
         }, 750);
         return;
+      }
+
+      if (wasPolling) {
+        try {
+          const refreshed = await listWorkspaceBatches(idToken, 25, 0);
+          setWorkspaceBatches(refreshed);
+        } catch {
+          // Non-blocking list refresh.
+        }
       }
 
       try {
@@ -702,84 +712,153 @@ export default function SupplyWatchClient() {
     }
   }
 
-  function runAssistantCommand(rawQuery: string) {
+  async function runAssistantCommand(rawQuery: string, focusPlotId?: string) {
     const query = rawQuery.trim() || "Scan for forest clearing";
-    const lower = query.toLowerCase();
     setRailOpen(true);
+    setRailResponse({
+      query,
+      summary: "",
+      blockedReason: null,
+      matchedPlots: [],
+      isLoading: true,
+    });
 
-    if (
-      lower.includes("invent gps") ||
-      lower.includes("make up") ||
-      lower.includes("override red") ||
-      lower.includes("soften") ||
-      lower.includes("sign off") ||
-      lower.includes("export traces")
-    ) {
+    try {
+      const idToken = await getCurrentIdToken();
+      if (!idToken) {
+        throw new Error("Sign in to query the workspace assistant.");
+      }
+
+      const res = await assistWithAtlas({
+        message: query,
+        activeTab: "watch",
+        language: "en",
+        idToken,
+        screenContext: {
+          batch_id: batch?.isBackendSynced ? batch.id : null,
+          selected_plot_id: focusPlotId ?? selectedPlot?.id ?? null,
+          active_view: activeTab,
+          plot_filter: plotFilter,
+          is_sample: batch?.isSample ?? false,
+        },
+      });
+
+      for (const action of res.ui_actions) {
+        if (action.type === "FILTER_VIEW") {
+          const nextFilter = action.payload.plot_filter;
+          if (
+            nextFilter === "ALL" ||
+            nextFilter === "GREEN" ||
+            nextFilter === "AMBER" ||
+            nextFilter === "RED" ||
+            nextFilter === "BUFFER_3KM"
+          ) {
+            setPlotFilter(nextFilter);
+            setActiveTab("forest_map");
+          }
+        } else if (action.type === "RUN_WATCHDOG") {
+          setAlertsExpanded(true);
+          setActiveTab("forest_map");
+          if (res.watchdog_result?.alerts) {
+            setWatchdogAlerts(res.watchdog_result.alerts);
+          }
+        }
+      }
+
+      const byId = new Map(activePlots.map((p) => [p.id, p]));
+      const matchedRecords: WatchPlotRecord[] = res.matched_plots.map((mp) => {
+        const existing = byId.get(mp.plot_id);
+        if (existing) return existing;
+        return {
+          id: mp.plot_id,
+          plotRef: mp.plot_ref,
+          farmerName: mp.owner_name || "Masked Owner",
+          nicMasked: "Masked",
+          district: mp.district || "Unknown",
+          dsDivision: mp.ds_division || "",
+          gnDivision: mp.admin_unit || "Unknown",
+          areaHa: mp.area_ha ?? 0,
+          arpDisplay: mp.arp_display || `${(mp.area_ha ?? 0).toFixed(2)} ha`,
+          permitCode: mp.permit_code ?? null,
+          permitType: mp.permit_type ?? null,
+          replantingYear: null,
+          wdpaOverlap: Boolean(mp.wdpa_overlap),
+          nearestReserveName: mp.nearest_reserve_name || "Protected Reserve",
+          nearestReserveKm: mp.nearest_reserve_km ?? 0,
+          baseline2020Forest: Boolean(mp.baseline_2020_forest),
+          post2020LossHa: mp.post_2020_loss_ha ?? 0,
+          lossYear: mp.loss_year ?? null,
+          verdict: mp.verdict,
+          verdictRuleId: mp.verdict_rule_id || "",
+          uiLabel: mp.ui_label || "",
+          explanation: mp.explanation || "",
+          replantingConfirmed: mp.officer_override === "CONFIRMED_REPLANTING",
+          removedFromShipment: Boolean(mp.removed_from_shipment),
+          allocatedDryKg: 0,
+          geometry: { type: "Point", coordinates: [80.12, 6.58] },
+          traceSteps: (mp.trace_steps || []).map((s) => ({
+            level: s.level,
+            title: s.title,
+            summary: s.summary,
+            latencyMs: s.latency_ms,
+          })),
+        };
+      });
+
       setRailResponse({
         query,
-        summary: "",
-        blockedReason:
-          "Blocked by server policy: assistant cannot invent GPS coordinates, soften a RED or AMBER verdict, or execute human compliance sign-off and EU TRACES export.",
-        matchedPlots: [],
+        summary: res.reply_text,
+        blockedReason: res.blocked ? res.reply_text : null,
+        matchedPlots: matchedRecords,
+        citations: res.citations,
+        toolTrace: res.tool_trace,
+        toolsCalled: res.tools_called,
+        isLoading: false,
       });
-      return;
-    }
+    } catch (err) {
+      // Deterministic offline preview fallback if sample batch is loaded without API connectivity
+      const errMsg = err instanceof Error ? err.message : "Assistant request failed.";
+      if (!batch) {
+        setRailResponse({
+          query,
+          summary:
+            "No batch is loaded yet. Choose a sample batch or upload supplier GeoJSON/CSV plots to inspect.",
+          blockedReason: null,
+          matchedPlots: [],
+          errorMessage: errMsg,
+          isLoading: false,
+        });
+        return;
+      }
 
-    if (!batch) {
-      setRailResponse({
-        query,
-        summary:
-          "No batch is loaded yet. Choose a sample batch (Clean batch, Near a rainforest, or Replanted plots) or upload supplier GeoJSON/CSV plots to inspect.",
-        blockedReason: null,
-        matchedPlots: [],
-      });
-      return;
-    }
+      const lower = query.toLowerCase();
+      if (lower.includes("3 km") || lower.includes("sinharaja") || lower.includes("buffer")) {
+        setPlotFilter("BUFFER_3KM");
+        const matches = activePlots.filter((p) => p.nearestReserveKm <= 3.0 || p.wdpaOverlap);
+        setRailResponse({
+          query,
+          summary: `Filtered Forest map to ${matches.length} plot(s) within 3.0 km of protected reserves.`,
+          blockedReason: null,
+          matchedPlots: matches,
+          errorMessage: errMsg,
+          isLoading: false,
+        });
+        return;
+      }
 
-    if (lower.includes("3 km") || lower.includes("sinharaja") || lower.includes("buffer")) {
-      setPlotFilter("BUFFER_3KM");
-      const matches = activePlots.filter(
-        (p) => p.nearestReserveKm <= 3.0 || p.wdpaOverlap,
-      );
-      setRailResponse({
-        query,
-        summary:
-          matches.length > 0
-            ? `Filtered Forest map to ${matches.length} plot(s) inside or within 3.0 km of protected reserves.`
-            : "Zero plots in the current batch sit within 3.0 km of Sinharaja or other protected reserves.",
-        blockedReason: null,
-        matchedPlots: matches,
-      });
-      return;
-    }
-
-    if (lower.includes("scan") || lower.includes("clearing") || lower.includes("alert")) {
-      void handleRunWatchdogSweep();
-      const flagged = activePlots.filter(
-        (p) => effectiveVerdict(p) !== "GREEN" || p.post2020LossHa > 0,
-      );
+      const flagged = activePlots.filter((p) => effectiveVerdict(p) !== "GREEN");
       setRailResponse({
         query,
         summary:
           flagged.length > 0
-            ? `Watchdog sweep found ${flagged.length} plot(s) needing attention or reserve monitoring.`
-            : "Watchdog sweep found zero forest-clearing alerts in the current batch.",
+            ? `${flagged[0].plotRef} is flagged ${effectiveVerdict(flagged[0])} by rule ${flagged[0].verdictRuleId}: ${flagged[0].explanation}`
+            : "All active plots in this batch pass deterministic EUDR and WDPA checks.",
         blockedReason: null,
-        matchedPlots: flagged,
+        matchedPlots: flagged.slice(0, 3),
+        errorMessage: errMsg,
+        isLoading: false,
       });
-      return;
     }
-
-    const flagged = activePlots.filter((p) => effectiveVerdict(p) !== "GREEN");
-    setRailResponse({
-      query,
-      summary:
-        flagged.length > 0
-          ? `${flagged[0].plotRef} is flagged ${effectiveVerdict(flagged[0])} by deterministic rule ${flagged[0].verdictRuleId}: ${flagged[0].explanation}`
-          : "All active plots in this batch pass deterministic EUDR and WDPA checks.",
-      blockedReason: null,
-      matchedPlots: flagged.slice(0, 3),
-    });
   }
 
   async function handleClearDraftAndDemo() {
@@ -1089,7 +1168,7 @@ export default function SupplyWatchClient() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          runAssistantCommand(commandInput);
+          void runAssistantCommand(commandInput);
         }}
         className="flex flex-col gap-2 rounded-[8px] border border-border bg-surface p-3 sm:flex-row sm:items-center"
       >
@@ -1537,7 +1616,9 @@ export default function SupplyWatchClient() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => runAssistantCommand(`Why is ${plot.plotRef} flagged?`)}
+                                  onClick={() => {
+                                    void runAssistantCommand(`Why is ${plot.plotRef} flagged?`, plot.id);
+                                  }}
                                   className="min-h-[40px] rounded-[6px] border border-atlas bg-atlas-soft px-3 font-medium text-atlas hover:bg-surface"
                                 >
                                   Ask {BRAND.assistantName}
@@ -2054,7 +2135,7 @@ export default function SupplyWatchClient() {
           response={railResponse}
           onQuickCommand={(cmd) => {
             setCommandInput(cmd);
-            runAssistantCommand(cmd);
+            void runAssistantCommand(cmd);
           }}
           onSelectPlot={(plot) => setSelectedPlot(plot)}
         />
