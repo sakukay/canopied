@@ -29,8 +29,8 @@
 - Parallel blind review (`review_gate.py`, Round 1): **PASS** (`0 must_fix`, `0 should_fix` across Code & FRD and Security & Privacy reviewers).
 
 ## Auto-Decided, Pending Review
-- **1A:** Added `"test": "node --test scripts/test-next-config-and-sw.mjs"` in `frontend/package.json` using Node's built-in test runner and existing `typescript` devDependency (`ts.transpileModule`) so `next.config.ts` and `sw.js` regressions are testable without adding new npm packages.
-- **2A:** In `PwaServiceWorkerRegistrar`, actively unregister existing service workers and purge `forest-check-shell-*` caches when `NODE_ENV !== "production"` so browsers with an older `v1` registration from local dev recover automatically on first load.
+- **Approved (1A - Issue #27):** Added `"test": "node --test scripts/test-next-config-and-sw.mjs"` in `frontend/package.json` using Node's built-in test runner and existing `typescript` devDependency (`ts.transpileModule`) so `next.config.ts` and `sw.js` regressions are testable without adding new npm packages.
+- **Approved (2A - Issue #27):** In `PwaServiceWorkerRegistrar`, actively unregister existing service workers and purge `forest-check-shell-*` caches when `NODE_ENV !== "production"` so browsers with an older `v1` registration from local dev recover automatically on first load.
 
 ## Proposed Spec / FRD Changes
 - None.
