@@ -23,6 +23,7 @@ from app.domain.pii import PIIRedactingLogFilter
 from app.domain.rule_pack import load_rule_pack
 from app.services.adk_pipeline import PlotAuditPipeline
 from app.services.ai_gateway import AIGateway
+from app.services.batch_audit_service import BatchAuditService
 from app.services.gis_bootstrap import load_startup_gis_index
 from app.services.satellite_gateway import SatelliteProvider, build_satellite_provider
 
@@ -84,7 +85,15 @@ def create_app(
             application.state.gis_index = loaded_index
             application.state.gis_loaded = bool(loaded_index and loaded_index.is_loaded)
         application.state.adk_pipeline = _build_pipeline(application)
-        yield
+        application.state.batch_audit_service = BatchAuditService(
+            settings=resolved_settings,
+            repo=resolved_repo,
+            rule_pack=application.state.rule_pack,
+        )
+        try:
+            yield
+        finally:
+            await application.state.batch_audit_service.shutdown()
 
     application = FastAPI(
         title=resolved_settings.app_name,
@@ -101,6 +110,11 @@ def create_app(
     application.state.gis_index = gis_index
     application.state.gis_loaded = gis_index.is_loaded if gis_index is not None else False
     application.state.adk_pipeline = _build_pipeline(application)
+    application.state.batch_audit_service = BatchAuditService(
+        settings=resolved_settings,
+        repo=resolved_repo,
+        rule_pack=application.state.rule_pack,
+    )
 
     application.add_middleware(
         CORSMiddleware,

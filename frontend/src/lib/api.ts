@@ -545,12 +545,266 @@ export interface AnnualLedgerEntry {
   area_ha: number;
   batch_ids: string[];
   updated_at: string;
+  cumulative_yield_kg_ha_yr?: number;
+  zone?: VerdictType;
+  status_label?: string;
 }
 
 export interface WorkspaceLedgerResponse {
   tenant_uid: string;
   year: number;
   entries: AnnualLedgerEntry[];
+}
+
+export interface BatchKpis {
+  forest_free_verified_ha: number;
+  forest_clearing_found_ha: number;
+  farmers_kept_selling: number;
+  replanting_pending_review: number;
+  nearest_flagged_reserve_km: number | null;
+  nearest_flagged_reserve_name: string | null;
+  unresolved_red_count: number;
+  unresolved_amber_count: number;
+  active_plot_count: number;
+  total_active_area_ha: number;
+}
+
+export interface BatchIntegrityIssue {
+  code: string;
+  severity: "WARNING" | "ERROR";
+  plot_refs: string[];
+  message: string;
+}
+
+export interface PlotVolumeAllocation {
+  plot_id: string;
+  plot_ref: string;
+  plot_key: string;
+  area_ha: number;
+  batch_allocated_dry_kg: number;
+  prior_approved_dry_kg: number;
+  cumulative_dry_kg: number;
+  cumulative_yield_kg_ha_yr: number;
+  zone: VerdictType;
+}
+
+export interface BatchVolumeCheck {
+  hs_code: string;
+  net_mass_kg: number;
+  commodity_content_ratio: number;
+  implied_dry_nr_kg: number;
+  total_area_ha: number;
+  harvest_days: number;
+  annualized_yield_kg_ha_yr: number;
+  prior_approved_dry_kg: number;
+  cumulative_dry_nr_kg: number;
+  cumulative_yield_kg_ha_yr: number;
+  effective_yield_kg_ha_yr: number;
+  normal_annual_capacity_kg: number;
+  ceiling_annual_capacity_kg: number;
+  zone: VerdictType;
+  nar_check: {
+    hs_code: string;
+    hs_heading: string;
+    nar_required: boolean;
+    supplementary_unit_code: "NAR" | null;
+    supplementary_unit_value: number | null;
+    valid: boolean;
+    message: string;
+  };
+  export_blocked: boolean;
+  cumulative_reuse_blocked: boolean;
+  flagged_plot_keys: string[];
+  plot_allocations: PlotVolumeAllocation[];
+  message: string;
+}
+
+export interface BackendBatchPlot {
+  plot_id: string;
+  plot_index: number;
+  plot_ref: string;
+  geometry_hash?: string | null;
+  geometry?: GeoJsonGeometry;
+  area_ha: number;
+  arp_display?: string | null;
+  district: string;
+  ds_division: string;
+  admin_unit: string;
+  in_sri_lanka?: boolean;
+  country_iso?: string;
+  permit_code: string | null;
+  permit_type: "NP" | "RP" | null;
+  replanting_year: number | null;
+  legality_tier?: LegalityTier;
+  owner_name: string;
+  wdpa_overlap: boolean;
+  nearest_reserve_km: number | null;
+  nearest_reserve_name: string | null;
+  baseline_2020_forest: boolean;
+  post_2020_loss_ha: number;
+  loss_year: number | null;
+  thumb_2020_url?: string | null;
+  thumb_2026_url?: string | null;
+  cloud_pct_2020?: number | null;
+  cloud_pct_2026?: number | null;
+  cloud_fallback?: boolean;
+  cloud_fallback_note?: string | null;
+  satellite_status?: string;
+  verdict: VerdictType;
+  verdict_rule_id: string;
+  ui_label: string;
+  explanation: string;
+  officer_override: "CONFIRMED_REPLANTING" | "REMOVED" | null;
+  officer_note?: string | null;
+  photo_observation_note?: string | null;
+  photo_canopy_assessment?: string | null;
+  removed_from_shipment?: boolean;
+  allocated_commodity_mass_kg?: number | null;
+  trace_steps: { level: 1 | 2 | 3; title: string; summary: string; latency_ms: number; status?: string }[];
+}
+
+export interface BatchSummaryItem {
+  batch_id: string;
+  label: string;
+  status: "DRAFT" | "PROCESSING" | "READY" | "APPROVED" | "FAILED";
+  is_sample: boolean;
+  hs_code?: string;
+  net_mass_kg?: number;
+  commodity_content_ratio?: number;
+  harvest_days?: number;
+  supplementary_unit_value?: number | null;
+  completed_plots?: number;
+  total_plots?: number;
+  signed_by_name?: string | null;
+  signed_at?: string | null;
+  dossier_sha256?: string | null;
+  created_at?: string;
+  kpis?: BatchKpis | null;
+}
+
+export interface BatchAuditRequestPayload {
+  idempotency_key: string;
+  label: string;
+  is_sample?: boolean;
+  plots_geojson: {
+    type: "FeatureCollection";
+    features: {
+      type: "Feature";
+      properties: Record<string, unknown>;
+      geometry: GeoJsonGeometry;
+    }[];
+  };
+  hs_code: string;
+  net_mass_kg: number;
+  commodity_content_ratio: number;
+  harvest_days: number;
+  supplementary_unit_value?: number | null;
+}
+
+export interface BatchAuditAcceptedResponse {
+  batch_id: string;
+  status: "PROCESSING" | "READY" | "APPROVED" | "FAILED";
+  completed_plots: number;
+  total_plots: number;
+  deduplicated: boolean;
+}
+
+export interface BatchStatusResponse {
+  batch_id: string;
+  tenant_uid: string;
+  status: "DRAFT" | "PROCESSING" | "READY" | "APPROVED" | "FAILED";
+  label: string;
+  is_sample: boolean;
+  hs_code: string;
+  net_mass_kg: number;
+  commodity_content_ratio: number;
+  harvest_days: number;
+  supplementary_unit_code: "NAR" | null;
+  supplementary_unit_value: number | null;
+  completed_plots: number;
+  total_plots: number;
+  progress_pct: number;
+  signed_by_name: string | null;
+  signed_at: string | null;
+  dossier_sha256: string | null;
+  created_at?: string | null;
+  completed_at?: string | null;
+  error_message?: string | null;
+  kpis: BatchKpis;
+  integrity_issues: BatchIntegrityIssue[];
+  volume_check: BatchVolumeCheck;
+  plots: BackendBatchPlot[];
+}
+
+export interface BatchCustomsUpdatePayload {
+  hs_code?: string;
+  net_mass_kg?: number;
+  commodity_content_ratio?: number;
+  harvest_days?: number;
+  supplementary_unit_value?: number | null;
+}
+
+export interface PlotResolutionResponse {
+  plot: BackendBatchPlot;
+  kpis: BatchKpis;
+  integrity_issues: BatchIntegrityIssue[];
+  volume_check: BatchVolumeCheck;
+}
+
+export interface WatchdogAlertItem {
+  alert_id: string;
+  batch_id: string;
+  batch_label: string;
+  plot_id: string;
+  plot_ref: string;
+  severity: "RED" | "AMBER";
+  district: string;
+  gn_division: string;
+  wdpa_overlap: boolean;
+  nearest_reserve_name: string;
+  nearest_reserve_km: number | null;
+  post_2020_loss_ha: number;
+  loss_year: number | null;
+  summary: string;
+  wa_me_url: string;
+  anonymized_incident_card: Record<string, unknown>;
+}
+
+export interface WatchdogSweepResponse {
+  total_alerts: number;
+  red_alerts: number;
+  amber_alerts: number;
+  alerts: WatchdogAlertItem[];
+}
+
+export interface PhotoInspectionResponse {
+  plot_id: string;
+  batch_id: string;
+  verdict: VerdictType;
+  officer_override: string | null;
+  canopy_assessment: string;
+  observation_note: string;
+  degraded: boolean;
+  model_used: string | null;
+  latency_ms: number;
+  auto_approved: boolean;
+}
+
+export interface BatchSignOffPayload {
+  officer_name: string;
+  attest_physical_id: boolean;
+  attest_original_permit: boolean;
+  attest_eudr_compliance: boolean;
+  hs_code?: string;
+  net_mass_kg?: number;
+  commodity_content_ratio?: number;
+  harvest_days?: number;
+  supplementary_unit_value?: number | null;
+  plot_resolutions?: {
+    plot_id: string;
+    resolution: "CONFIRMED_REPLANTING" | "REMOVED";
+    note?: string;
+  }[];
 }
 
 export async function bootstrapWorkspace(
@@ -646,4 +900,326 @@ export async function resetWorkspaceDrafts(
     throw new ApiError(response.status, detail);
   }
   return (await response.json()) as WorkspaceResetResult;
+}
+
+export async function listWorkspaceBatches(
+  idToken: string,
+  limit = 25,
+  offset = 0,
+  signal?: AbortSignal,
+): Promise<BatchSummaryItem[]> {
+  const params = new URLSearchParams({
+    limit: String(limit),
+    offset: String(offset),
+  });
+  const response = await fetch(`${API_BASE_URL}/workspace/batches?${params.toString()}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      Accept: "application/json",
+    },
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to load workspace batches (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  const data = (await response.json()) as { batches?: BatchSummaryItem[] };
+  return Array.isArray(data.batches) ? data.batches : [];
+}
+
+export async function startBatchAudit(
+  idToken: string,
+  payload: BatchAuditRequestPayload,
+  signal?: AbortSignal,
+): Promise<BatchAuditAcceptedResponse> {
+  const response = await fetch(`${API_BASE_URL}/workspace/batch/audit`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Batch audit start failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as BatchAuditAcceptedResponse;
+}
+
+export async function fetchBatchStatus(
+  idToken: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<BatchStatusResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/status`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Batch status load failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as BatchStatusResponse;
+}
+
+export async function updateBatchCustoms(
+  idToken: string,
+  batchId: string,
+  payload: BatchCustomsUpdatePayload,
+  signal?: AbortSignal,
+): Promise<BatchStatusResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/customs`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to update customs details (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as BatchStatusResponse;
+}
+
+export async function resolveBatchPlot(
+  idToken: string,
+  batchId: string,
+  plotId: string,
+  resolution: "CONFIRMED_REPLANTING" | "REMOVED" | "RESET_REVIEW",
+  note?: string,
+  signal?: AbortSignal,
+): Promise<PlotResolutionResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/plots/${encodeURIComponent(plotId)}/resolution`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ resolution, note: note ?? null }),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Plot resolution update failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as PlotResolutionResponse;
+}
+
+export async function fetchBatchReserves(
+  idToken: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<ReserveFeatureCollection> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/reserves`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Batch reserve lookup failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as ReserveFeatureCollection;
+}
+
+export async function runWatchdogSweep(
+  idToken: string,
+  batchId?: string | null,
+  signal?: AbortSignal,
+): Promise<WatchdogSweepResponse> {
+  const response = await fetch(`${API_BASE_URL}/workspace/watchdog/sweep`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(batchId ? { batch_id: batchId } : {}),
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Watchdog sweep failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as WatchdogSweepResponse;
+}
+
+export async function inspectPlotFieldPhoto(
+  idToken: string,
+  batchId: string,
+  plotId: string,
+  file: File,
+  language: LanguageCode = "en",
+  signal?: AbortSignal,
+): Promise<PhotoInspectionResponse> {
+  if (file.size <= 0) {
+    throw new ApiError(400, "Selected photo is empty.");
+  }
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw new ApiError(413, "Photo exceeds the 5 MB RAM-only upload limit.");
+  }
+  const normalizedMime = (file.type || "").split(";")[0].trim().toLowerCase();
+  if (normalizedMime && !new Set(["image/jpeg", "image/png", "image/webp"]).has(normalizedMime)) {
+    throw new ApiError(415, "Unsupported photo format. Use JPEG, PNG, or WebP.");
+  }
+
+  const formData = new FormData();
+  formData.append("batch_id", batchId);
+  formData.append("language", language);
+  formData.append("file", file);
+
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/plot/${encodeURIComponent(plotId)}/inspect-photo`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: formData,
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Field photo inspection failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as PhotoInspectionResponse;
+}
+
+export async function signOffBatch(
+  idToken: string,
+  batchId: string,
+  payload: BatchSignOffPayload,
+  signal?: AbortSignal,
+): Promise<BatchSummaryItem> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/sign-off`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Batch sign-off failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as BatchSummaryItem;
+}
+
+export async function exportBatchTraces(
+  idToken: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/export/traces`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `TRACES GeoJSON export failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as Record<string, unknown>;
+}
+
+export async function exportBatchDossier(
+  idToken: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/export/dossier`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: "application/json",
+      },
+      cache: "no-store",
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Audit dossier export failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as Record<string, unknown>;
 }

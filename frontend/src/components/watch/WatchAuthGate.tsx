@@ -16,13 +16,17 @@ import {
 type AuthMode = "signin" | "register";
 
 export interface WatchAuthGateProps {
+  onBeforeRegister?: (profile: {
+    org_name?: string;
+    org_type?: WorkspaceOrgType;
+  } | null) => void;
   onAuthenticated?: (profile?: {
     org_name?: string;
     org_type?: WorkspaceOrgType;
   }) => void;
 }
 
-export default function WatchAuthGate({ onAuthenticated }: WatchAuthGateProps) {
+export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: WatchAuthGateProps) {
   const [mode, setMode] = useState<AuthMode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -57,16 +61,20 @@ export default function WatchAuthGate({ onAuthenticated }: WatchAuthGateProps) {
     setSubmitting(true);
     try {
       if (mode === "signin") {
+        onBeforeRegister?.(null);
         await signInWithEmail(email, password);
         onAuthenticated?.();
       } else {
-        await createAccountWithEmail(email, password);
-        onAuthenticated?.({
+        const regProfile = {
           org_name: orgName.trim() || "Workspace",
           org_type: orgType,
-        });
+        };
+        onBeforeRegister?.(regProfile);
+        await createAccountWithEmail(email, password);
+        onAuthenticated?.(regProfile);
       }
     } catch (err) {
+      onBeforeRegister?.(null);
       setErrorMsg(formatFirebaseAuthError(err));
     } finally {
       setSubmitting(false);

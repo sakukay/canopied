@@ -10,46 +10,88 @@ import {
   Trash2,
 } from "lucide-react";
 import { BRAND } from "@/config/brand";
+import type { PhotoInspectionResponse } from "@/lib/api";
 import type { WatchPlotRecord } from "@/lib/sampleWatchData";
 import Modal from "@/components/ui/Modal";
 import StatusBadge from "@/components/ui/StatusBadge";
 
 interface PlotInspectionModalProps {
   plot: WatchPlotRecord | null;
+  isSample?: boolean;
+  isBatchApproved?: boolean;
   onClose: () => void;
-  onConfirmReplanting: (plotId: string) => void;
-  onRemoveFromShipment: (plotId: string) => void;
+  onConfirmReplanting: (plotId: string) => Promise<void> | void;
+  onRemoveFromShipment: (plotId: string) => Promise<void> | void;
+  onInspectPhoto?: (plotId: string, file: File) => Promise<PhotoInspectionResponse | null>;
 }
 
 export default function PlotInspectionModal({
   plot,
+  isSample = false,
+  isBatchApproved = false,
   onClose,
   onConfirmReplanting,
   onRemoveFromShipment,
+  onInspectPhoto,
 }: PlotInspectionModalProps) {
   const [traceOpen, setTraceOpen] = useState(false);
-  const [photoNote, setPhotoNote] = useState<string | null>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [photoResult, setPhotoResult] = useState<PhotoInspectionResponse | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
 
   if (!plot) return null;
 
   const effectiveVerdict =
     plot.replantingConfirmed && plot.verdict === "AMBER" ? "GREEN" : plot.verdict;
 
-  function handleFieldPhotoPreview(event: React.ChangeEvent<HTMLInputElement>) {
+  const displayedNote = photoResult?.observation_note ?? plot.photoObservationNote ?? null;
+  const displayedAssessment =
+    photoResult?.canopy_assessment ?? plot.photoCanopyAssessment ?? null;
+
+  async function handleFieldPhotoUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (!file) return;
-    setPhotoNote(
-      `RAM-only field photo selected (${file.name}). Live canopy observation runs in Milestone #10; final approval remains human-controlled.`,
-    );
     event.target.value = "";
+    if (!file || !plot) return;
+
+    setPhotoError(null);
+    if (!onInspectPhoto) {
+      setPhotoResult({
+        plot_id: plot.id,
+        batch_id: "sample",
+        verdict: plot.verdict,
+        officer_override: null,
+        canopy_assessment: "unclear",
+        observation_note: `RAM-only field photo selected (${file.name}). Connect backend API for canopy observation; final approval remains human-controlled.`,
+        degraded: true,
+        model_used: null,
+        latency_ms: 0,
+        auto_approved: false,
+      });
+      return;
+    }
+
+    setPhotoUploading(true);
+    try {
+      const res = await onInspectPhoto(plot.id, file);
+      if (res) {
+        setPhotoResult(res);
+      }
+    } catch (err) {
+      setPhotoError(
+        err instanceof Error ? err.message : "Could not analyze canopy photo. Inspect plot manually.",
+      );
+    } finally {
+      setPhotoUploading(false);
+    }
   }
 
   return (
     <Modal
       open={Boolean(plot)}
       onClose={onClose}
-      title={`${plot.plotRef} - ${plot.gnDivision}, ${plot.district}`}
-      subtitle={`Rule: ${plot.verdictRuleId} | Sample record preview`}
+      title={`${plot.plotRef}: ${plot.gnDivision}, ${plot.district}`}
+      subtitle={`Rule: ${plot.verdictRuleId} | ${isSample ? "Sample record" : "Live verified plot"}`}
       maxWidthClass="max-w-3xl"
     >
       <div className="flex flex-col gap-4">
@@ -82,14 +124,25 @@ export default function PlotInspectionModal({
               <span>Compare 2020 vs today: 2020 baseline</span>
               <span className="text-ink-muted">JRC 2020</span>
             </div>
-            <div className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-[6px] border border-border bg-surface-subtle p-3 text-center text-xs text-ink-secondary">
-              <Satellite className="h-4 w-4 text-brand" aria-hidden="true" />
-              <span>
-                {plot.baseline2020Forest
-                  ? "2020 natural forest cover detected in baseline"
-                  : "Non-forest rubber land in Dec 2020 baseline"}
-              </span>
-            </div>
+            {plot.thumb2020Url ? (
+              <div className="overflow-hidden rounded-[6px] border border-border bg-surface-subtle">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={plot.thumb2020Url}
+                  alt={`2020 cloud-masked Sentinel-2 composite for ${plot.plotRef}`}
+                  className="h-36 w-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-[6px] border border-border bg-surface-subtle p-3 text-center text-xs text-ink-secondary">
+                <Satellite className="h-4 w-4 text-brand" aria-hidden="true" />
+                <span>
+                  {plot.baseline2020Forest
+                    ? "2020 natural forest cover detected in baseline"
+                    : "Non-forest rubber land in Dec 2020 baseline"}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-surface p-3.5">
@@ -99,16 +152,33 @@ export default function PlotInspectionModal({
                 Loss: {plot.post2020LossHa.toFixed(2)} ha
               </span>
             </div>
-            <div className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-[6px] border border-border bg-surface-subtle p-3 text-center text-xs text-ink-secondary">
-              <Satellite className="h-4 w-4 text-atlas" aria-hidden="true" />
-              <span>
-                {plot.post2020LossHa > 0
-                  ? `${plot.post2020LossHa.toFixed(2)} ha canopy change (${plot.lossYear ?? "post-2020"})`
-                  : "Zero post-2020 canopy clearing detected"}
-              </span>
-            </div>
+            {plot.thumb2026Url ? (
+              <div className="overflow-hidden rounded-[6px] border border-border bg-surface-subtle">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={plot.thumb2026Url}
+                  alt={`2026 cloud-masked Sentinel-2 composite for ${plot.plotRef}`}
+                  className="h-36 w-full object-cover"
+                />
+              </div>
+            ) : (
+              <div className="flex h-28 flex-col items-center justify-center gap-1.5 rounded-[6px] border border-border bg-surface-subtle p-3 text-center text-xs text-ink-secondary">
+                <Satellite className="h-4 w-4 text-atlas" aria-hidden="true" />
+                <span>
+                  {plot.post2020LossHa > 0
+                    ? `${plot.post2020LossHa.toFixed(2)} ha canopy change (${plot.lossYear ?? "post-2020"})`
+                    : "Zero post-2020 canopy clearing detected"}
+                </span>
+              </div>
+            )}
           </div>
         </div>
+
+        {plot.cloudFallbackNote && (
+          <div className="rounded-[6px] border border-review-border bg-review-bg px-3 py-2 text-xs text-review-ink">
+            {plot.cloudFallbackNote}
+          </div>
+        )}
 
         <div className="grid gap-3 rounded-[8px] border border-border bg-surface p-4 text-xs sm:grid-cols-2">
           <div>
@@ -132,7 +202,8 @@ export default function PlotInspectionModal({
           <div>
             <span className="text-ink-muted">GN / DS Division:</span>{" "}
             <span className="font-medium text-ink-primary">
-              {plot.gnDivision}, {plot.dsDivision}
+              {plot.gnDivision}
+              {plot.dsDivision ? `, ${plot.dsDivision}` : ""}
             </span>
           </div>
         </div>
@@ -140,21 +211,48 @@ export default function PlotInspectionModal({
         {plot.verdict === "AMBER" && (
           <div className="flex flex-col gap-2 rounded-[8px] border border-review-border bg-review-bg p-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-review-ink">
-                Optional RAM-only field/drone canopy photo note
-              </span>
-              <label className="inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 rounded-[6px] border border-border-strong bg-surface px-3 text-xs font-medium text-ink-primary hover:bg-surface-subtle">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-xs font-semibold text-review-ink">
+                  Optional RAM-only field/drone canopy photo note
+                </span>
+                <span className="text-[11px] text-ink-secondary">
+                  Discarded from RAM immediately after observation. Never auto-approves verdict.
+                </span>
+              </div>
+              <label
+                className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-[6px] border border-border-strong bg-surface px-3 text-xs font-medium text-ink-primary ${
+                  isBatchApproved || photoUploading
+                    ? "cursor-not-allowed opacity-60"
+                    : "cursor-pointer hover:bg-surface-subtle"
+                }`}
+              >
                 <Camera className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
-                <span>Attach canopy photo</span>
+                <span>{photoUploading ? "Inspecting in RAM..." : "Attach canopy photo"}</span>
                 <input
                   type="file"
                   accept="image/jpeg,image/png,image/webp"
-                  onChange={handleFieldPhotoPreview}
+                  disabled={isBatchApproved || photoUploading}
+                  onChange={handleFieldPhotoUpload}
                   className="sr-only"
                 />
               </label>
             </div>
-            {photoNote && <p className="text-xs text-ink-secondary">{photoNote}</p>}
+            {photoError && (
+              <p className="text-xs font-medium text-block-ink">{photoError}</p>
+            )}
+            {displayedNote && (
+              <div className="rounded-[6px] border border-border bg-surface p-2.5 text-xs text-ink-primary">
+                {displayedAssessment && (
+                  <p className="font-semibold text-atlas">
+                    Canopy observation: {displayedAssessment.replace(/_/g, " ")}
+                  </p>
+                )}
+                <p className="mt-0.5 text-ink-secondary">{displayedNote}</p>
+                <p className="mt-1 text-[11px] text-ink-muted">
+                  Observation only. Verdict remains AMBER until human officer confirms below.
+                </p>
+              </div>
+            )}
           </div>
         )}
 
@@ -197,33 +295,47 @@ export default function PlotInspectionModal({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-          {plot.verdict === "AMBER" && !plot.replantingConfirmed && (
+          {plot.verdict === "AMBER" && !plot.replantingConfirmed && !isBatchApproved && (
             <button
               type="button"
-              onClick={() => {
-                onConfirmReplanting(plot.id);
-                onClose();
+              disabled={actionBusy}
+              onClick={async () => {
+                setActionBusy(true);
+                try {
+                  await onConfirmReplanting(plot.id);
+                  onClose();
+                } finally {
+                  setActionBusy(false);
+                }
               }}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white hover:bg-brand-hover"
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-60"
             >
               <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-              <span>Confirm: this is replanting</span>
+              <span>{actionBusy ? "Saving..." : "Confirm: this is replanting"}</span>
             </button>
           )}
 
-          {(plot.verdict === "RED" || plot.verdict === "AMBER") && !plot.removedFromShipment && (
-            <button
-              type="button"
-              onClick={() => {
-                onRemoveFromShipment(plot.id);
-                onClose();
-              }}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-block-border bg-block-bg px-4 text-sm font-medium text-block-ink hover:bg-surface"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-              <span>Remove from this shipment</span>
-            </button>
-          )}
+          {(plot.verdict === "RED" || plot.verdict === "AMBER") &&
+            !plot.removedFromShipment &&
+            !isBatchApproved && (
+              <button
+                type="button"
+                disabled={actionBusy}
+                onClick={async () => {
+                  setActionBusy(true);
+                  try {
+                    await onRemoveFromShipment(plot.id);
+                    onClose();
+                  } finally {
+                    setActionBusy(false);
+                  }
+                }}
+                className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-block-border bg-block-bg px-4 text-sm font-medium text-block-ink hover:bg-surface disabled:opacity-60"
+              >
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
+                <span>{actionBusy ? "Removing..." : "Remove from this shipment"}</span>
+              </button>
+            )}
 
           <button
             type="button"

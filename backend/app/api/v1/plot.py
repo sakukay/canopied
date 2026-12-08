@@ -8,10 +8,16 @@ from typing import Any, Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
-from starlette.datastructures import FormData, Headers, UploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.datastructures import FormData, UploadFile
+from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 
+from app.api.ram_multipart import (
+    CHUNK_SIZE,
+    MULTIPART_FIELD_OVERHEAD_BYTES,
+    RamOnlyMultiPartParser,
+    normalize_mime,
+)
 from app.core.config import Settings
 from app.core.rate_limit import (
     DistributedRateLimiter,
@@ -40,96 +46,10 @@ from app.services.ai_gateway import (
 router = APIRouter(prefix="/plot", tags=["plot"])
 
 _ALLOWED_INTAKE_MIMES = ALLOWED_DOCUMENT_MIMES | ALLOWED_AUDIO_MIMES
-_CHUNK_SIZE = 64 * 1024
-_MULTIPART_FIELD_OVERHEAD_BYTES = 64 * 1024
-
-
-def _normalize_mime(raw: str | None) -> str:
-    return (raw or "").split(";")[0].strip().lower()
 
 
 def _get_rate_limiter(request: Request) -> DistributedRateLimiter | None:
     return getattr(request.app.state, "rate_limiter", None)
-
-
-class _RamBytesIO(io.BytesIO):
-    """In-memory buffer flagged so Starlette UploadFile never rolls or uses disk."""
-
-    _rolled = False
-
-
-class _RamOnlyMultiPartParser(MultiPartParser):
-    """Multipart parser that keeps every uploaded file part strictly in RAM (io.BytesIO)."""
-
-    def __init__(
-        self,
-        headers: Headers,
-        stream: AsyncGenerator[bytes, None],
-        *,
-        max_file_bytes: int,
-    ) -> None:
-        self.spool_max_size = max_file_bytes + 1
-        self._max_file_bytes = max_file_bytes
-        self._file_bytes = 0
-        self.ram_buffers: list[_RamBytesIO] = []
-        super().__init__(
-            headers,
-            stream,
-            max_files=1,
-            max_fields=16,
-            max_part_size=_MULTIPART_FIELD_OVERHEAD_BYTES,
-        )
-
-    def on_headers_finished(self) -> None:
-        from starlette.formparsers import _user_safe_decode, parse_options_header
-
-        disposition, options = parse_options_header(self._current_part.content_disposition)
-        _ = disposition
-        try:
-            self._current_part.field_name = _user_safe_decode(options[b"name"], self._charset)
-        except KeyError as exc:
-            raise MultiPartException('The Content-Disposition header field "name" must be provided.') from exc
-        if b"filename" in options:
-            self._current_files += 1
-            if self._current_files > self.max_files:
-                raise MultiPartException(f"Too many files. Maximum number of files is {self.max_files}.")
-            filename = _user_safe_decode(options[b"filename"], self._charset)
-            ram_buf = _RamBytesIO()
-            ram_buf._max_size = self._max_file_bytes + 1  # type: ignore[attr-defined]
-            self.ram_buffers.append(ram_buf)
-            self._files_to_close_on_error.append(ram_buf)  # type: ignore[arg-type]
-            self._current_part.file = UploadFile(
-                file=ram_buf,
-                size=0,
-                filename=filename,
-                headers=Headers(raw=self._current_part.item_headers),
-            )
-        else:
-            self._current_fields += 1
-            if self._current_fields > self.max_fields:
-                raise MultiPartException(f"Too many fields. Maximum number of fields is {self.max_fields}.")
-            self._current_part.file = None
-
-    def on_part_data(self, data: bytes, start: int, end: int) -> None:
-        if self._current_part.file is not None:
-            self._file_bytes += end - start
-            if self._file_bytes > self._max_file_bytes:
-                raise UploadTooLargeError(
-                    f"Uploaded file exceeds maximum allowed size of {self._max_file_bytes} bytes."
-                )
-        super().on_part_data(data, start, end)
-
-    def wipe_buffers(self) -> None:
-        """Explicitly truncate and close all allocated RAM upload buffers."""
-        for ram_buf in self.ram_buffers:
-            try:
-                if not ram_buf.closed:
-                    ram_buf.seek(0)
-                    ram_buf.truncate(0)
-                    ram_buf.close()
-            except Exception:
-                pass
-        self.ram_buffers.clear()
 
 
 @router.post("/intake-document", response_model=DocumentIntakeResult)
@@ -140,7 +60,7 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
     gis_index: GISIndex | None = getattr(request.app.state, "gis_index", None)
     max_bytes = int(settings.max_upload_bytes)
 
-    content_type = _normalize_mime(request.headers.get("content-type"))
+    content_type = normalize_mime(request.headers.get("content-type"))
     if content_type != "multipart/form-data":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -149,7 +69,7 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
 
     async def _bounded_stream() -> AsyncGenerator[bytes, None]:
         total_stream_bytes = 0
-        max_total_stream = max_bytes + _MULTIPART_FIELD_OVERHEAD_BYTES
+        max_total_stream = max_bytes + MULTIPART_FIELD_OVERHEAD_BYTES
         try:
             async for chunk in request.stream():
                 if not chunk:
@@ -163,7 +83,7 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
         except ClientDisconnect as exc:
             raise HTTPException(status_code=400, detail="Client disconnected during upload.") from exc
 
-    parser = _RamOnlyMultiPartParser(
+    parser = RamOnlyMultiPartParser(
         request.headers,
         _bounded_stream(),
         max_file_bytes=max_bytes,
@@ -210,7 +130,7 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
                 )
             legality_tier_hint = cast(Literal[1, 2, 3], tier_int)
 
-        clean_mime = _normalize_mime(uploaded.content_type)
+        clean_mime = normalize_mime(uploaded.content_type)
         if clean_mime not in _ALLOWED_INTAKE_MIMES:
             raise HTTPException(
                 status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
@@ -222,7 +142,7 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
 
         total_read = 0
         while True:
-            chunk = await uploaded.read(_CHUNK_SIZE)
+            chunk = await uploaded.read(CHUNK_SIZE)
             if not chunk:
                 break
             total_read += len(chunk)

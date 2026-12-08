@@ -188,7 +188,13 @@ def test_cross_tenant_isolation_and_signoff_enforcement() -> None:
             ("POST", "/api/v1/workspace/bootstrap"),
             ("GET", "/api/v1/workspace/batches"),
             ("GET", f"/api/v1/workspace/batches/{bid}"),
+            ("POST", "/api/v1/workspace/batch/audit"),
             ("GET", f"/api/v1/workspace/batch/{bid}/status"),
+            ("PATCH", f"/api/v1/workspace/batch/{bid}/customs"),
+            ("PATCH", f"/api/v1/workspace/batch/{bid}/plots/plot-1/resolution"),
+            ("GET", f"/api/v1/workspace/batch/{bid}/reserves"),
+            ("POST", "/api/v1/workspace/watchdog/sweep"),
+            ("POST", "/api/v1/workspace/plot/plot-1/inspect-photo"),
             ("POST", f"/api/v1/workspace/batch/{bid}/sign-off"),
             ("GET", f"/api/v1/workspace/batch/{bid}/export/traces"),
             ("GET", f"/api/v1/workspace/batch/{bid}/export/dossier"),
@@ -229,25 +235,95 @@ def test_cross_tenant_isolation_and_signoff_enforcement() -> None:
         assert client.get(f"/api/v1/workspace/batches/{bid}", headers=headers_b).status_code == 404
         assert client.get(f"/api/v1/workspace/batch/{bid}/status", headers=headers_b).status_code == 404
         assert (
+            client.patch(
+                f"/api/v1/workspace/batch/{bid}/customs",
+                headers=headers_b,
+                json={"net_mass_kg": 900.0},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.patch(
+                f"/api/v1/workspace/batch/{bid}/plots/plot-1/resolution",
+                headers=headers_b,
+                json={"resolution": "REMOVED"},
+            ).status_code
+            == 404
+        )
+        assert client.get(f"/api/v1/workspace/batch/{bid}/reserves", headers=headers_b).status_code == 404
+        assert (
+            client.post(
+                "/api/v1/workspace/watchdog/sweep",
+                headers=headers_b,
+                json={"batch_id": bid},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                "/api/v1/workspace/plot/plot-1/inspect-photo",
+                headers=headers_b,
+                data={"batch_id": bid},
+                files={"file": ("canopy.jpg", b"jpeg-bytes", "image/jpeg")},
+            ).status_code
+            == 404
+        )
+        assert (
             client.post(
                 f"/api/v1/workspace/batch/{bid}/sign-off",
                 headers=headers_b,
-                json={"officer_name": "Mallory", "attest_physical_id": True},
+                json={
+                    "officer_name": "Mallory",
+                    "attest_physical_id": True,
+                    "attest_original_permit": True,
+                    "attest_eudr_compliance": True,
+                },
             ).status_code
             == 404
         )
         assert client.get(f"/api/v1/workspace/batch/{bid}/export/traces", headers=headers_b).status_code == 404
         assert client.get(f"/api/v1/workspace/batch/{bid}/export/dossier", headers=headers_b).status_code == 404
 
+        # Invalid resource IDs rejected with 422
+        assert client.get("/api/v1/workspace/batch/bad.id!/status", headers=headers_a).status_code == 422
+
         # 5. Unsigned batch export is blocked for Tenant A (403)
         assert client.get(f"/api/v1/workspace/batch/{bid}/export/traces", headers=headers_a).status_code == 403
         assert client.get(f"/api/v1/workspace/batch/{bid}/export/dossier", headers=headers_a).status_code == 403
+
+        # Missing or False attestations are rejected (422 / 400)
+        assert (
+            client.post(
+                f"/api/v1/workspace/batch/{bid}/sign-off",
+                headers=headers_a,
+                json={"officer_name": "R. Fernando", "attest_physical_id": True},
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                f"/api/v1/workspace/batch/{bid}/sign-off",
+                headers=headers_a,
+                json={
+                    "officer_name": "R. Fernando",
+                    "attest_physical_id": True,
+                    "attest_original_permit": False,
+                    "attest_eudr_compliance": True,
+                },
+            ).status_code
+            == 400
+        )
 
         # 6. Unresolved AMBER plot blocks sign-off (403)
         blocked_signoff = client.post(
             f"/api/v1/workspace/batch/{bid}/sign-off",
             headers=headers_a,
-            json={"officer_name": "R. Fernando", "attest_physical_id": True},
+            json={
+                "officer_name": "R. Fernando",
+                "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
+            },
         )
         assert blocked_signoff.status_code == 403
 
@@ -258,6 +334,8 @@ def test_cross_tenant_isolation_and_signoff_enforcement() -> None:
             json={
                 "officer_name": "R. Fernando 851234567V",
                 "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
                 "plot_resolutions": [
                     {"plot_id": "plot-2", "resolution": "CONFIRMED_REPLANTING", "note": "Verified"}
                 ],
@@ -273,7 +351,12 @@ def test_cross_tenant_isolation_and_signoff_enforcement() -> None:
         resign = client.post(
             f"/api/v1/workspace/batch/{bid}/sign-off",
             headers=headers_a,
-            json={"officer_name": "R. Fernando", "attest_physical_id": True},
+            json={
+                "officer_name": "R. Fernando",
+                "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
+            },
         )
         assert resign.status_code == 409
 
@@ -338,7 +421,12 @@ def test_red_plot_cannot_be_overridden_and_nar_required_on_signoff() -> None:
         nar_fail = client.post(
             f"/api/v1/workspace/batch/{tire_batch['batch_id']}/sign-off",
             headers=headers,
-            json={"officer_name": "A. Silva", "attest_physical_id": True},
+            json={
+                "officer_name": "A. Silva",
+                "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
+            },
         )
         assert nar_fail.status_code == 400
 
@@ -348,6 +436,8 @@ def test_red_plot_cannot_be_overridden_and_nar_required_on_signoff() -> None:
             json={
                 "officer_name": "A. Silva",
                 "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
                 "plot_resolutions": [{"plot_id": "red-1", "resolution": "CONFIRMED_REPLANTING"}],
             },
         )
