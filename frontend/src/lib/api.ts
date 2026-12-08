@@ -466,3 +466,44 @@ export async function fetchNearbyReserves(
 
   return (await response.json()) as ReserveFeatureCollection;
 }
+
+export interface GnSearchResponse {
+  results: GnCentroid[];
+}
+
+export async function searchGnDivisions(
+  query: string,
+  district?: string | null,
+  limit = 8,
+  signal?: AbortSignal,
+): Promise<GnCentroid[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) {
+    return [];
+  }
+  const params = new URLSearchParams({
+    q: trimmed,
+    limit: String(Math.min(10, Math.max(1, limit))),
+  });
+  if (district && district.trim()) {
+    params.set("district", district.trim());
+  }
+
+  const response = await fetch(`${API_BASE_URL}/plot/gn-search?${params.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    signal,
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Village search failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  const data = (await response.json()) as GnSearchResponse;
+  return Array.isArray(data.results) ? data.results : [];
+}

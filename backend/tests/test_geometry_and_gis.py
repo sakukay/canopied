@@ -325,3 +325,38 @@ def test_nearby_wdpa_reserves_overlay_endpoint(tmp_path: Path) -> None:
             "attribution": "UNEP-WCMC and IUCN, WDPA",
             "features": [],
         }
+
+
+def test_gn_search_index_and_endpoint(tmp_path: Path) -> None:
+    gis_dir = _build_synthetic_gis_dir(tmp_path)
+    idx = GISIndex.from_data_dir(gis_dir)
+
+    assert idx.search_gn_divisions("I") == []
+    assert idx.search_gn_divisions("NoSuchVillage") == []
+
+    matches = idx.search_gn_divisions("Ihala")
+    assert len(matches) == 1
+    assert matches[0]["gn_division"] == "Ihala Kudaligama"
+    assert matches[0]["district"] == "Kalutara"
+
+    filtered_empty = idx.search_gn_divisions("Ihala", district="Ratnapura")
+    assert filtered_empty == []
+
+    settings = Settings(_env_file=None, environment="test", auth_mode="test")
+    app = create_app(settings=settings, repo=InMemoryFirestoreRepository(), gis_index=idx)
+    with TestClient(app) as client:
+        ok_resp = client.get("/api/v1/plot/gn-search?q=Sinharaja")
+        assert ok_resp.status_code == 200
+        results = ok_resp.json()["results"]
+        assert len(results) == 1
+        assert results[0]["gn_division"] == "Sinharaja Edge"
+        assert results[0]["district"] == "Galle"
+
+        bad_resp = client.get("/api/v1/plot/gn-search?q=a")
+        assert bad_resp.status_code == 422
+
+    app_no_gis = create_app(settings=settings, repo=InMemoryFirestoreRepository(), gis_index=None)
+    with TestClient(app_no_gis) as client_no_gis:
+        empty_resp = client_no_gis.get("/api/v1/plot/gn-search?q=Ihala")
+        assert empty_resp.status_code == 200
+        assert empty_resp.json() == {"results": []}

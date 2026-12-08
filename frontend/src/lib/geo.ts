@@ -1,4 +1,4 @@
-import type { GeoJsonGeometry, PointGeometry, PolygonGeometry } from "@/lib/api";
+import type { GeoJsonGeometry, GnCentroid, PointGeometry, PolygonGeometry } from "@/lib/api";
 
 const EARTH_RADIUS_M = 6378137;
 
@@ -299,4 +299,127 @@ export function formatReserveDistance(
   if (km === null || km === undefined || !Number.isFinite(km)) return "--";
   const label = `${km.toFixed(1)} km`;
   return reserveName ? `${label} from ${reserveName}` : label;
+}
+
+export const OFFLINE_VILLAGE_CENTROIDS: GnCentroid[] = [
+  {
+    gn_division: "Dodangoda",
+    ds_division: "Dodangoda",
+    district: "Kalutara",
+    province: "Western",
+    adm4_pcode: "LK1321010",
+    center_lat: 6.5554,
+    center_lon: 80.0297,
+  },
+  {
+    gn_division: "Agalawatta",
+    ds_division: "Agalawatta",
+    district: "Kalutara",
+    province: "Western",
+    adm4_pcode: "LK1324010",
+    center_lat: 6.5442,
+    center_lon: 80.1578,
+  },
+  {
+    gn_division: "Matugama",
+    ds_division: "Matugama",
+    district: "Kalutara",
+    province: "Western",
+    adm4_pcode: "LK1327010",
+    center_lat: 6.5233,
+    center_lon: 80.1144,
+  },
+  {
+    gn_division: "Bulathsinhala",
+    ds_division: "Bulathsinhala",
+    district: "Kalutara",
+    province: "Western",
+    adm4_pcode: "LK1318010",
+    center_lat: 6.6475,
+    center_lon: 80.1817,
+  },
+  {
+    gn_division: "Nivithigala",
+    ds_division: "Nivithigala",
+    district: "Ratnapura",
+    province: "Sabaragamuwa",
+    adm4_pcode: "LK9127010",
+    center_lat: 6.6256,
+    center_lon: 80.4258,
+  },
+  {
+    gn_division: "Eheliyagoda",
+    ds_division: "Eheliyagoda",
+    district: "Ratnapura",
+    province: "Sabaragamuwa",
+    adm4_pcode: "LK9103010",
+    center_lat: 6.8478,
+    center_lon: 80.2625,
+  },
+  {
+    gn_division: "Ratnapura",
+    ds_division: "Ratnapura",
+    district: "Ratnapura",
+    province: "Sabaragamuwa",
+    adm4_pcode: "LK9118010",
+    center_lat: 6.6828,
+    center_lon: 80.3992,
+  },
+  {
+    gn_division: "Ruwanwella",
+    ds_division: "Ruwanwella",
+    district: "Kegalle",
+    province: "Sabaragamuwa",
+    adm4_pcode: "LK9218010",
+    center_lat: 7.0439,
+    center_lon: 80.2528,
+  },
+  {
+    gn_division: "Kegalle",
+    ds_division: "Kegalle",
+    district: "Kegalle",
+    province: "Sabaragamuwa",
+    adm4_pcode: "LK9209010",
+    center_lat: 7.2513,
+    center_lon: 80.3464,
+  },
+  {
+    gn_division: "Deraniyagala",
+    ds_division: "Deraniyagala",
+    district: "Kegalle",
+    province: "Sabaragamuwa",
+    adm4_pcode: "LK9224010",
+    center_lat: 6.9258,
+    center_lon: 80.3378,
+  },
+  {
+    gn_division: "Elpitiya",
+    ds_division: "Elpitiya",
+    district: "Galle",
+    province: "Southern",
+    adm4_pcode: "LK3112010",
+    center_lat: 6.2903,
+    center_lon: 80.1614,
+  },
+  {
+    gn_division: "Bibile",
+    ds_division: "Bibile",
+    district: "Monaragala",
+    province: "Uva",
+    adm4_pcode: "LK8203010",
+    center_lat: 7.1617,
+    center_lon: 81.2219,
+  },
+];
+
+export function searchOfflineVillages(query: string, limit = 8): GnCentroid[] {
+  const q = query.trim().toLowerCase();
+  if (q.length < 2) return [];
+  const clamped = Math.max(1, Math.min(10, limit));
+  return OFFLINE_VILLAGE_CENTROIDS.filter(
+    (v) =>
+      v.gn_division.toLowerCase().includes(q) ||
+      v.ds_division.toLowerCase().includes(q) ||
+      v.district.toLowerCase().includes(q),
+  ).slice(0, clamped);
 }

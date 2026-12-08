@@ -391,6 +391,73 @@ class GISIndex:
             }
         return None
 
+    def search_gn_divisions(
+        self,
+        query: str,
+        *,
+        district: str | None = None,
+        limit: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Search GN divisions by English, Sinhala, Tamil name or district with prefix ranking."""
+        q = (query or "").strip().casefold()
+        if len(q) < 2:
+            return []
+
+        clamped_limit = max(1, min(10, int(limit)))
+        target_dist = (district or "").strip().casefold()
+
+        scored: list[tuple[int, str, dict[str, Any]]] = []
+        seen_pcodes: set[str] = set()
+
+        for rec in self.hdx_meta:
+            dist_name = rec["adm2_name"]
+            if target_dist and target_dist not in dist_name.strip().casefold():
+                continue
+
+            gn_en = rec["adm4_name"]
+            gn_en_cf = gn_en.strip().casefold()
+            gn_si_cf = (rec.get("adm4_name1") or "").strip().casefold()
+            gn_ta_cf = (rec.get("adm4_name2") or "").strip().casefold()
+            dist_cf = dist_name.strip().casefold()
+
+            rank: int | None = None
+            if gn_en_cf == q or gn_si_cf == q or gn_ta_cf == q:
+                rank = 0
+            elif gn_en_cf.startswith(q) or gn_si_cf.startswith(q) or gn_ta_cf.startswith(q):
+                rank = 1
+            elif q in gn_en_cf or q in gn_si_cf or q in gn_ta_cf:
+                rank = 2
+            elif q in dist_cf:
+                rank = 3
+
+            if rank is None:
+                continue
+
+            pcode = rec["adm4_pcode"]
+            if pcode and pcode in seen_pcodes:
+                continue
+            if pcode:
+                seen_pcodes.add(pcode)
+
+            scored.append(
+                (
+                    rank,
+                    gn_en_cf,
+                    {
+                        "gn_division": gn_en,
+                        "ds_division": rec["adm3_name"],
+                        "district": dist_name,
+                        "province": rec["adm1_name"],
+                        "adm4_pcode": pcode,
+                        "center_lat": rec["center_lat"],
+                        "center_lon": rec["center_lon"],
+                    },
+                )
+            )
+
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in scored[:clamped_limit]]
+
     def get_nearby_wdpa_geojson(
         self,
         lon: float,
