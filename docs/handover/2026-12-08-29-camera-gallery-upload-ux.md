@@ -32,8 +32,8 @@
   - **Round 2:** **PASS** (`0 must_fix`, `0` security `should_fix` across Code & FRD and Security & Privacy reviewers).
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1 - Issue #29):** Separated `requestedDeviceId` state from `detectedDeviceIdRef` in `CameraCaptureModal.tsx` and gated frame capture on `videoReady` (`videoWidth > 0 && videoHeight > 0`) so initial camera startup calls `getUserMedia` once and never captures a blank frame before video decode.
-- **Auto-decided, pending review (2 - Issue #29):** Kept legacy i18n keys `check.deedChoose` and `check.snapQuickBtn` in `frontend/messages/{en,si,ta}.json` and imperative `openCamera`/`openFilePicker` handles on `DeedUploadCard`/`MediaCaptureButtons` for backward compatibility.
+- **Approved (1A - Issue #29):** Separated `requestedDeviceId` state from `detectedDeviceIdRef` in `CameraCaptureModal.tsx` and gated frame capture on `videoReady` (`videoWidth > 0 && videoHeight > 0`) so initial camera startup calls `getUserMedia` once and never captures a blank frame before video decode.
+- **Approved (2A - Issue #29):** Kept legacy i18n keys `check.deedChoose` and `check.snapQuickBtn` in `frontend/messages/{en,si,ta}.json` and imperative `openCamera`/`openFilePicker` handles on `DeedUploadCard`/`MediaCaptureButtons` for backward compatibility.
 
 ## Proposed Spec / FRD Changes
 - None.

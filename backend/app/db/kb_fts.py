@@ -108,7 +108,7 @@ class KnowledgeBaseStore:
         clamped_limit = max(1, min(10, int(limit)))
         sql = (
             "SELECT doc_source, section_ref, "
-            "snippet(eudr_kb_fts, 2, '[', ']', '...', 24) AS snippet, "
+            "snippet(eudr_kb_fts, 2, '', '', '...', 24) AS snippet, "
             "content, bm25(eudr_kb_fts) AS rank "
             "FROM eudr_kb_fts "
             "WHERE eudr_kb_fts MATCH ? "

@@ -1271,8 +1271,14 @@ export interface AtlasMatchedPlotSummary {
   }[];
 }
 
+export interface AtlasHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
 export interface AtlasAssistResponse {
   reply_text: string;
+  transcript: string | null;
   language: LanguageCode;
   detected_language: string;
   blocked: boolean;
@@ -1297,6 +1303,7 @@ export interface AtlasAssistOptions {
   activeTab: AtlasActiveTab;
   language?: LanguageCode;
   screenContext?: Record<string, unknown>;
+  history?: AtlasHistoryTurn[];
   idToken?: string | null;
   audioFile?: Blob | null;
   audioFileName?: string;
@@ -1329,6 +1336,9 @@ export async function assistWithAtlas(
     formData.append("active_tab", options.activeTab);
     formData.append("language", options.language ?? "en");
     formData.append("screen_context_json", JSON.stringify(options.screenContext ?? {}));
+    if (options.history && options.history.length > 0) {
+      formData.append("history_json", JSON.stringify(options.history.slice(-6)));
+    }
     if (options.message && options.message.trim()) {
       formData.append("message", options.message.trim());
     }
@@ -1352,6 +1362,7 @@ export async function assistWithAtlas(
       active_tab: options.activeTab,
       language: options.language ?? "en",
       screen_context_json: options.screenContext ?? {},
+      history: (options.history ?? []).slice(-6),
     });
   }
 

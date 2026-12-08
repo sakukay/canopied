@@ -54,6 +54,7 @@ def test_committed_kb_citations_and_hostile_queries() -> None:
     )
     assert trap_hits
     assert any("p. 30" in hit["section_ref"] for hit in trap_hits)
+    assert all("[" not in hit["snippet"] and "]" not in hit["snippet"] for hit in trap_hits)
 
     nar_hits = search_eudr_knowledge_base(
         "HS 4011 4013 NAR supplementary unit",
@@ -94,6 +95,7 @@ def test_committed_kb_citations_and_hostile_queries() -> None:
     )
     assert low_risk_hits
     assert any("Art. 13" in hit["section_ref"] for hit in low_risk_hits)
+    assert all("[" not in hit["snippet"] and "]" not in hit["snippet"] for hit in low_risk_hits)
 
     # Hostile / malformed FTS5 syntax must never crash
     store = KnowledgeBaseStore(COMMITTED_DB_PATH)

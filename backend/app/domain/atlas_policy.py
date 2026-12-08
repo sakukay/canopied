@@ -445,12 +445,114 @@ def check_hard_blocked_request(
     return PolicyDecision()
 
 
+_OFF_TOPIC_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "cake",
+        "recipe",
+        "cricket",
+        "football",
+        "movie",
+        "weather",
+        "joke",
+        "poem",
+        "song",
+        "game",
+        "homework",
+        "crypto",
+        "stock",
+    }
+)
+
+_GREETING_SUPPORT_PHRASES: tuple[str, ...] = (
+    "i need support",
+    "need support",
+    "need help",
+    "help me",
+    "can you help",
+    "what can you do",
+    "how do i start",
+    "how to start",
+    "thank you",
+    "udawu",
+    "udaw",
+    "udavi",
+    "sahayam",
+)
+
+_GREETING_TOKENS: frozenset[str] = frozenset(
+    {
+        "hi",
+        "hello",
+        "hey",
+        "ayubowan",
+        "vanakkam",
+        "thanks",
+        "support",
+    }
+)
+
+_FOLLOWUP_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "explain",
+        "clarify",
+        "more",
+        "details",
+        "step",
+        "steps",
+        "why",
+        "how",
+        "smaller",
+        "larger",
+        "summarize",
+        "summary",
+        "yes",
+        "no",
+        "ok",
+        "okay",
+        "next",
+    }
+)
+
+_FOLLOWUP_PHRASES: tuple[str, ...] = (
+    "what about",
+    "what if",
+    "tell me more",
+)
+
+
+def is_greeting_or_support_request(text: str) -> bool:
+    """Detect greetings or general support requests while rejecting off-topic subjects."""
+    cleaned = (text or "").strip().lower()
+    if not cleaned:
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", cleaned))
+    if tokens & _OFF_TOPIC_KEYWORDS:
+        return False
+    if tokens & _GREETING_TOKENS:
+        return True
+    return any(phrase in cleaned for phrase in _GREETING_SUPPORT_PHRASES)
+
+
+def is_contextual_followup_request(text: str) -> bool:
+    """Detect short conversational follow-ups when bounded multi-turn history exists."""
+    cleaned = (text or "").strip().lower()
+    if not cleaned:
+        return False
+    tokens = set(re.findall(r"[a-z0-9]+", cleaned))
+    if tokens & _OFF_TOPIC_KEYWORDS:
+        return False
+    if tokens & _FOLLOWUP_KEYWORDS:
+        return True
+    return any(phrase in cleaned for phrase in _FOLLOWUP_PHRASES)
+
+
 def check_off_topic_request(
     message: str,
     *,
     language: LanguageCode = "en",
     assistant_name: str = "Assistant",
     has_attachment: bool = False,
+    has_history: bool = False,
 ) -> PolicyDecision:
     """Refuse clearly unrelated non-domain requests while permitting EN/SI/TA/Singlish/Tanglish domain queries."""
     if has_attachment:
@@ -463,10 +565,23 @@ def check_off_topic_request(
         return PolicyDecision()
 
     tokens = set(re.findall(r"[a-z0-9]+", text.lower()))
+    if tokens & _OFF_TOPIC_KEYWORDS:
+        return PolicyDecision(
+            blocked=False,
+            refused_off_topic=True,
+            reason=_localized_off_topic_message(language, assistant_name),
+        )
+
     if tokens & _DOMAIN_KEYWORDS:
         return PolicyDecision()
 
     if _PERMIT_RE.search(text):
+        return PolicyDecision()
+
+    if is_greeting_or_support_request(text):
+        return PolicyDecision()
+
+    if has_history and is_contextual_followup_request(text):
         return PolicyDecision()
 
     return PolicyDecision(
