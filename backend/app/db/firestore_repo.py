@@ -10,6 +10,23 @@ from uuid import uuid4
 
 from app.core.auth import ensure_firebase_app
 from app.core.config import Settings
+from app.domain.pii import redact_pii_in_text
+
+_ALLOWED_ORG_TYPES = frozenset({"exporter", "auditor", "ngo", "government"})
+_PHASE1_RULE_PACKS = ["EUDR_SL_RUBBER_2026"]
+_PHASE1_MODULES = ["forest_map", "volume_checks", "traces_export", "watchdog_sweep"]
+
+
+def _sanitize_org_name(org_name: str | None) -> str:
+    cleaned = redact_pii_in_text(" ".join((org_name or "").split())).strip()
+    if not cleaned:
+        return "Workspace"
+    return cleaned[:120]
+
+
+def _normalize_org_type(org_type: str | None) -> str:
+    candidate = (org_type or "").strip().lower()
+    return candidate if candidate in _ALLOWED_ORG_TYPES else "exporter"
 
 
 class ImmutableBatchError(Exception):
@@ -30,6 +47,10 @@ class FirestoreRepository(ABC):
     @abstractmethod
     def ping(self) -> bool:
         """Check whether persistence storage is reachable."""
+
+    @abstractmethod
+    def get_workspace(self, tenant_uid: str) -> dict[str, Any] | None:
+        """Fetch /workspaces/{tenant_uid} metadata if it exists."""
 
     @abstractmethod
     def ensure_workspace(
@@ -130,6 +151,10 @@ class FirestoreRepository(ABC):
     ) -> tuple[bool, int]:
         """Check and increment a distributed counter; returns (allowed, new_count)."""
 
+    @abstractmethod
+    def decrement_rate_limit(self, bucket_key: str) -> int:
+        """Atomically decrement a distributed counter (clamped >= 0); returns new count."""
+
 
 class InMemoryFirestoreRepository(FirestoreRepository):
     """Deterministic tenant-isolated in-memory repository for AUTH_MODE=test."""
@@ -145,6 +170,10 @@ class InMemoryFirestoreRepository(FirestoreRepository):
     def ping(self) -> bool:
         return True
 
+    def get_workspace(self, tenant_uid: str) -> dict[str, Any] | None:
+        ws = self._workspaces.get(tenant_uid)
+        return deepcopy(ws) if ws is not None else None
+
     def ensure_workspace(
         self,
         tenant_uid: str,
@@ -154,16 +183,11 @@ class InMemoryFirestoreRepository(FirestoreRepository):
         if tenant_uid not in self._workspaces:
             self._workspaces[tenant_uid] = {
                 "tenant_uid": tenant_uid,
-                "org_name": org_name,
-                "org_type": org_type,
+                "org_name": _sanitize_org_name(org_name),
+                "org_type": _normalize_org_type(org_type),
                 "role": "member",
-                "active_rule_packs": ["EUDR_SL_RUBBER_2026"],
-                "enabled_modules": [
-                    "forest_map",
-                    "volume_checks",
-                    "traces_export",
-                    "watchdog_sweep",
-                ],
+                "active_rule_packs": list(_PHASE1_RULE_PACKS),
+                "enabled_modules": list(_PHASE1_MODULES),
                 "created_at": _utc_now_iso(),
             }
         return deepcopy(self._workspaces[tenant_uid])
@@ -340,6 +364,12 @@ class InMemoryFirestoreRepository(FirestoreRepository):
         self._rate_limits[bucket_key] = new_count
         return True, new_count
 
+    def decrement_rate_limit(self, bucket_key: str) -> int:
+        current = self._rate_limits.get(bucket_key, 0)
+        new_count = max(0, current - 1)
+        self._rate_limits[bucket_key] = new_count
+        return new_count
+
 
 class CloudFirestoreRepository(FirestoreRepository):
     """Production Cloud Firestore repository via firebase-admin."""
@@ -364,6 +394,11 @@ class CloudFirestoreRepository(FirestoreRepository):
         except Exception:
             return False
 
+    def get_workspace(self, tenant_uid: str) -> dict[str, Any] | None:
+        client = self._get_client()
+        snap = client.collection("workspaces").document(tenant_uid).get()
+        return snap.to_dict() if snap.exists else None
+
     def ensure_workspace(
         self,
         tenant_uid: str,
@@ -377,16 +412,11 @@ class CloudFirestoreRepository(FirestoreRepository):
             return snap.to_dict() or {}
         payload = {
             "tenant_uid": tenant_uid,
-            "org_name": org_name,
-            "org_type": org_type,
+            "org_name": _sanitize_org_name(org_name),
+            "org_type": _normalize_org_type(org_type),
             "role": "member",
-            "active_rule_packs": ["EUDR_SL_RUBBER_2026"],
-            "enabled_modules": [
-                "forest_map",
-                "volume_checks",
-                "traces_export",
-                "watchdog_sweep",
-            ],
+            "active_rule_packs": list(_PHASE1_RULE_PACKS),
+            "enabled_modules": list(_PHASE1_MODULES),
             "created_at": _utc_now_iso(),
         }
         ref.set(payload)
@@ -656,6 +686,27 @@ class CloudFirestoreRepository(FirestoreRepository):
             new_count = current + 1
             transaction.set(doc_ref, {"count": new_count, "updated_at": _utc_now_iso()})
             return True, new_count
+
+        return _txn(client.transaction())
+
+    def decrement_rate_limit(self, bucket_key: str) -> int:
+        from google.cloud import firestore as gcf
+
+        client = self._get_client()
+        doc_ref = (
+            client.collection("system_telemetry")
+            .document("rate_limits")
+            .collection("buckets")
+            .document(bucket_key)
+        )
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> int:
+            snap = doc_ref.get(transaction=transaction)
+            current = int((snap.to_dict() or {}).get("count", 0)) if snap.exists else 0
+            new_count = max(0, current - 1)
+            transaction.set(doc_ref, {"count": new_count, "updated_at": _utc_now_iso()})
+            return new_count
 
         return _txn(client.transaction())
 

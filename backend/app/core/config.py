@@ -37,6 +37,11 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("cors_origins", "cors_allow_origins"),
     )
     daily_gemini_cap: int = 200
+    rate_limit_vision_per_hour: int = 10
+    rate_limit_audit_per_hour: int = 20
+    rate_limit_atlas_per_hour: int = 15
+    rate_limit_public_read_per_hour: int = 120
+    trusted_proxy_hops: int = 1
 
     # AI model config (strictly read from .env; never hardcoded)
     gemini_api_key: SecretStr | None = None

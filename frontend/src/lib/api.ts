@@ -507,3 +507,143 @@ export async function searchGnDivisions(
   const data = (await response.json()) as GnSearchResponse;
   return Array.isArray(data.results) ? data.results : [];
 }
+
+export type WorkspaceOrgType = "exporter" | "auditor" | "ngo" | "government";
+
+export interface WorkspaceProfile {
+  tenant_uid: string;
+  org_name: string;
+  org_type: WorkspaceOrgType;
+  role: string;
+  active_rule_packs: string[];
+  enabled_modules: string[];
+  created_at: string;
+}
+
+export interface DailyGeminiQuota {
+  used: number;
+  cap: number;
+  remaining: number;
+}
+
+export interface WorkspaceMeResponse {
+  workspace: WorkspaceProfile;
+  email: string | null;
+  batch_count: number;
+  quota: DailyGeminiQuota | null;
+}
+
+export interface WorkspaceResetResult {
+  deleted_draft_batches: number;
+  preserved_approved_batches: number;
+}
+
+export interface AnnualLedgerEntry {
+  year: number;
+  plot_key: string;
+  total_approved_dry_kg: number;
+  area_ha: number;
+  batch_ids: string[];
+  updated_at: string;
+}
+
+export interface WorkspaceLedgerResponse {
+  tenant_uid: string;
+  year: number;
+  entries: AnnualLedgerEntry[];
+}
+
+export async function bootstrapWorkspace(
+  idToken: string,
+  profile?: { org_name?: string; org_type?: WorkspaceOrgType },
+  signal?: AbortSignal,
+): Promise<WorkspaceMeResponse> {
+  const response = await fetch(`${API_BASE_URL}/workspace/bootstrap`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(profile ?? {}),
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Workspace setup failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as WorkspaceMeResponse;
+}
+
+export async function fetchWorkspaceMe(
+  idToken: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceMeResponse> {
+  const response = await fetch(`${API_BASE_URL}/workspace/me`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      Accept: "application/json",
+    },
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Workspace load failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as WorkspaceMeResponse;
+}
+
+export async function fetchWorkspaceLedger(
+  idToken: string,
+  year?: number,
+  signal?: AbortSignal,
+): Promise<WorkspaceLedgerResponse> {
+  const query = year ? `?year=${encodeURIComponent(String(year))}` : "";
+  const response = await fetch(`${API_BASE_URL}/workspace/ledger${query}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      Accept: "application/json",
+    },
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Annual ledger load failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as WorkspaceLedgerResponse;
+}
+
+export async function resetWorkspaceDrafts(
+  idToken: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceResetResult> {
+  const response = await fetch(`${API_BASE_URL}/workspace/reset`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      Accept: "application/json",
+    },
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Workspace reset failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as WorkspaceResetResult;
+}

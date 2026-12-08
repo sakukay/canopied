@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@geoman-io/leaflet-geoman-free": "2.20.8",
+    "firebase": "13.4.0",
     "leaflet": "1.9.4",
     "lucide-react": "0.511.0",
     "next": "15.5.29",

@@ -13,6 +13,12 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 
 from app.core.config import Settings
+from app.core.rate_limit import (
+    DistributedRateLimiter,
+    RateLimitExceededError,
+    extract_client_ip,
+    raise_rate_limit_http_error,
+)
 from app.domain.gis_index import GISIndex
 from app.domain.remediation import LanguageCode
 from app.services.adk_pipeline import (
@@ -40,6 +46,10 @@ _MULTIPART_FIELD_OVERHEAD_BYTES = 64 * 1024
 
 def _normalize_mime(raw: str | None) -> str:
     return (raw or "").split(";")[0].strip().lower()
+
+
+def _get_rate_limiter(request: Request) -> DistributedRateLimiter | None:
+    return getattr(request.app.state, "rate_limiter", None)
 
 
 class _RamBytesIO(io.BytesIO):
@@ -158,6 +168,8 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
         _bounded_stream(),
         max_file_bytes=max_bytes,
     )
+    rate_limiter = _get_rate_limiter(request)
+    vision_bucket_key: str | None = None
     form: FormData | None = None
     uploaded: UploadFile | None = None
     buf = io.BytesIO()
@@ -227,12 +239,23 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
                 detail="Uploaded file is empty.",
             )
 
+        if rate_limiter is not None:
+            rate_limiter.check_daily_gemini_cap()
+            client_ip = extract_client_ip(request, settings.trusted_proxy_hops)
+            vision_bucket_key, _ = rate_limiter.reserve_hourly_quota(
+                "vision",
+                client_ip,
+                settings.rate_limit_vision_per_hour,
+            )
+
         result = await ai_gateway.extract_document_fields(
             raw_bytes,
             clean_mime,
             language=language,
             legality_tier_hint=legality_tier_hint,
         )
+        if result.degraded and rate_limiter is not None and vision_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(vision_bucket_key)
     except MultiPartException as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -248,11 +271,18 @@ async def intake_document(request: Request) -> DocumentIntakeResult:
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail=str(exc),
         ) from exc
-    except DailyQuotaExceededError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=str(exc),
-        ) from exc
+    except (RateLimitExceededError, DailyQuotaExceededError) as exc:
+        if rate_limiter is not None and vision_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(vision_bucket_key)
+        raise_rate_limit_http_error(exc)
+    except HTTPException:
+        if rate_limiter is not None and vision_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(vision_bucket_key)
+        raise
+    except Exception:
+        if rate_limiter is not None and vision_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(vision_bucket_key)
+        raise
     finally:
         raw_bytes = b""
         buf.seek(0)
@@ -282,6 +312,18 @@ async def get_nearby_reserves(
     radius_km: float = Query(default=15.0, ge=1.0, le=25.0),
 ) -> dict[str, Any]:
     """Return bounded, simplified WDPA reserve polygons near a coordinate for map overlay."""
+    settings: Settings = request.app.state.settings
+    rate_limiter = _get_rate_limiter(request)
+    if rate_limiter is not None:
+        try:
+            rate_limiter.reserve_hourly_quota(
+                "public_read",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_public_read_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
     gis_index: GISIndex | None = getattr(request.app.state, "gis_index", None)
     if gis_index is None:
         return {
@@ -305,6 +347,18 @@ async def search_gn_divisions(
     limit: int = Query(default=8, ge=1, le=10),
 ) -> dict[str, list[dict[str, Any]]]:
     """Read-only village / GN division centroid search for GPS-denied map centering."""
+    settings: Settings = request.app.state.settings
+    rate_limiter = _get_rate_limiter(request)
+    if rate_limiter is not None:
+        try:
+            rate_limiter.reserve_hourly_quota(
+                "public_read",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_public_read_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
     gis_index: GISIndex | None = getattr(request.app.state, "gis_index", None)
     if gis_index is None:
         return {"results": []}
@@ -323,8 +377,35 @@ async def audit_plot(
     payload: PlotPipelineRequest,
 ) -> PlotPipelineResult:
     """Run the 3-level ADK plot compliance pipeline and return locked deterministic result."""
+    settings: Settings = request.app.state.settings
+    rate_limiter = _get_rate_limiter(request)
+    audit_bucket_key: str | None = None
+    if rate_limiter is not None:
+        try:
+            audit_bucket_key, _ = rate_limiter.reserve_hourly_quota(
+                "audit",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_audit_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
     pipeline: PlotAuditPipeline = request.app.state.adk_pipeline
-    return await pipeline.run_audit(payload)
+    try:
+        result = await pipeline.run_audit(payload)
+    except Exception:
+        if rate_limiter is not None and audit_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(audit_bucket_key)
+        raise
+
+    if (
+        rate_limiter is not None
+        and audit_bucket_key is not None
+        and result.satellite is not None
+        and result.satellite.status in {"degraded_timeout", "degraded_error"}
+    ):
+        rate_limiter.refund_hourly_quota(audit_bucket_key)
+    return result
 
 
 @router.post("/audit/stream")
@@ -333,14 +414,39 @@ async def stream_audit_plot(
     payload: PlotPipelineRequest,
 ) -> StreamingResponse:
     """Stream live Level 1 -> Level 2 -> Level 3 ADK trace steps as Server-Sent Events."""
+    settings: Settings = request.app.state.settings
+    rate_limiter = _get_rate_limiter(request)
+    audit_bucket_key: str | None = None
+    if rate_limiter is not None:
+        try:
+            audit_bucket_key, _ = rate_limiter.reserve_hourly_quota(
+                "audit",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_audit_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
     pipeline: PlotAuditPipeline = request.app.state.adk_pipeline
 
     async def _event_stream() -> AsyncIterator[str]:
-        async for item in pipeline.stream_audit(payload):
-            if isinstance(item, TraceStep):
-                yield f"event: trace\ndata: {item.model_dump_json()}\n\n"
-            elif isinstance(item, PlotPipelineResult):
-                yield f"event: result\ndata: {item.model_dump_json()}\n\n"
+        try:
+            async for item in pipeline.stream_audit(payload):
+                if isinstance(item, TraceStep):
+                    yield f"event: trace\ndata: {item.model_dump_json()}\n\n"
+                elif isinstance(item, PlotPipelineResult):
+                    if (
+                        rate_limiter is not None
+                        and audit_bucket_key is not None
+                        and item.satellite is not None
+                        and item.satellite.status in {"degraded_timeout", "degraded_error"}
+                    ):
+                        rate_limiter.refund_hourly_quota(audit_bucket_key)
+                    yield f"event: result\ndata: {item.model_dump_json()}\n\n"
+        except Exception:
+            if rate_limiter is not None and audit_bucket_key is not None:
+                rate_limiter.refund_hourly_quota(audit_bucket_key)
+            raise
 
     return StreamingResponse(
         _event_stream(),

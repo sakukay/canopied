@@ -15,6 +15,7 @@ from app.api.v1.plot import router as plot_router
 from app.api.v1.workspace import router as workspace_router
 from app.core.auth import validate_runtime_security
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import DistributedRateLimiter
 from app.db.firestore_repo import FirestoreRepository, build_firestore_repo
 from app.db.kb_fts import KnowledgeBaseStore
 from app.domain.gis_index import GISIndex
@@ -53,6 +54,7 @@ def create_app(
     )
     resolved_ai_gateway = ai_gateway or AIGateway(resolved_settings, resolved_repo)
     resolved_kb_store = kb_store or KnowledgeBaseStore(resolved_settings.resolved_kb_fts_db_path)
+    resolved_rate_limiter = DistributedRateLimiter(resolved_repo, resolved_settings)
 
     def _build_pipeline(application: FastAPI) -> PlotAuditPipeline:
         return PlotAuditPipeline(
@@ -72,6 +74,7 @@ def create_app(
         application.state.satellite_provider = resolved_satellite_provider
         application.state.ai_gateway = resolved_ai_gateway
         application.state.kb_store = resolved_kb_store
+        application.state.rate_limiter = resolved_rate_limiter
         application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
         if gis_index is not None:
             application.state.gis_index = gis_index
@@ -93,6 +96,7 @@ def create_app(
     application.state.satellite_provider = resolved_satellite_provider
     application.state.ai_gateway = resolved_ai_gateway
     application.state.kb_store = resolved_kb_store
+    application.state.rate_limiter = resolved_rate_limiter
     application.state.rule_pack = load_rule_pack(resolved_settings.rule_pack_path)
     application.state.gis_index = gis_index
     application.state.gis_loaded = gis_index.is_loaded if gis_index is not None else False
