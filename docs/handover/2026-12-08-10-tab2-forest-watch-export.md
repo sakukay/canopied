@@ -36,9 +36,9 @@
   - Wrap `repo.update_batch` / `upsert_plot` inside `sign_off_workspace_batch` in `try/except ImmutableBatchError` (`409`), refund `"audit"` hourly quota on `DuplicateIdempotencyKeyError`, refresh `workspaceBatches` when polling finishes in `SupplyWatchClient.tsx`, and surface inline errors on `onConfirmReplanting` / `onRemoveFromShipment` in `PlotInspectionModal.tsx`.
 
 ## Auto-Decided, Pending Review
-- **Auto-decided, pending review (1A - Issue #10):** Serialized normalized plot GeoJSON into `"geojson_text"` inside Firestore plot documents (`batch_audit_service.py`) and hydrated `"geometry"` in API responses (`workspace.py`) because Cloud Firestore disallows nested arrays inside document fields.
-- **Auto-decided, pending review (2A - Issue #10):** Ran multi-plot background batch audits with `include_ai_explanation=False` (`batch_audit_service.py`) so 20-50 plot batches execute deterministically under bounded GEE concurrency without exhausting `DAILY_GEMINI_CAP`.
-- **Auto-decided, pending review (3A - Issue #10):** Removed default `True` values on `attest_original_permit` and `attest_eudr_compliance` in `BatchSignOffRequest`, added `batch_id`/`plot_id` regex validation, and wrapped `CloudFirestoreRepository.approve_batch` in `@gcf.transactional` (completing Issue #9 `should_fix` items).
+- **Approved (1A - Issue #10):** Serialized normalized plot GeoJSON into `"geojson_text"` inside Firestore plot documents (`batch_audit_service.py`) and hydrated `"geometry"` in API responses (`workspace.py`) because Cloud Firestore disallows nested arrays inside document fields.
+- **Approved (2A - Issue #10):** Ran multi-plot background batch audits with `include_ai_explanation=False` (`batch_audit_service.py`) so 20-50 plot batches execute deterministically under bounded GEE concurrency without exhausting `DAILY_GEMINI_CAP`.
+- **Approved (3A - Issue #10):** Removed default `True` values on `attest_original_permit` and `attest_eudr_compliance` in `BatchSignOffRequest`, added `batch_id`/`plot_id` regex validation, and wrapped `CloudFirestoreRepository.approve_batch` in `@gcf.transactional` (completing Issue #9 `should_fix` items).
 
 ## Proposed Spec / FRD Changes
 - None.
