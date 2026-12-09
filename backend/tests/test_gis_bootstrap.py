@@ -297,7 +297,8 @@ def test_deploy_configs_and_dockerfile_hygiene() -> None:
     assert "AIza" not in apphosting_text
 
     sw_text = (REPO_ROOT / "frontend" / "public" / "sw.js").read_text(encoding="utf-8")
-    assert "forest-check-shell-v2" in sw_text
+    assert "forest-check-shell-v3" in sw_text
+    assert "forest-check-shell-v2" not in sw_text
     assert "forest-check-shell-v1" not in sw_text
     assert "localhost" in sw_text
     assert "127.0.0.1" in sw_text

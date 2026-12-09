@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowsInLineHorizontal,
@@ -13,6 +13,8 @@ import { usePanelSize, type PanelSize } from "./usePanelSize";
 
 export interface PanelProps {
   panelKey?: string;
+  panelRef?: RefObject<HTMLElement | null>;
+  topSlot?: ReactNode;
   tabLabel?: string;
   tabIcon?: ReactNode;
   tabTop?: string;
@@ -28,6 +30,8 @@ export interface PanelProps {
 
 export function Panel({
   panelKey = "panel",
+  panelRef,
+  topSlot,
   tabLabel = "Open panel",
   tabIcon,
   tabTop,
@@ -118,11 +122,13 @@ export function Panel({
   return (
     <>
       <section
+        ref={panelRef}
         className={classes.join(" ")}
         aria-label={ariaLabel}
         aria-hidden={ariaHidden || undefined}
         inert={inert}
       >
+        {topSlot}
         {sizerControls}
         {children}
       </section>

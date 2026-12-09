@@ -72,9 +72,11 @@ function getWatchPadding(): {
     return { paddingTopLeft: [460, 160], paddingBottomRight: [350, 90] };
   }
   if (window.innerWidth <= 760) {
+    const lpEl = document.querySelector(".watch-page .lp");
+    const lpHeight = lpEl ? Math.round(lpEl.getBoundingClientRect().height) || 300 : 300;
     return {
-      paddingTopLeft: [30, 190],
-      paddingBottomRight: [30, Math.round(window.innerHeight * 0.48)],
+      paddingTopLeft: [36, 76],
+      paddingBottomRight: [36, lpHeight + 70],
     };
   }
   const railWide = document.body.classList.contains("rail-wide");

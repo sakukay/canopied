@@ -3,6 +3,7 @@ import { BRAND } from "@/config/brand";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
+    id: "/",
     name: `${BRAND.appName} - Forest-Safe Plot Check`,
     short_name: BRAND.appName,
     description: BRAND.tagline,

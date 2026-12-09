@@ -1,6 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowCounterClockwise,
@@ -21,6 +22,8 @@ import {
   FileArrowDown,
   FileCsv,
   FileText,
+  House,
+  List,
   ListBullets,
   LockSimple,
   MagnifyingGlass,
@@ -35,9 +38,11 @@ import {
   Scan,
   ShieldCheck,
   SidebarSimple,
+  SignOut,
   Siren,
   Stack,
   StackSimple,
+  Translate,
   Trash,
   TreeEvergreen,
   UploadSimple,
@@ -51,12 +56,14 @@ import { IconButton } from "@/components/kit/Button";
 import { Chip } from "@/components/kit/Chip";
 import { CountUpNumber } from "@/components/kit/CountUpNumber";
 import { DialogModal } from "@/components/kit/DialogModal";
+import { LogoMark } from "@/components/kit/LogoMark";
 import { Panel } from "@/components/kit/Panel";
 import { usePanelSize } from "@/components/kit/usePanelSize";
 import { PopoverMenu } from "@/components/kit/PopoverMenu";
 import { SegmentedControl } from "@/components/kit/SegmentedControl";
 import { StatusBanner } from "@/components/kit/StatusBanner";
 import { useToast } from "@/components/kit/ToastProvider";
+import { BottomSheetHandle, useBottomSheet } from "@/components/kit/useBottomSheet";
 import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
 import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
 import {
@@ -303,7 +310,7 @@ function maskOfflineOwnerPii(raw: string): string {
 }
 
 export default function ForestWatchClient() {
-  const { lang, messages } = useLanguage();
+  const { lang, setLang, languages, messages } = useLanguage();
   const wm = messages.watch;
   const { showToast } = useToast();
   const { size: lpSize, setSize: setLpSize, restore: restoreLp } = usePanelSize("watch-list");
@@ -338,9 +345,15 @@ export default function ForestWatchClient() {
 
   const [groupMenuOpen, setGroupMenuOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [moreMenuSource, setMoreMenuSource] = useState<"map" | "work">("map");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileLangMenuOpen, setMobileLangMenuOpen] = useState(false);
+  const [isPhoneViewport, setIsPhoneViewport] = useState(false);
   const groupBtnRef = useRef<HTMLButtonElement | null>(null);
   const moreBtnMapRef = useRef<HTMLButtonElement | null>(null);
   const moreBtnWorkRef = useRef<HTMLButtonElement | null>(null);
+  const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lpPanelRef = useRef<HTMLElement | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadFirstVisit, setUploadFirstVisit] = useState(false);
@@ -381,7 +394,42 @@ export default function ForestWatchClient() {
 
   const mapHandleRef = useRef<WatchMapHandle | null>(null);
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const selectedPlotIdRef = useRef<string | null>(null);
+  selectedPlotIdRef.current = selectedPlotId;
+
+  const isAuthenticated = Boolean(authUser);
+
+  const lpSheet = useBottomSheet({
+    panelRef: lpPanelRef,
+    active: isAuthenticated,
+    start: 1,
+    snaps: () => {
+      const top = 56;
+      const nav = 58;
+      return [
+        134,
+        Math.round((window.innerHeight - top - nav) * 0.5),
+        window.innerHeight - top - nav - 6,
+      ];
+    },
+    onChange: (_idx, height) => {
+      if (typeof window === "undefined") return;
+      if (window.innerWidth <= 760) {
+        document.documentElement.style.setProperty("--watch-sheet", `${height}px`);
+        if (!selectedPlotIdRef.current) {
+          if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
+          fitTimerRef.current = setTimeout(() => {
+            mapHandleRef.current?.fitPlots();
+          }, 380);
+        }
+      } else {
+        document.documentElement.style.removeProperty("--watch-sheet");
+      }
+    },
+    dragAriaLabel: messages.common.dragToResize,
+  });
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current) {
@@ -395,8 +443,24 @@ export default function ForestWatchClient() {
     return () => {
       mountedRef.current = false;
       stopPolling();
+      if (fitTimerRef.current) {
+        clearTimeout(fitTimerRef.current);
+        fitTimerRef.current = null;
+      }
+      if (typeof document !== "undefined") {
+        document.documentElement.style.removeProperty("--watch-sheet");
+      }
     };
   }, [stopPolling]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width:760px)");
+    const sync = () => setIsPhoneViewport(mq.matches);
+    sync();
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -423,14 +487,13 @@ export default function ForestWatchClient() {
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const isAuthenticated = Boolean(authUser);
     document.body.classList.toggle("app", isAuthenticated);
     document.body.classList.toggle("work", isAuthenticated && activeView !== "map");
     document.body.classList.toggle("approved", isAuthenticated && Boolean(isLocked));
     return () => {
       document.body.classList.remove("app", "work", "approved");
     };
-  }, [authUser, activeView, isLocked]);
+  }, [isAuthenticated, activeView, isLocked]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -697,6 +760,9 @@ export default function ForestWatchClient() {
     setLeftMode("detail");
     setActiveView("map");
     restoreLp();
+    if (typeof window !== "undefined" && window.innerWidth <= 760 && lpSheet.idx === 0) {
+      lpSheet.set(1);
+    }
     window.setTimeout(() => {
       mapHandleRef.current?.flyToPlot(plot.id);
     }, 60);
@@ -725,6 +791,9 @@ export default function ForestWatchClient() {
     setDraftEstimatedHa(null);
     setAddedRelayCount(0);
     restoreLp();
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
+      lpSheet.set(1);
+    }
   }
 
   function openUploadModal(first = false) {
@@ -1474,7 +1543,9 @@ export default function ForestWatchClient() {
   ];
 
   const currentMoreAnchor =
-    activeView === "map" ? moreBtnMapRef : moreBtnWorkRef;
+    moreMenuSource === "map" && !isPhoneViewport && activeView === "map"
+      ? moreBtnMapRef
+      : moreBtnWorkRef;
 
   const groupSwitcherList = workspaceBatches.length > 0
     ? workspaceBatches
@@ -1520,9 +1591,10 @@ export default function ForestWatchClient() {
           email: authUser.email || "",
         }}
         onSignOut={() => void signOutUser()}
+        hideMobileTools
       />
 
-      {/* Shared top-left group bar */}
+      {/* Shared top-left group bar / 56px dark glass phone top bar */}
       <header className="batch-head" aria-label="Active group">
         <div className="chips">
           <span className="chip">
@@ -1565,6 +1637,14 @@ export default function ForestWatchClient() {
         </div>
 
         <div className="brow">
+          <Link
+            href="/"
+            className="monly shrink-0"
+            id="mLogo"
+            aria-label={`${BRAND.appName} home`}
+          >
+            <LogoMark />
+          </Link>
           <button
             ref={groupBtnRef}
             type="button"
@@ -1582,12 +1662,43 @@ export default function ForestWatchClient() {
           <button
             ref={moreBtnWorkRef}
             type="button"
+            id="gMore2"
             className="icon-btn sm gl wonly"
             aria-label="More group actions"
             title="More group actions"
-            onClick={() => setMoreMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setMoreMenuSource("work");
+              setMoreMenuOpen((prev) => !prev);
+            }}
           >
             <DotsThree size={18} weight="regular" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-lime btn-sm monly"
+            id="mAdd"
+            aria-label={wm.addPlotBtn}
+            disabled={isLocked}
+            onClick={openAddPlotMode}
+          >
+            <Plus size={15} weight="regular" aria-hidden="true" />
+            <span>{wm.addShortBtn}</span>
+          </button>
+
+          <button
+            ref={mobileMenuBtnRef}
+            type="button"
+            className="icon-btn sm gl monly"
+            id="mMenuH"
+            aria-label={messages.rail.openMenu}
+            aria-expanded={mobileMenuOpen}
+            onClick={() => {
+              setMobileLangMenuOpen(false);
+              setMobileMenuOpen((prev) => !prev);
+            }}
+          >
+            <List size={18} weight="regular" aria-hidden="true" />
           </button>
         </div>
 
@@ -1626,7 +1737,10 @@ export default function ForestWatchClient() {
             className="icon-btn sm gl"
             aria-label="More group actions"
             title="More group actions"
-            onClick={() => setMoreMenuOpen((prev) => !prev)}
+            onClick={() => {
+              setMoreMenuSource("map");
+              setMoreMenuOpen((prev) => !prev);
+            }}
           >
             <DotsThree size={18} weight="regular" aria-hidden="true" />
           </button>
@@ -1698,6 +1812,109 @@ export default function ForestWatchClient() {
       </PopoverMenu>
 
       <PopoverMenu
+        open={mobileMenuOpen}
+        anchorRef={mobileMenuBtnRef}
+        onClose={() => setMobileMenuOpen(false)}
+        side="bottom-right"
+        ariaLabel={messages.rail.mobileNav}
+      >
+        <div className="mh">{orgName}</div>
+        <Link href="/" role="menuitem" onClick={() => setMobileMenuOpen(false)}>
+          <House size={17} weight="light" aria-hidden="true" />
+          <span>{messages.common.home}</span>
+        </Link>
+        <Link href="/check" role="menuitem" onClick={() => setMobileMenuOpen(false)}>
+          <MapPinArea size={17} weight="light" aria-hidden="true" />
+          <span>{messages.nav.plotCheck}</span>
+        </Link>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setActiveView("map");
+            setLeftMode("list");
+            lpSheet.set(1);
+            showToast(
+              displayedAlerts.length > 0
+                ? `${displayedAlerts.length} forest alert(s) shown in the plot list`
+                : "No alerts in this group",
+              "info",
+            );
+          }}
+        >
+          <Siren size={17} weight="light" aria-hidden="true" />
+          <span>{wm.alertsTitle}</span>
+        </button>
+        <Link href="/how-it-works" role="menuitem" onClick={() => setMobileMenuOpen(false)}>
+          <BookOpenText size={17} weight="light" aria-hidden="true" />
+          <span>{messages.nav.howItWorks}</span>
+        </Link>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setMobileLangMenuOpen(true);
+          }}
+        >
+          <Translate size={17} weight="light" aria-hidden="true" />
+          <span>{messages.common.language}</span>
+        </button>
+        <div className="divider my-1.5" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            void signOutUser();
+          }}
+        >
+          <SignOut size={17} weight="light" aria-hidden="true" />
+          <span>{messages.rail.signOut}</span>
+        </button>
+      </PopoverMenu>
+
+      <PopoverMenu
+        open={mobileLangMenuOpen}
+        anchorRef={mobileMenuBtnRef}
+        onClose={() => setMobileLangMenuOpen(false)}
+        side="bottom-right"
+        ariaLabel={messages.site.header.selectLanguage}
+      >
+        <div className="mh">{messages.common.language}</div>
+        {languages.map((option) => {
+          const active = option.code === lang;
+          return (
+            <button
+              key={option.code}
+              type="button"
+              role="menuitemradio"
+              aria-checked={active}
+              className={active ? "on-lang" : undefined}
+              onClick={() => {
+                setLang(option.code);
+                setMobileLangMenuOpen(false);
+                showToast(
+                  interpolate(messages.common.languageChanged, {
+                    label: option.label,
+                  }),
+                  "translate",
+                );
+              }}
+            >
+              {active ? (
+                <Check size={17} weight="light" aria-hidden="true" />
+              ) : (
+                <Translate size={17} weight="light" aria-hidden="true" />
+              )}
+              <span>{option.label}</span>
+            </button>
+          );
+        })}
+      </PopoverMenu>
+
+      <PopoverMenu
         open={moreMenuOpen}
         anchorRef={currentMoreAnchor}
         onClose={() => setMoreMenuOpen(false)}
@@ -1705,7 +1922,7 @@ export default function ForestWatchClient() {
         ariaLabel="More group actions"
       >
         <div className="mh">{batch?.batchLabel || "Group actions"}</div>
-        {activeView !== "map" && !isLocked ? (
+        {(activeView !== "map" || isPhoneViewport) && !isLocked ? (
           <>
             <button
               type="button"
@@ -1871,9 +2088,69 @@ export default function ForestWatchClient() {
         </IconButton>
       </div>
 
+      {/* Phone 4-tab bottom navigation (replaces rail + view tabs) */}
+      <nav className="mnav" id="mnav" aria-label="Views">
+        <button
+          type="button"
+          data-v="map"
+          aria-current={activeView === "map" ? "page" : undefined}
+          onClick={() => setActiveView("map")}
+        >
+          <span className="mi">
+            <MapTrifold size={21} weight="light" aria-hidden="true" />
+          </span>
+          <span>{wm.navMapShort}</span>
+        </button>
+        <button
+          type="button"
+          data-v="volume"
+          aria-current={activeView === "volume" ? "page" : undefined}
+          onClick={() => {
+            closeAddPlotMode();
+            setActiveView("volume");
+          }}
+        >
+          <span className="mi">
+            <Scales size={21} weight="light" aria-hidden="true" />
+          </span>
+          <span>{wm.navVolumeShort}</span>
+        </button>
+        <button
+          type="button"
+          data-v="export"
+          aria-current={activeView === "export" ? "page" : undefined}
+          onClick={() => {
+            closeAddPlotMode();
+            setActiveView("export");
+          }}
+        >
+          <span className="mi">
+            <Export size={21} weight="light" aria-hidden="true" />
+            {flaggedCount > 0 && !isLocked ? (
+              <b className="nb" id="mFlag">
+                {flaggedCount}
+              </b>
+            ) : null}
+          </span>
+          <span>{wm.navExportShort}</span>
+        </button>
+        <button
+          type="button"
+          data-a="atlas"
+          onClick={() => setAssistantOpen((prev) => !prev)}
+        >
+          <span className="mi">
+            <AssistantOrb size="sm" customPx={24} state={assistantOrbState} />
+          </span>
+          <span>{BRAND.assistantName}</span>
+        </button>
+      </nav>
+
       {/* Left 3-size Plots / Detail / Add-Plot Panel */}
       <Panel
         panelKey="watch-list"
+        panelRef={lpPanelRef}
+        topSlot={<BottomSheetHandle controller={lpSheet} />}
         tabLabel="Plots"
         tabIcon={<ListBullets size={17} weight="light" aria-hidden="true" />}
         tabTop="154px"

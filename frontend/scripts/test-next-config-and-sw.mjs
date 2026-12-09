@@ -346,23 +346,28 @@ test("loadPublicRootEnv ignores malformed, array, or null FIREBASE_WEBAPP_CONFIG
   }
 });
 
-test("sw.js uses v2 cache, precaches on non-local install, and purges v1 on activate", async () => {
+test("sw.js uses v3 cache, precaches fonts and icons on non-local install, and purges v2 on activate", async () => {
   const sw = createSwSandbox({ hostname: "app.example.com", origin: "https://app.example.com" });
-  assert.equal(sw.cacheName, "forest-check-shell-v2");
+  assert.equal(sw.cacheName, "forest-check-shell-v3");
 
-  sw.seedCache("forest-check-shell-v1", { "/_next/static/old.js": { body: "stale" } });
+  sw.seedCache("forest-check-shell-v2", { "/_next/static/old.js": { body: "stale" } });
   await sw.dispatchLifecycle("install");
   assert.equal(sw.skipWaitingCalled, true);
-  assert.equal(sw.cacheStores.has("forest-check-shell-v2"), true);
-  const v2Store = sw.cacheStores.get("forest-check-shell-v2");
+  assert.equal(sw.cacheStores.has("forest-check-shell-v3"), true);
+  const v3Store = sw.cacheStores.get("forest-check-shell-v3");
   for (const url of sw.precacheUrls) {
-    assert.equal(v2Store.has(url), true, `Missing precached URL ${url}`);
+    assert.equal(v3Store.has(url), true, `Missing precached URL ${url}`);
   }
+  assert.equal(v3Store.has("/fonts/geist-latin-wght-normal.woff2"), true);
+  assert.equal(v3Store.has("/fonts/noto-sans-sinhala-sinhala-400-normal.woff2"), true);
+  assert.equal(v3Store.has("/fonts/noto-sans-tamil-tamil-400-normal.woff2"), true);
+  assert.equal(v3Store.has("/icons/icon-192-maskable.png"), true);
+  assert.equal(v3Store.has("/icons/icon-512-maskable.png"), true);
 
   await sw.dispatchLifecycle("activate");
   assert.equal(sw.clientsClaimCalled, true);
-  assert.equal(sw.cacheStores.has("forest-check-shell-v1"), false);
-  assert.equal(sw.cacheStores.has("forest-check-shell-v2"), true);
+  assert.equal(sw.cacheStores.has("forest-check-shell-v2"), false);
+  assert.equal(sw.cacheStores.has("forest-check-shell-v3"), true);
 });
 
 test("sw.js serves network-first online and falls back to cache offline on non-local origin", async () => {
@@ -372,6 +377,8 @@ test("sw.js serves network-first online and falls back to cache offline on non-l
   for (const assetPath of [
     "/_next/static/chunks/app.js",
     "/icons/icon-192.png",
+    "/fonts/geist-latin-wght-normal.woff2",
+    "/img/basemap.jpg",
     "/manifest.webmanifest",
     "/apple-touch-icon.png",
   ]) {
@@ -439,17 +446,17 @@ test("sw.js skips precache, purges v1, and bypasses fetches on localhost and 127
   for (const localHost of ["localhost", "127.0.0.1"]) {
     const origin = `http://${localHost}:3000`;
     const sw = createSwSandbox({ hostname: localHost, origin });
-    sw.seedCache("forest-check-shell-v1", { "/_next/static/chunks/webpack.js": { body: "stale" } });
-    sw.seedCache("forest-check-shell-v2", { "/check": { body: "old-local" } });
+    sw.seedCache("forest-check-shell-v2", { "/_next/static/chunks/webpack.js": { body: "stale" } });
+    sw.seedCache("forest-check-shell-v3", { "/check": { body: "old-local" } });
 
     await sw.dispatchLifecycle("install");
     assert.equal(sw.skipWaitingCalled, true);
-    assert.equal(sw.cacheStores.get("forest-check-shell-v2").size, 1);
+    assert.equal(sw.cacheStores.get("forest-check-shell-v3").size, 1);
 
     await sw.dispatchLifecycle("activate");
     assert.equal(sw.clientsClaimCalled, true);
-    assert.equal(sw.cacheStores.has("forest-check-shell-v1"), false);
     assert.equal(sw.cacheStores.has("forest-check-shell-v2"), false);
+    assert.equal(sw.cacheStores.has("forest-check-shell-v3"), false);
 
     for (const bypassPath of [
       "/_next/static/chunks/webpack.js",

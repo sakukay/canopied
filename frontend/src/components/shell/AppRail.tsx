@@ -59,6 +59,7 @@ export interface AppRailProps {
   user?: AppRailUser | null;
   signInHref?: string;
   onSignOut?: () => void;
+  hideMobileTools?: boolean;
 }
 
 function readRailOpen(): boolean {
@@ -90,6 +91,7 @@ export function AppRail({
   user = null,
   signInHref = "/signin",
   onSignOut,
+  hideMobileTools = false,
 }: AppRailProps) {
   const [railOpen, setRailOpen] = useState(false);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
@@ -321,28 +323,30 @@ export function AppRail({
       </aside>
 
       {/* Mobile top-right triggers below 760px */}
-      <div className="tr-tools m-only">
-        {showAssistantSlot ? (
+      {!hideMobileTools ? (
+        <div className="tr-tools m-only">
+          {showAssistantSlot ? (
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={BRAND.assistantName}
+              onClick={onOpenAssistant}
+            >
+              <AssistantOrb size="sm" customPx={28} state={assistantState} />
+            </button>
+          ) : null}
           <button
+            ref={mobileMenuBtnRef}
             type="button"
             className="icon-btn"
-            aria-label={BRAND.assistantName}
-            onClick={onOpenAssistant}
+            aria-label={rl.openMenu}
+            aria-expanded={mobileMenuOpen}
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
           >
-            <AssistantOrb size="sm" customPx={28} state={assistantState} />
+            <List size={20} weight="light" aria-hidden="true" />
           </button>
-        ) : null}
-        <button
-          ref={mobileMenuBtnRef}
-          type="button"
-          className="icon-btn"
-          aria-label={rl.openMenu}
-          aria-expanded={mobileMenuOpen}
-          onClick={() => setMobileMenuOpen((prev) => !prev)}
-        >
-          <List size={20} weight="light" aria-hidden="true" />
-        </button>
-      </div>
+        </div>
+      ) : null}
 
       <PopoverMenu
         open={langMenuOpen}
@@ -422,72 +426,74 @@ export function AppRail({
         </button>
       </PopoverMenu>
 
-      <PopoverMenu
-        open={mobileMenuOpen}
-        anchorRef={mobileMenuBtnRef}
-        onClose={() => setMobileMenuOpen(false)}
-        side="bottom-right"
-        ariaLabel={rl.mobileNav}
-      >
-        <div className="mh">{BRAND.appName}</div>
-        {[...mainItems, ...lowerItems].map((item) =>
-          item.href ? (
-            <Link
-              key={item.id}
-              href={item.href}
-              role="menuitem"
-              onClick={() => setMobileMenuOpen(false)}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </Link>
-          ) : (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMobileMenuOpen(false);
-                item.onClick?.();
-              }}
-            >
-              {item.icon}
-              <span>{item.label}</span>
-            </button>
-          ),
-        )}
-        {showLanguageItem ? (
-          <>
-            <div className="mh">{messages.common.language}</div>
-            {languages.map((option) => (
+      {!hideMobileTools ? (
+        <PopoverMenu
+          open={mobileMenuOpen}
+          anchorRef={mobileMenuBtnRef}
+          onClose={() => setMobileMenuOpen(false)}
+          side="bottom-right"
+          ariaLabel={rl.mobileNav}
+        >
+          <div className="mh">{BRAND.appName}</div>
+          {[...mainItems, ...lowerItems].map((item) =>
+            item.href ? (
+              <Link
+                key={item.id}
+                href={item.href}
+                role="menuitem"
+                onClick={() => setMobileMenuOpen(false)}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </Link>
+            ) : (
               <button
-                key={option.code}
+                key={item.id}
                 type="button"
-                role="menuitemradio"
-                aria-checked={option.code === lang}
-                className={option.code === lang ? "on-lang" : undefined}
+                role="menuitem"
                 onClick={() => {
-                  setLang(option.code);
                   setMobileMenuOpen(false);
-                  showToast(
-                    interpolate(messages.common.languageChanged, {
-                      label: option.label,
-                    }),
-                    "translate",
-                  );
+                  item.onClick?.();
                 }}
               >
-                {option.code === lang ? (
-                  <Check size={17} weight="light" aria-hidden="true" />
-                ) : (
-                  <Info size={17} weight="light" aria-hidden="true" />
-                )}
-                <span>{option.label}</span>
+                {item.icon}
+                <span>{item.label}</span>
               </button>
-            ))}
-          </>
-        ) : null}
-      </PopoverMenu>
+            ),
+          )}
+          {showLanguageItem ? (
+            <>
+              <div className="mh">{messages.common.language}</div>
+              {languages.map((option) => (
+                <button
+                  key={option.code}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={option.code === lang}
+                  className={option.code === lang ? "on-lang" : undefined}
+                  onClick={() => {
+                    setLang(option.code);
+                    setMobileMenuOpen(false);
+                    showToast(
+                      interpolate(messages.common.languageChanged, {
+                        label: option.label,
+                      }),
+                      "translate",
+                    );
+                  }}
+                >
+                  {option.code === lang ? (
+                    <Check size={17} weight="light" aria-hidden="true" />
+                  ) : (
+                    <Info size={17} weight="light" aria-hidden="true" />
+                  )}
+                  <span>{option.label}</span>
+                </button>
+              ))}
+            </>
+          ) : null}
+        </PopoverMenu>
+      ) : null}
     </>
   );
 }

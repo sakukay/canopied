@@ -11,4 +11,12 @@ export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } fr
 export { StatusBanner, type StatusBannerProps, type StatusBannerTone } from "./StatusBanner";
 export { Tile, type TileProps } from "./Tile";
 export { ToastProvider, useToast, type ToastIcon } from "./ToastProvider";
+export {
+  BottomSheetHandle,
+  useBottomSheet,
+  type BottomSheetController,
+  type BottomSheetHandleProps,
+  type BottomSheetSnapName,
+  type UseBottomSheetOptions,
+} from "./useBottomSheet";
 export { usePanelSize, type PanelSize } from "./usePanelSize";

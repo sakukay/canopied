@@ -133,29 +133,35 @@
   .vert{width:12px;height:12px;border-radius:50%;background:var(--lime);box-shadow:0 0 0 3px rgba(14,27,20,.6)}
   .pinm{width:30px;height:30px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:var(--lime);box-shadow:0 6px 14px rgba(0,0,0,.45),inset 0 0 0 7px var(--forest)}
   .modal.enlarge .panel{width:min(900px,calc(100vw - 32px));padding:16px}
-  .topl{display:none}
+  .mbar{display:none}
 
   @media (max-width:760px){
-    .topl{position:fixed;z-index:25;top:14px;left:14px;display:flex;gap:8px;align-items:center}
+    .mbar{display:flex;align-items:center;gap:8px;position:fixed;z-index:26;top:0;left:0;right:0;padding:calc(8px + env(safe-area-inset-top)) 10px 8px;background:linear-gradient(180deg,rgba(8,20,13,.9),rgba(8,20,13,.62));backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+    .mbar .logo-mark{width:36px;height:36px;border-radius:11px;flex:none}
+    .mbar .logo-mark svg{width:22px;height:22px}
+    .mbar .mt{color:#fff;font-size:16px;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+    .mbar .icon-btn{width:36px;height:36px;flex:none;background:rgba(255,255,255,.16);color:#fff;box-shadow:none;border:0}
     .wz{left:0;right:0;top:auto;bottom:0;width:100%;height:58dvh;border-radius:26px 26px 0 0;transition:height var(--t-slow) var(--ease-out)}
-    .wz .grab{display:block}
-    .wz.tall{height:88dvh}
-    .wz.draw-compact{height:34dvh}
-    .wz-head{padding:8px 14px 10px}
+    .wz-head{padding:0 14px 10px}
     .wz-title{display:none}
-    .stp{padding:0 8px;font-size:12px;gap:6px}
+    .stp{height:36px;padding:0 8px;font-size:12px;gap:6px}
     .wz-body{padding:14px}
+    .wz-body .q{font-size:18px}
     .wz-foot{padding:10px 14px calc(12px + env(safe-area-inset-bottom))}
-    .mtools{top:auto;transform:none;bottom:calc(58dvh + 12px);right:12px}
+    .mtools{top:auto;transform:none;bottom:calc(var(--sheet,58dvh) + 12px);right:12px;transition:bottom .36s cubic-bezier(.22,1,.36,1)}
     .mtools .grp:last-child{display:none}
-    .drawhint{margin-left:0;top:70px;max-width:calc(100vw - 24px)}
+    .mtools .grp{grid-auto-flow:column}
+    .mtools .grp button{width:42px;height:42px;font-size:19px}
+    .drawhint{margin-left:0;top:64px;max-width:calc(100vw - 24px)}
     .saved{left:0;right:0;top:auto;bottom:0;width:100%;height:80dvh;border-radius:26px 26px 0 0;transform:translateY(105%)}
     .saved.on{transform:none}
     .saved .grab{display:block}
-    .leaflet-bottom{bottom:calc(58dvh + 6px)!important;left:12px!important;right:auto!important;max-width:calc(100vw - 80px)}
+    .leaflet-bottom{bottom:calc(var(--sheet,58dvh) + 6px)!important;left:12px!important;right:auto!important;max-width:calc(100vw - 200px);transition:bottom .36s cubic-bezier(.22,1,.36,1),opacity var(--t-fast)}
     .leaflet-control-attribution{border-radius:8px!important}
-    body:has(.wz.draw-compact) .mtools{bottom:calc(34dvh + 12px)}
-    body:has(.wz.draw-compact) .leaflet-bottom{bottom:calc(34dvh + 6px)!important}
+    body:has(.wz[data-snap=full]) .mtools,
+    body:has(.wz[data-snap=full]) .leaflet-bottom,
+    body:has(.saved.on) .mtools,
+    body:has(.saved.on) .leaflet-bottom{opacity:0;pointer-events:none}
   }
 }
 

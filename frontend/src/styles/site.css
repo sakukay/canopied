@@ -115,8 +115,8 @@
   .fact h3{margin:0;font-size:19px;letter-spacing:-.02em;font-weight:650}
   .fact p{margin:0;color:var(--muted);font-size:15px;line-height:1.6}
   .deadline{display:flex;gap:28px;align-items:flex-end;justify-content:space-between;flex-wrap:wrap}
-  .deadline .d{font-size:clamp(56px,9vw,120px);font-weight:680;letter-spacing:-.05em;line-height:.9}
-  .deadline .d small{display:block;font-size:16px;letter-spacing:0;font-weight:560;color:rgba(255,255,255,.6);margin-top:12px}
+  .deadline .d{font-size:clamp(56px,9vw,120px);font-weight:680;letter-spacing:-.05em;line-height:.95}
+  .deadline .d small{display:block;font-size:16px;letter-spacing:0;line-height:1.4;font-weight:500;color:rgba(255,255,255,.6);margin-top:14px}
   .grow-veil{position:fixed;z-index:200;border-radius:36px;background:#132219 url(/img/basemap.jpg) 38% 52%/1600px;pointer-events:none}
   @media (max-width:860px){.doors,.facts{grid-template-columns:1fr}.door{min-height:0}.fs{display:none}.fv{width:auto;right:5%}}
   @media (max-width:560px){.fa span.t{display:none}}
@@ -233,6 +233,36 @@
   .site-contact .cc ul{margin:0;padding-left:20px;display:grid;gap:6px;opacity:.9}
   .site-contact .mail{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:center;margin-top:28px}
   @media (max-width:760px){.site-contact .cc{grid-template-columns:1fr}}
+
+  /* phone type scale: headings fit the width, pills wrap neatly */
+  @media (max-width:760px){
+    .h-xl,.site h1.h-xl{font-size:clamp(28px,8.2vw,38px)!important;line-height:1.08}
+    .h-l,.site h2.h-l{font-size:clamp(24px,6.6vw,30px)!important}
+    .lead{font-size:15.5px!important;line-height:1.6}
+    .eyebrow-pill{height:auto;min-height:30px;padding:6px 12px;font-size:12px;line-height:1.35;text-align:left}
+    .statement{font-size:clamp(22px,6.4vw,28px)!important}
+    .wrap{padding-left:16px;padding-right:16px}
+    .band{padding-top:48px;padding-bottom:48px}
+  }
+  @media (max-width:380px){.btn-lg{--h:48px;padding:0 18px}}
+
+  /* phone: roomier cards, aligned icon lists, one-row button pairs */
+  @media (max-width:760px){
+    .door,.ac,.colc,.lane,.cc article,.limits,.slide,.orbstage{padding:20px 18px!important;border-radius:24px!important}
+    .si{grid-template-columns:32px 1fr!important;gap:10px!important;padding:12px!important;border-radius:14px!important}
+    .si .n{width:32px!important;height:32px!important;font-size:14px}
+    .nv,.sc4{padding:14px!important;border-radius:18px!important}
+    .door ul{gap:10px}
+    .door li{display:grid!important;grid-template-columns:22px 1fr;gap:10px;align-items:start!important;font-size:14.5px;line-height:1.45}
+    .door li > i,.door li > svg{font-size:20px;line-height:1;margin-top:1px;justify-self:center}
+    .cta{padding:20px 18px!important;border-radius:24px!important;display:grid;gap:14px}
+    .cta > div{display:grid!important;grid-template-columns:1fr 1fr;gap:8px}
+    .cta .btn,.btns.one-row .btn{width:100%;justify-content:center;padding:0 10px;font-size:14px;--h:46px}
+    .deadline .d small{font-size:14px;margin-top:10px}
+    .deadline p{margin-top:16px}
+    .btns.one-row{display:grid!important;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+    .btns.one-row .bi{display:none}
+  }
 }
 
 @keyframes drawin{to{stroke-dashoffset:0}}

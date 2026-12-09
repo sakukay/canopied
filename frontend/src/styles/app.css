@@ -151,6 +151,20 @@
   .ptab i{font-size:18px}
   body.rail-wide .ptab{left:268px}
   @media (max-width:760px){.psz,.ptab{display:none!important}}
+  @media (max-width:760px){
+    .at-hello{font-size:24px}
+    .atlas .orb.md{--s:56px}
+    .composer textarea{font-size:16px}
+  }
+
+  /* phone bottom sheet handle */
+  .sh-handle{display:none}
+  @media (max-width:760px){
+    .sh-handle{display:grid;place-items:center;height:22px;flex:none;cursor:grab;touch-action:none}
+    .sh-handle span{width:40px;height:5px;border-radius:3px;background:#D3D9D2}
+    .sh-handle:active{cursor:grabbing}
+    ::-webkit-scrollbar{width:0;height:0}
+  }
 }
 
 @keyframes msg-in{from{opacity:0;transform:translateY(8px)}}
