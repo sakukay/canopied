@@ -423,3 +423,13 @@ export function searchOfflineVillages(query: string, limit = 8): GnCentroid[] {
       v.district.toLowerCase().includes(q),
   ).slice(0, clamped);
 }
+
+export function computePaddedPixelOffset(
+  paddingTopLeft: [number, number],
+  paddingBottomRight: [number, number],
+): { dx: number; dy: number } {
+  return {
+    dx: (paddingBottomRight[0] - paddingTopLeft[0]) / 2,
+    dy: (paddingBottomRight[1] - paddingTopLeft[1]) / 2,
+  };
+}

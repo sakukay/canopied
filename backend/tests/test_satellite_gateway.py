@@ -21,6 +21,7 @@ from app.services.satellite_gateway import (
     GEESatelliteProvider,
     SatelliteCheckResult,
     SatelliteProvider,
+    _fetch_thumbnail_as_data_uri,
     build_satellite_provider,
     normalize_geojson_geometry,
 )
@@ -318,11 +319,13 @@ def test_gee_provider_live_flow_radd_empty_and_populated_and_deadline() -> None:
         s2_2020_valid_frac=0.90,
         s2_2026_valid_frac=0.86,
     )
+    sample_jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64
     provider_empty = GEESatelliteProvider(
         settings=settings,
         repo=repo,
         ee_module=fake_ee_empty,
         reference_date_fn=lambda: date(2026, 12, 7),
+        thumb_fetcher=lambda _url, _timeout: (sample_jpeg, "image/jpeg"),
     )
     res_clean = asyncio.run(provider_empty.check_plot(KALUTARA_POINT, declared_area_ha=0.8))
     assert res_clean.status == "ok"
@@ -330,8 +333,10 @@ def test_gee_provider_live_flow_radd_empty_and_populated_and_deadline() -> None:
     assert res_clean.post_2020_loss_ha == 0.0
     assert res_clean.radd_coverage_available is False
     assert res_clean.radd_alert_count == 0
-    assert res_clean.thumb_2020_url and res_clean.thumb_2020_url.startswith("https://")
-    assert res_clean.thumb_2026_url and res_clean.thumb_2026_url.startswith("https://")
+    assert res_clean.thumb_2020_url and res_clean.thumb_2020_url.startswith("data:image/jpeg;base64,")
+    assert res_clean.thumb_2026_url and res_clean.thumb_2026_url.startswith("data:image/jpeg;base64,")
+    assert state_empty["thumb_calls"][0]["params"]["dimensions"] == 256
+    assert state_empty["thumb_calls"][0]["params"]["format"] == "jpg"
     assert res_clean.window_2020 == "2020-07-01..2020-12-31"
     assert res_clean.window_2026 == "2026-06-07..2026-12-07"
     assert res_clean.cloud_pct_2020 == 10.0
@@ -367,7 +372,13 @@ def test_firestore_cache_schema_l1_l2_under_50ms_ttl_and_bypass() -> None:
     settings = Settings(_env_file=None, environment="test", auth_mode="test")
     fake_ee, state = _make_fake_ee(jrc_fraction=0.0, s2_2020_valid_frac=0.91, s2_2026_valid_frac=0.89)
 
-    provider_1 = GEESatelliteProvider(settings=settings, repo=repo, ee_module=fake_ee)
+    sample_jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64
+    provider_1 = GEESatelliteProvider(
+        settings=settings,
+        repo=repo,
+        ee_module=fake_ee,
+        thumb_fetcher=lambda _url, _timeout: (sample_jpeg, "image/jpeg"),
+    )
     first = asyncio.run(provider_1.check_plot(KALUTARA_POLYGON))
     assert first.cache_hit is False
     assert state["get_info_calls"] == 1
@@ -631,3 +642,56 @@ def test_malformed_coords_point_cache_key_isolation_and_default_concurrency() ->
     items = [(f"p{i}", {"type": "Point", "coordinates": [80.1 + i * 0.001, 6.5]}) for i in range(8)]
     asyncio.run(provider.check_plots_batch(items, max_concurrency=12))
     assert peak <= 3
+
+
+def test_thumbnail_inline_base64_conversion_size_cap_and_error_fallback() -> None:
+    sample_jpeg = b"\xff\xd8\xff\xe0" + b"\xab" * 48
+    uri = _fetch_thumbnail_as_data_uri(
+        "https://earthengine.googleapis.com/v1/projects/test/thumbnails/1",
+        fetcher=lambda _url, _timeout: (sample_jpeg, "image/jpeg"),
+    )
+    assert uri is not None and uri.startswith("data:image/jpeg;base64,")
+
+    # Size cap exceeded (> max_bytes) falls back cleanly to None
+    oversized = _fetch_thumbnail_as_data_uri(
+        "https://earthengine.googleapis.com/v1/projects/test/thumbnails/2",
+        max_bytes=120,
+        fetcher=lambda _url, _timeout: (b"\xff\xd8\xff\xe0" + b"\x00" * 200, "image/jpeg"),
+    )
+    assert oversized is None
+
+    # Non-image payload (e.g. HTML error page) falls back cleanly to None
+    html_payload = _fetch_thumbnail_as_data_uri(
+        "https://earthengine.googleapis.com/v1/projects/test/thumbnails/3",
+        fetcher=lambda _url, _timeout: (b"<html>403 Forbidden</html>", "text/html"),
+    )
+    assert html_payload is None
+
+    # Timeout / network exception falls back cleanly to None
+    def _boom(_url: str, _timeout: float) -> tuple[bytes, str]:
+        raise TimeoutError("thumbnail timed out")
+
+    timed_out = _fetch_thumbnail_as_data_uri(
+        "https://earthengine.googleapis.com/v1/projects/test/thumbnails/4",
+        fetcher=_boom,
+    )
+    assert timed_out is None
+
+    # Disallowed host without mock fetcher is blocked (SSRF protection)
+    assert _fetch_thumbnail_as_data_uri("https://example.com/thumb.jpg") is None
+    assert _fetch_thumbnail_as_data_uri("http://earthengine.googleapis.com/thumb.jpg") is None
+
+    # Provider integrates fallback gracefully without failing satellite check
+    repo = InMemoryFirestoreRepository()
+    settings = Settings(_env_file=None, environment="test", auth_mode="test")
+    fake_ee, _ = _make_fake_ee(jrc_fraction=0.0, s2_2020_valid_frac=0.90, s2_2026_valid_frac=0.90)
+    provider = GEESatelliteProvider(
+        settings=settings,
+        repo=repo,
+        ee_module=fake_ee,
+        thumb_fetcher=_boom,
+    )
+    res = asyncio.run(provider.check_plot(KALUTARA_POLYGON))
+    assert res.status == "ok"
+    assert res.thumb_2020_url is None
+    assert res.thumb_2026_url is None

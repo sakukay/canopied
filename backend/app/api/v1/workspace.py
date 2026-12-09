@@ -90,6 +90,25 @@ class WorkspaceBootstrapRequest(BaseModel):
     org_type: Literal["exporter", "auditor", "ngo", "government"] = "exporter"
 
 
+class WorkspaceProfileUpdateRequest(BaseModel):
+    """Mutable organisation profile update payload (strictly scoped to authenticated tenant)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    org_name: str | None = Field(default=None, min_length=1, max_length=120)
+    org_type: Literal["exporter", "auditor", "ngo", "government"] | None = None
+
+    @field_validator("org_name")
+    @classmethod
+    def _validate_org_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = redact_pii_in_text(" ".join(value.split())).strip()
+        if not cleaned:
+            raise ValueError("Organisation name cannot be blank.")
+        return cleaned
+
+
 class CreateBatchRequest(BaseModel):
     """Create an empty draft group in the authenticated tenant workspace."""
 
@@ -317,6 +336,40 @@ def _build_batch_status_payload(
     )
 
 
+def _build_workspace_profile_payload(
+    request: Request,
+    repo: FirestoreRepository,
+    current_user: AuthenticatedUser,
+    workspace: dict[str, Any],
+) -> dict[str, Any]:
+    batches = repo.list_batches(current_user.uid, limit=100, offset=0)
+    year = _current_utc_year()
+    ledger = repo.get_annual_ledger(current_user.uid, year)
+    rate_limiter = _get_rate_limiter(request)
+    quota = rate_limiter.get_daily_gemini_usage() if rate_limiter is not None else None
+    approved_groups = sum(1 for b in batches if b.get("status") == "APPROVED")
+    active_groups = len(batches) - approved_groups
+    ledger_dry_kg = round(
+        sum(float(entry.get("total_approved_dry_kg") or 0.0) for entry in ledger),
+        2,
+    )
+    return redact_pii(
+        {
+            "workspace": workspace,
+            "email": current_user.email,
+            "summary": {
+                "total_groups": len(batches),
+                "active_groups": active_groups,
+                "approved_groups": approved_groups,
+                "ledger_year": year,
+                "ledger_plot_count": len(ledger),
+                "ledger_total_approved_dry_kg": ledger_dry_kg,
+            },
+            "quota": quota,
+        }
+    )
+
+
 @router.get("/me")
 async def get_workspace_me(
     request: Request,
@@ -334,6 +387,38 @@ async def get_workspace_me(
         "batch_count": len(batches),
         "quota": quota,
     }
+
+
+@router.get("/profile")
+async def get_workspace_profile(
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Return authenticated tenant profile, email, workspace summary counts, and quota."""
+    repo = _get_repo(request)
+    workspace = repo.ensure_workspace(current_user.uid)
+    return _build_workspace_profile_payload(request, repo, current_user, workspace)
+
+
+@router.patch("/profile")
+async def update_workspace_profile(
+    payload: WorkspaceProfileUpdateRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Update authenticated tenant organisation name and/or type."""
+    if payload.org_name is None and payload.org_type is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Provide org_name or org_type to update.",
+        )
+    repo = _get_repo(request)
+    updated = repo.update_workspace_profile(
+        current_user.uid,
+        org_name=payload.org_name,
+        org_type=payload.org_type,
+    )
+    return _build_workspace_profile_payload(request, repo, current_user, updated)
 
 
 @router.post("/bootstrap")

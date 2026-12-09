@@ -148,6 +148,15 @@ export interface AssistantPanelProps {
   onOrbStateChange?: (state: AssistantOrbState) => void;
 }
 
+const MAX_VOICE_RECORDING_SECONDS = 60;
+
+function formatElapsedSeconds(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
 const SAMPLE_EARLIER_CHATS = [
   { title: "Plots near Sinharaja", meta: "Today, 10:42" },
   { title: "Why is RT-KAL-011 blocked?", meta: "Yesterday" },
@@ -183,8 +192,9 @@ export function AssistantPanel({
   const [voiceStatus, setVoiceStatus] = useState<
     "listening" | "paused" | "thinking"
   >("listening");
+  const [voiceElapsedSec, setVoiceElapsedSec] = useState(0);
   const [voiceTranscript, setVoiceTranscript] = useState(
-    "Speak in Sinhala, Tamil or English.",
+    messages.atlas.voicePromptMulti,
   );
 
   const [turns, setTurns] = useState<AssistantTurn[]>([]);
@@ -206,6 +216,9 @@ export function AssistantPanel({
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const voiceTimerRef = useRef<number | null>(null);
+  const voiceSessionIdRef = useRef(0);
+  const shouldSubmitAudioRef = useRef(false);
   const voiceTranscriptRef = useRef("");
   const lastVoiceTriggerRef = useRef(0);
 
@@ -254,7 +267,33 @@ export function AssistantPanel({
     el.scrollTop = el.scrollHeight;
   }, [turns.length, isBusy]);
 
+  const clearVoiceTimer = () => {
+    if (voiceTimerRef.current !== null) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+  };
+
+  const releaseMediaStream = (stream?: MediaStream | null) => {
+    const target = stream ?? streamRef.current;
+    if (target) {
+      target.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors.
+        }
+      });
+    }
+    if (!stream || stream === streamRef.current) {
+      streamRef.current = null;
+    }
+  };
+
   const stopVoiceCapture = (submitRecordedAudio: boolean) => {
+    clearVoiceTimer();
+    shouldSubmitAudioRef.current = submitRecordedAudio;
+
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onresult = null;
@@ -271,13 +310,15 @@ export function AssistantPanel({
       recognitionRef.current = null;
     }
 
-    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+    const activeRecorder = recorderRef.current;
+    if (activeRecorder && activeRecorder.state !== "inactive") {
       try {
         if (!submitRecordedAudio) {
-          recorderRef.current.onstop = null;
-          recorderRef.current.onerror = null;
+          activeRecorder.ondataavailable = null;
+          activeRecorder.onstop = null;
+          activeRecorder.onerror = null;
         }
-        recorderRef.current.stop();
+        activeRecorder.stop();
       } catch {
         // Ignore stop errors.
       }
@@ -285,18 +326,25 @@ export function AssistantPanel({
     recorderRef.current = null;
 
     if (!submitRecordedAudio) {
+      voiceSessionIdRef.current += 1;
       audioChunksRef.current = [];
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-      }
+      releaseMediaStream();
     }
   };
+
+  useEffect(() => {
+    if (!open && voiceOpen) {
+      stopVoiceCapture(false);
+      setVoiceOpen(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, voiceOpen]);
 
   useEffect(() => {
     return () => {
       stopVoiceCapture(false);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function attachValidatedFile(file: File | null | undefined) {
@@ -522,15 +570,124 @@ export function AssistantPanel({
   async function startVoiceOverlay() {
     if (isOffline) {
       setLocalError(
-        `You are offline. Connect to the internet to talk to ${BRAND.assistantName}.`,
+        interpolate(messages.atlas.offlineNote, {
+          assistant: BRAND.assistantName,
+        }),
       );
       return;
     }
 
+    stopVoiceCapture(false);
+    const sessionId = voiceSessionIdRef.current + 1;
+    voiceSessionIdRef.current = sessionId;
+
     setVoiceOpen(true);
     setVoiceStatus("listening");
-    setVoiceTranscript("Speak in Sinhala, Tamil or English.");
+    setVoiceElapsedSec(0);
+    setVoiceTranscript(messages.atlas.voicePromptMulti);
     voiceTranscriptRef.current = "";
+
+    const hasMediaRecorder =
+      typeof navigator !== "undefined" &&
+      Boolean(navigator.mediaDevices?.getUserMedia) &&
+      typeof MediaRecorder !== "undefined";
+
+    if (hasMediaRecorder) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (voiceSessionIdRef.current !== sessionId) {
+          releaseMediaStream(stream);
+          return;
+        }
+
+        streamRef.current = stream;
+        audioChunksRef.current = [];
+        shouldSubmitAudioRef.current = false;
+
+        const preferred = [
+          "audio/webm;codecs=opus",
+          "audio/webm",
+          "audio/mp4",
+          "audio/wav",
+        ];
+        const supported =
+          preferred.find(
+            (type) =>
+              typeof MediaRecorder.isTypeSupported !== "function" ||
+              MediaRecorder.isTypeSupported(type),
+          ) || "";
+        const recorder = supported
+          ? new MediaRecorder(stream, { mimeType: supported })
+          : new MediaRecorder(stream);
+
+        recorderRef.current = recorder;
+
+        recorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            audioChunksRef.current.push(event.data);
+          }
+        };
+
+        recorder.onstop = () => {
+          clearVoiceTimer();
+          const shouldSend =
+            shouldSubmitAudioRef.current &&
+            voiceSessionIdRef.current === sessionId;
+          shouldSubmitAudioRef.current = false;
+          const finalMime = (
+            recorder.mimeType ||
+            supported ||
+            "audio/webm"
+          ).split(";")[0];
+          const blob = new Blob(audioChunksRef.current, { type: finalMime });
+          audioChunksRef.current = [];
+          recorderRef.current = null;
+          releaseMediaStream(stream);
+
+          if (!shouldSend || voiceSessionIdRef.current !== sessionId) {
+            return;
+          }
+          if (blob.size <= 0) {
+            setVoiceStatus("paused");
+            setVoiceTranscript(messages.atlas.voiceTooShort);
+            return;
+          }
+          setVoiceStatus("thinking");
+          setVoiceTranscript(messages.atlas.voiceSending);
+          setVoiceOpen(false);
+          void sendTurn({ audioFile: blob, audioMime: finalMime });
+        };
+
+        recorder.onerror = () => {
+          clearVoiceTimer();
+          shouldSubmitAudioRef.current = false;
+          audioChunksRef.current = [];
+          recorderRef.current = null;
+          releaseMediaStream(stream);
+          if (voiceSessionIdRef.current === sessionId) {
+            setVoiceStatus("paused");
+            setVoiceTranscript(messages.atlas.micDenied);
+          }
+        };
+
+        recorder.start(250);
+        clearVoiceTimer();
+        voiceTimerRef.current = window.setInterval(() => {
+          setVoiceElapsedSec((prev) => {
+            const next = prev + 1;
+            if (next >= MAX_VOICE_RECORDING_SECONDS) {
+              stopVoiceCapture(true);
+            }
+            return next;
+          });
+        }, 1000);
+        return;
+      } catch {
+        clearVoiceTimer();
+        releaseMediaStream();
+        if (voiceSessionIdRef.current !== sessionId) return;
+      }
+    }
 
     const SpeechCtor = getSpeechRecognitionCtor();
     if (SpeechCtor) {
@@ -554,6 +711,7 @@ export function AssistantPanel({
         };
 
         recognition.onerror = (event: BrowserSpeechRecognitionErrorEvent) => {
+          clearVoiceTimer();
           recognitionRef.current = null;
           if (
             event.error === "not-allowed" ||
@@ -565,94 +723,47 @@ export function AssistantPanel({
         };
 
         recognition.onend = () => {
+          clearVoiceTimer();
           recognitionRef.current = null;
           const spoken = voiceTranscriptRef.current.trim();
-          if (spoken) {
+          if (spoken && voiceSessionIdRef.current === sessionId) {
             setVoiceStatus("thinking");
             setVoiceOpen(false);
             void sendTurn({ text: spoken });
-          } else {
+          } else if (voiceSessionIdRef.current === sessionId) {
             setVoiceStatus("paused");
+            setVoiceTranscript(messages.atlas.voiceTooShort);
           }
         };
 
         recognitionRef.current = recognition;
         recognition.start();
+        voiceTimerRef.current = window.setInterval(() => {
+          setVoiceElapsedSec((prev) => prev + 1);
+        }, 1000);
         return;
       } catch {
+        clearVoiceTimer();
         recognitionRef.current = null;
       }
     }
 
-    if (
-      typeof navigator === "undefined" ||
-      !navigator.mediaDevices ||
-      !navigator.mediaDevices.getUserMedia ||
-      typeof MediaRecorder === "undefined"
-    ) {
-      setVoiceStatus("paused");
-      setVoiceTranscript(messages.atlas.micDenied);
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      audioChunksRef.current = [];
-      const preferred = ["audio/webm", "audio/mp4", "audio/wav"];
-      const supported =
-        preferred.find((type) => MediaRecorder.isTypeSupported(type)) || "";
-      const recorder = supported
-        ? new MediaRecorder(stream, { mimeType: supported })
-        : new MediaRecorder(stream);
-
-      recorderRef.current = recorder;
-      recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-      recorder.onstop = () => {
-        const finalMime = (recorder.mimeType || supported || "audio/webm").split(
-          ";",
-        )[0];
-        const blob = new Blob(audioChunksRef.current, { type: finalMime });
-        audioChunksRef.current = [];
-        stream.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-        setVoiceOpen(false);
-        if (blob.size > 0) {
-          void sendTurn({ audioFile: blob, audioMime: finalMime });
-        }
-      };
-      recorder.onerror = () => {
-        stream.getTracks().forEach((track) => track.stop());
-        streamRef.current = null;
-        setVoiceStatus("paused");
-        setVoiceTranscript(messages.atlas.micDenied);
-      };
-      recorder.start();
-    } catch {
-      setVoiceStatus("paused");
-      setVoiceTranscript(messages.atlas.micDenied);
-    }
+    setVoiceStatus("paused");
+    setVoiceTranscript(messages.atlas.micDenied);
   }
 
   function handleToggleVoiceOverlayMic() {
     if (voiceStatus === "listening") {
       if (recorderRef.current && recorderRef.current.state !== "inactive") {
         setVoiceStatus("thinking");
-        recorderRef.current.stop();
+        stopVoiceCapture(true);
         return;
       }
       if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {
-          // Ignore stop errors.
-        }
+        stopVoiceCapture(true);
         return;
       }
+      clearVoiceTimer();
       setVoiceStatus("paused");
       return;
     }
@@ -661,6 +772,7 @@ export function AssistantPanel({
 
   function handleCloseVoiceOverlay() {
     stopVoiceCapture(false);
+    setVoiceElapsedSec(0);
     setVoiceOpen(false);
   }
 
@@ -1075,12 +1187,15 @@ export function AssistantPanel({
                 <span style={{ color: "#E24B3B", display: "inline-flex" }}>
                   <Circle size={10} weight="fill" aria-hidden="true" />
                 </span>
-                <span>Listening</span>
+                <span>{messages.atlas.voiceListening}</span>
+                <span className="num text-[var(--muted)]">
+                  {formatElapsedSeconds(voiceElapsedSec)}
+                </span>
               </>
             ) : voiceStatus === "thinking" ? (
-              <span>Thinking</span>
+              <span>{messages.atlas.voiceThinking}</span>
             ) : (
-              <span>Paused</span>
+              <span>{messages.atlas.voicePaused}</span>
             )}
           </span>
 
@@ -1101,22 +1216,24 @@ export function AssistantPanel({
             <button
               type="button"
               className="icon-btn"
-              aria-label="Leave voice mode"
+              aria-label={messages.atlas.voiceCancelLabel}
+              title={messages.atlas.voiceCancelLabel}
               onClick={handleCloseVoiceOverlay}
             >
               <X size={24} weight="light" aria-hidden="true" />
             </button>
             <button
               type="button"
-              className={`icon-btn ${voiceStatus === "listening" ? "rec" : ""}`.trim()}
-              aria-label={
-                voiceStatus === "listening"
-                  ? "Stop listening"
-                  : "Start listening"
-              }
+              className={`voice-send ${voiceStatus === "listening" ? "rec" : ""}`.trim()}
+              disabled={voiceStatus === "thinking"}
               onClick={handleToggleVoiceOverlayMic}
             >
-              <Microphone size={24} weight="fill" aria-hidden="true" />
+              <Microphone size={20} weight="fill" aria-hidden="true" />
+              <span>
+                {voiceStatus === "listening"
+                  ? messages.atlas.voiceTapToStopSend
+                  : messages.atlas.voiceTapToStart}
+              </span>
             </button>
           </div>
         </div>

@@ -657,6 +657,22 @@ export interface WorkspaceMeResponse {
   quota: DailyGeminiQuota | null;
 }
 
+export interface WorkspaceProfileSummary {
+  total_groups: number;
+  active_groups: number;
+  approved_groups: number;
+  ledger_year: number;
+  ledger_plot_count: number;
+  ledger_total_approved_dry_kg: number;
+}
+
+export interface WorkspaceProfileResponse {
+  workspace: WorkspaceProfile;
+  email: string | null;
+  summary: WorkspaceProfileSummary;
+  quota: DailyGeminiQuota | null;
+}
+
 export interface WorkspaceResetResult {
   deleted_draft_batches: number;
   preserved_approved_batches: number;
@@ -891,6 +907,7 @@ export interface WatchdogAlertItem {
   plot_id: string;
   plot_ref: string;
   severity: "RED" | "AMBER";
+  is_buffer_monitoring?: boolean;
   district: string;
   gn_division: string;
   wdpa_overlap: boolean;
@@ -986,6 +1003,54 @@ export async function fetchWorkspaceMe(
     throw new ApiError(response.status, detail);
   }
   return (await response.json()) as WorkspaceMeResponse;
+}
+
+export async function fetchWorkspaceProfile(
+  idToken: string,
+  signal?: AbortSignal,
+): Promise<WorkspaceProfileResponse> {
+  const response = await fetch(`${API_BASE_URL}/workspace/profile`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      Accept: "application/json",
+    },
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Profile load failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as WorkspaceProfileResponse;
+}
+
+export async function updateWorkspaceProfile(
+  idToken: string,
+  payload: { org_name?: string; org_type?: WorkspaceOrgType },
+  signal?: AbortSignal,
+): Promise<WorkspaceProfileResponse> {
+  const response = await fetch(`${API_BASE_URL}/workspace/profile`, {
+    method: "PATCH",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Profile update failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as WorkspaceProfileResponse;
 }
 
 export async function fetchWorkspaceLedger(

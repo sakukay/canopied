@@ -241,10 +241,7 @@ export default function DeedUploadCard({
           className="privacy-icon"
           aria-hidden="true"
         />
-        <span>
-          Your photo is read and then deleted straight away. We never save it, and
-          ID numbers are hidden.
-        </span>
+        <span>{m.check.deedPrivacyNote}</span>
       </div>
 
       {pendingOfflinePhoto && !isReading && !intakeResult ? (

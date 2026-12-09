@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import logging
 import math
 import threading
@@ -13,7 +15,9 @@ from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlparse
 
+import httpx
 from pydantic import BaseModel, ConfigDict
 
 from app.core.config import Settings
@@ -38,6 +42,11 @@ DEFAULT_DATASETS: tuple[str, ...] = (
 )
 _L1_CACHE_MAX_ENTRIES = 256
 _COORD_PRECISION = 6
+_THUMB_DIMENSIONS = 256
+_THUMB_FORMAT = "jpg"
+_THUMB_MAX_BYTES = 150_000
+_THUMB_FETCH_TIMEOUT_SECONDS = 5.0
+_ALLOWED_THUMB_HOSTS: tuple[str, ...] = (".googleapis.com", ".googleusercontent.com")
 
 
 class SatelliteCheckResult(BaseModel):
@@ -213,6 +222,73 @@ def _compute_cloud_pct(
     return round((1.0 - valid_pixel_fraction) * 100.0, 2)
 
 
+def _detect_image_mime(raw_bytes: bytes) -> str | None:
+    if raw_bytes.startswith(b"\xff\xd8"):
+        return "image/jpeg"
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(raw_bytes) >= 12 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _fetch_thumbnail_as_data_uri(
+    url: str,
+    *,
+    timeout_seconds: float = _THUMB_FETCH_TIMEOUT_SECONDS,
+    max_bytes: int = _THUMB_MAX_BYTES,
+    fetcher: Callable[[str, float], tuple[bytes, str]] | None = None,
+) -> str | None:
+    """Download a compact Sentinel-2 thumbnail strictly in RAM and encode as a non-expiring data URI."""
+    if not url or not isinstance(url, str):
+        return None
+    if url.startswith("data:image/"):
+        return url if len(url) <= max_bytes * 2 else None
+    if not url.startswith("https://"):
+        return None
+
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if fetcher is None and not host.endswith(_ALLOWED_THUMB_HOSTS):
+        return None
+
+    buf: io.BytesIO | None = None
+    try:
+        if fetcher is not None:
+            raw_bytes, _ = fetcher(url, timeout_seconds)
+            if not raw_bytes or len(raw_bytes) > max_bytes:
+                return None
+        else:
+            buf = io.BytesIO()
+            with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
+                with client.stream("GET", url) as resp:
+                    if resp.status_code != 200:
+                        return None
+                    total = 0
+                    for chunk in resp.iter_bytes():
+                        if not chunk:
+                            continue
+                        total += len(chunk)
+                        if total > max_bytes:
+                            return None
+                        buf.write(chunk)
+            raw_bytes = buf.getvalue()
+            if not raw_bytes:
+                return None
+
+        mime = _detect_image_mime(raw_bytes)
+        if mime is None:
+            return None
+        encoded = base64.b64encode(raw_bytes).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+    except Exception as exc:
+        logger.warning("Sentinel-2 thumbnail download skipped: %s", type(exc).__name__)
+        return None
+    finally:
+        if buf is not None:
+            buf.close()
+
+
 class GEESatelliteProvider(SatelliteProvider):
     """Google Earth Engine provider with 6-month cloud-masked Sentinel-2 composites and cache."""
 
@@ -226,6 +302,9 @@ class GEESatelliteProvider(SatelliteProvider):
         max_concurrency: int | None = None,
         cache_ttl_seconds: int | None = None,
         reference_date_fn: Callable[[], date] | None = None,
+        thumb_fetcher: Callable[[str, float], tuple[bytes, str]] | None = None,
+        thumb_max_bytes: int = _THUMB_MAX_BYTES,
+        thumb_timeout_seconds: float = _THUMB_FETCH_TIMEOUT_SECONDS,
     ) -> None:
         self._settings = settings
         self._repo = repo
@@ -242,6 +321,9 @@ class GEESatelliteProvider(SatelliteProvider):
         self._cloud_threshold_pct = float(settings.gee_cloud_fallback_threshold_pct)
         self._jrc_threshold = float(settings.gee_jrc_forest_fraction_threshold)
         self._reference_date_fn = reference_date_fn or (lambda: datetime.now(timezone.utc).date())
+        self._thumb_fetcher = thumb_fetcher
+        self._thumb_max_bytes = int(thumb_max_bytes)
+        self._thumb_timeout_seconds = float(thumb_timeout_seconds)
         self._init_lock = threading.Lock()
         self._ee_initialized = False
         self._jrc_asset_type: str | None = None
@@ -628,22 +710,34 @@ class GEESatelliteProvider(SatelliteProvider):
 
         thumb_params = {
             "region": thumb_region,
-            "dimensions": 384,
+            "dimensions": _THUMB_DIMENSIONS,
             "min": 0,
             "max": 3000,
-            "format": "png",
+            "format": _THUMB_FORMAT,
         }
+        thumb_timeout = min(
+            self._thumb_timeout_seconds,
+            max(1.0, self._timeout_seconds / 3.0),
+        )
         thumb_2020_url: str | None = None
         if usable_2020_n > 0 and (valid_frac_2020 or 0.0) > 0.0:
             candidate_2020 = str(comp_2020.getThumbURL(thumb_params))
-            if candidate_2020.startswith("https://"):
-                thumb_2020_url = candidate_2020
+            thumb_2020_url = _fetch_thumbnail_as_data_uri(
+                candidate_2020,
+                timeout_seconds=thumb_timeout,
+                max_bytes=self._thumb_max_bytes,
+                fetcher=self._thumb_fetcher,
+            )
 
         thumb_2026_url: str | None = None
         if usable_2026_n > 0 and (valid_frac_2026 or 0.0) > 0.0:
             candidate_2026 = str(comp_2026.getThumbURL(thumb_params))
-            if candidate_2026.startswith("https://"):
-                thumb_2026_url = candidate_2026
+            thumb_2026_url = _fetch_thumbnail_as_data_uri(
+                candidate_2026,
+                timeout_seconds=thumb_timeout,
+                max_bytes=self._thumb_max_bytes,
+                fetcher=self._thumb_fetcher,
+            )
 
         cloud_fallback = (
             cloud_pct_2020 > self._cloud_threshold_pct

@@ -403,6 +403,9 @@ export default function PlotCheckClient() {
           setActiveWay("pin");
           setGpsAccuracyMeters(null);
           setPlotHowText("Pin on the map");
+          if (typeof window !== "undefined" && window.innerWidth <= 760) {
+            triggerMapFocus(lat, lon, 15);
+          }
         }
         void loadReservesForCoord(lat, lon);
       } else {
