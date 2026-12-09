@@ -36,7 +36,7 @@
   - **Round 2:** **PASS** (`0 must_fix` across Code & FRD and Security & Privacy reviewers). Applied the remaining `DialogModal.tsx` `onCloseRef` stability improvement and re-ran full frontend lint/typecheck/test/build cleanly.
 
 ## Auto-Decided, Pending Review
-- **Temporary `/shell-preview` verification route (`frontend/src/app/shell-preview/page.tsx`, `frontend/src/components/shell/ShellPreviewClient.tsx`, `frontend/src/components/layout/AppHeader.tsx`):** Added a noindex `/shell-preview` route (with `AppHeader` suppressed on that path only) so the Design Kit and App Shell could be verified side-by-side against the prototype in Slice 1 without altering existing `/`, `/check`, or `/watch` layouts prior to Slices 2-4. Intended to be removed after Slices 2-4 complete.
+- **Approved (1A - Issue #36):** Keep the temporary `noindex` `/shell-preview` verification route (`frontend/src/app/shell-preview/page.tsx`, `frontend/src/components/shell/ShellPreviewClient.tsx`, `frontend/src/components/layout/AppHeader.tsx`) during Slices 2-4 and delete it during **Issue #40** (Slice 5) Dead-Code & Legacy Cleanup Audit.
 
 ## Proposed Spec / FRD Changes
 - None (approved visual system override is already recorded in `docs/design-deviations.md`).

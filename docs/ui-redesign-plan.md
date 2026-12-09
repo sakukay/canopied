@@ -3,11 +3,11 @@
 **Status:** Approved (2026-12-09) - executing Slice 1 (`feat/ui-1-design-kit-and-shell`)
 **Approved Decisions:**
 1. **Design-system override:** Approved and logged in `docs/design-deviations.md` (Phosphor Light + `motion` + prototype CSS tokens + self-hosted Geist/Noto fonts).
-2. **Contact page email:** Configurable via `BRAND.contactEmail` / `NEXT_PUBLIC_CONTACT_EMAIL` (awaiting exact team email string for Slice 4 `/contact`).
+2. **Contact page email:** Confirmed **`canopied-support@googlegroups.com`** (default on `BRAND.contactEmail` / `NEXT_PUBLIC_CONTACT_EMAIL`).
 3. **Create Account `Organisation type`:** **3A** - keep `Organisation name` matching `signin.html` plus a compact matching `Organisation type` selector (`Exporter`, `Auditor`, `NGO`, `Government`).
 4. **Essential storage & cookie banner:** **Yes** - include a clean, non-intrusive essential storage/cookie notice banner styled with prototype tokens alongside `/privacy`.
 5. **Narrow desktop (`1280x800`) anti-overlap safeguard:** **Yes** - preserve `1440x900` parity while preventing `.batch-head` / `Map key` collisions at `1280x800`.
-6. **Slice execution order:** Start **Slice 1 (Design Kit & App Shell)** immediately.
+6. **Slice execution order & Cleanup Gate:** Slice 1 (`#36`) merged & approved (`1A` - keep temporary `/shell-preview` through Slices 2-4, remove in Slice 5 `#40`). Every slice (`#37`-`#40`) enforces the Dead-Code & Legacy Cleanup Gate (deleting superseded legacy components per slice, removing old Google font imports in `#39`, and removing `lucide-react`, `/shell-preview`, orphan files, stale CSS, and stray `"Supply Watch"` text in `#40`).
 **Visual Source of Truth:** `../design/ui-prototype/` (external sibling folder outside this repository; read-only reference, never modified or deployed)  
 **Target Desktop Verification Sizes:** `1440x900` and `1280x800` (side-by-side screenshot parity against the prototype)  
 **Target Mobile / Tablet Verification Sizes:** `360x740`, `390x844`, `430x932`, and iPad (`768x1024` / `820x1180`) + Lighthouse PWA / Accessibility / Best Practices >= 90
