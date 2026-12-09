@@ -34,6 +34,8 @@ export interface WatchBatchView {
   progressPct: number;
   signedByName: string | null;
   signedAt: string | null;
+  createdAt?: string | null;
+  completedAt?: string | null;
   dossierSha256: string | null;
   errorMessage: string | null;
   kpis: BatchKpis;
@@ -180,6 +182,198 @@ function roundGeometryCoords(geom: GeoJsonGeometry): GeoJsonGeometry {
   };
 }
 
+export const SAMPLE_CSV_COLUMNS = [
+  "lat",
+  "lon",
+  "area_ha",
+  "owner_name",
+  "plot_ref",
+  "district",
+  "gn_division",
+  "permit_code",
+  "legality_tier",
+  "deed_arp",
+  "allocated_mass_kg",
+] as const;
+
+export function buildSamplePlotsCsv(): string {
+  return [
+    SAMPLE_CSV_COLUMNS.join(","),
+    "6.5631,80.1023,1.20,K. Perera,KL-DOD-101,Kalutara,Dodangoda,2018/1/RP/04/S/KL/0088,1,3A 0R 0P,900",
+    "6.5442,80.1578,1.45,N. Silva,KL-AGA-102,Kalutara,Agalawatta,2017/2/NP/04/S/KL/0144,1,3A 2R 13P,1100",
+  ].join("\n") + "\n";
+}
+
+export interface SinglePlotRelayInput {
+  geometry: GeoJsonGeometry;
+  areaHa: number;
+  ownerName: string;
+  plotRef?: string;
+  legalityTier?: 1 | 2 | 3;
+  permitCode?: string;
+  district?: string;
+  gnDivision?: string;
+  allocatedMassKg?: number | null;
+}
+
+export function buildSinglePlotFeature(
+  input: SinglePlotRelayInput,
+): BatchAuditRequestPayload["plots_geojson"]["features"][number] {
+  const props: Record<string, unknown> = {
+    declared_area_ha: Math.round(Math.max(0.01, input.areaHa) * 10000) / 10000,
+    owner_name: input.ownerName.trim(),
+    legality_tier: input.legalityTier ?? 2,
+    country_iso: "LK",
+  };
+  if (input.plotRef && input.plotRef.trim()) {
+    props.plot_ref = input.plotRef.trim();
+  }
+  if (input.permitCode && input.permitCode.trim()) {
+    props.permit_code = input.permitCode.trim();
+  }
+  if (input.district && input.district.trim()) {
+    props.deed_district = input.district.trim();
+  }
+  if (input.gnDivision && input.gnDivision.trim()) {
+    props.deed_gn = input.gnDivision.trim();
+  }
+  if (input.allocatedMassKg !== undefined && input.allocatedMassKg !== null && input.allocatedMassKg > 0) {
+    props.allocated_commodity_mass_kg = input.allocatedMassKg;
+  }
+
+  return {
+    type: "Feature",
+    properties: props,
+    geometry: roundGeometryCoords(input.geometry),
+  };
+}
+
+export async function parseFileToFeatures(
+  file: File,
+): Promise<BatchAuditRequestPayload["plots_geojson"]["features"]> {
+  if (file.size <= 0) {
+    throw new Error(`${file.name} is empty.`);
+  }
+  if (file.size > MAX_BATCH_FILE_BYTES) {
+    throw new Error(`${file.name} exceeds the 5 MB upload limit.`);
+  }
+
+  const lower = file.name.toLowerCase();
+  const text = await file.text();
+
+  if (lower.endsWith(".csv")) {
+    return parseCsvToFeatures(text);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`${file.name} is not valid GeoJSON or CSV.`);
+  }
+  if (!parsed || typeof parsed !== "object") {
+    throw new Error(`${file.name} is empty.`);
+  }
+  const root = parsed as Record<string, unknown>;
+  if (root.type === "FeatureCollection" && Array.isArray(root.features)) {
+    if (root.features.length === 0) {
+      throw new Error(`${file.name} contains 0 features.`);
+    }
+    if (root.features.length > MAX_BATCH_PLOTS) {
+      throw new Error(
+        `${file.name} contains ${root.features.length} plots; Phase 1 supports up to ${MAX_BATCH_PLOTS} plots per group.`,
+      );
+    }
+    return root.features.map((rawFeat, idx) => {
+      const feat = rawFeat as {
+        type?: string;
+        properties?: Record<string, unknown>;
+        geometry?: GeoJsonGeometry;
+      };
+      if (!feat?.geometry || !feat.geometry.type) {
+        throw new Error(`${file.name}: feature at index ${idx} is missing a valid geometry.`);
+      }
+      return {
+        type: "Feature",
+        properties: { ...(feat.properties || {}) },
+        geometry: roundGeometryCoords(feat.geometry),
+      };
+    });
+  }
+  if (root.type === "Feature" && root.geometry) {
+    return [
+      {
+        type: "Feature",
+        properties: { ...((root.properties as Record<string, unknown>) || {}) },
+        geometry: roundGeometryCoords(root.geometry as GeoJsonGeometry),
+      },
+    ];
+  }
+  throw new Error(`${file.name}: GeoJSON must be a FeatureCollection or Feature.`);
+}
+
+export async function mergeSupplierBatchFiles(
+  files: File[],
+  options?: {
+    label?: string;
+    hsCode?: string;
+    naturalRubberPct?: number;
+    netMassKg?: number;
+    harvestDays?: number;
+    narUnits?: number | null;
+    maxTotalPlots?: number;
+  },
+): Promise<{
+  payload: BatchAuditRequestPayload;
+  perFileCounts: { name: string; plotCount: number }[];
+  totalPlots: number;
+}> {
+  if (files.length === 0) {
+    throw new Error("Choose at least one GeoJSON or CSV file.");
+  }
+
+  const maxTotal = options?.maxTotalPlots ?? MAX_BATCH_PLOTS;
+  const mergedFeatures: BatchAuditRequestPayload["plots_geojson"]["features"] = [];
+  const perFileCounts: { name: string; plotCount: number }[] = [];
+
+  for (const file of files) {
+    const fileFeatures = await parseFileToFeatures(file);
+    perFileCounts.push({ name: file.name, plotCount: fileFeatures.length });
+    mergedFeatures.push(...fileFeatures);
+    if (mergedFeatures.length > maxTotal) {
+      throw new Error(
+        `Combined files contain ${mergedFeatures.length} plots; this group can hold up to ${maxTotal} more plots (Phase 1 cap: ${MAX_BATCH_PLOTS}).`,
+      );
+    }
+  }
+
+  const fallbackLabel =
+    files.length === 1
+      ? files[0].name.replace(/\.(geo)?json$|\.csv$/i, "").trim()
+      : `${files.length} files (${mergedFeatures.length} plots)`;
+  const label = (options?.label?.trim() || fallbackLabel || "Supplier Group").slice(0, 120);
+  const pct = options?.naturalRubberPct ?? 100;
+
+  return {
+    payload: {
+      idempotency_key: createIdempotencyKey("upload"),
+      label,
+      is_sample: false,
+      plots_geojson: {
+        type: "FeatureCollection",
+        features: mergedFeatures,
+      },
+      hs_code: options?.hsCode ?? "4001",
+      net_mass_kg: options?.netMassKg ?? Math.max(1000, mergedFeatures.length * 1000),
+      commodity_content_ratio: Math.min(1, Math.max(0.01, pct / 100)),
+      harvest_days: options?.harvestDays ?? 365,
+      supplementary_unit_value: options?.narUnits ?? null,
+    },
+    perFileCounts,
+    totalPlots: mergedFeatures.length,
+  };
+}
+
 export async function parseSupplierBatchFile(
   file: File,
   options?: {
@@ -190,83 +384,8 @@ export async function parseSupplierBatchFile(
     narUnits?: number | null;
   },
 ): Promise<BatchAuditRequestPayload> {
-  if (file.size <= 0) {
-    throw new Error("Uploaded batch file is empty.");
-  }
-  if (file.size > MAX_BATCH_FILE_BYTES) {
-    throw new Error("Batch file exceeds the 5 MB upload limit.");
-  }
-
-  const lower = file.name.toLowerCase();
-  const text = await file.text();
-  let features: BatchAuditRequestPayload["plots_geojson"]["features"] = [];
-
-  if (lower.endsWith(".csv")) {
-    features = parseCsvToFeatures(text);
-  } else {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch {
-      throw new Error("Uploaded file is not valid GeoJSON or CSV.");
-    }
-    if (!parsed || typeof parsed !== "object") {
-      throw new Error("Uploaded GeoJSON is empty.");
-    }
-    const root = parsed as Record<string, unknown>;
-    if (root.type === "FeatureCollection" && Array.isArray(root.features)) {
-      if (root.features.length === 0) {
-        throw new Error("GeoJSON FeatureCollection contains 0 features.");
-      }
-      if (root.features.length > MAX_BATCH_PLOTS) {
-        throw new Error(
-          `GeoJSON contains ${root.features.length} plots; Phase 1 supports up to ${MAX_BATCH_PLOTS} plots per batch.`,
-        );
-      }
-      features = root.features.map((rawFeat, idx) => {
-        const feat = rawFeat as {
-          type?: string;
-          properties?: Record<string, unknown>;
-          geometry?: GeoJsonGeometry;
-        };
-        if (!feat?.geometry || !feat.geometry.type) {
-          throw new Error(`Feature at index ${idx} is missing a valid geometry.`);
-        }
-        return {
-          type: "Feature",
-          properties: { ...(feat.properties || {}) },
-          geometry: roundGeometryCoords(feat.geometry),
-        };
-      });
-    } else if (root.type === "Feature" && root.geometry) {
-      features = [
-        {
-          type: "Feature",
-          properties: { ...((root.properties as Record<string, unknown>) || {}) },
-          geometry: roundGeometryCoords(root.geometry as GeoJsonGeometry),
-        },
-      ];
-    } else {
-      throw new Error("GeoJSON must be a FeatureCollection or Feature.");
-    }
-  }
-
-  const baseName = file.name.replace(/\.(geo)?json$|\.csv$/i, "").trim() || "Supplier Batch";
-  const pct = options?.naturalRubberPct ?? 100;
-  return {
-    idempotency_key: createIdempotencyKey("upload"),
-    label: baseName.slice(0, 120),
-    is_sample: false,
-    plots_geojson: {
-      type: "FeatureCollection",
-      features,
-    },
-    hs_code: options?.hsCode ?? "4001",
-    net_mass_kg: options?.netMassKg ?? Math.max(1000, features.length * 1000),
-    commodity_content_ratio: Math.min(1, Math.max(0.01, pct / 100)),
-    harvest_days: options?.harvestDays ?? 365,
-    supplementary_unit_value: options?.narUnits ?? null,
-  };
+  const { payload } = await mergeSupplierBatchFiles([file], options);
+  return payload;
 }
 
 export function buildSampleBatchAuditRequest(
@@ -313,7 +432,7 @@ function mapBackendPlotToRecord(plot: BackendBatchPlot): WatchPlotRecord {
   return {
     id: plot.plot_id,
     plotRef: plot.plot_ref,
-    farmerName: plot.owner_name || "Masked Owner",
+    farmerName: plot.owner_name || "Unnamed grower",
     nicMasked: "Masked under PDPA",
     district: plot.district || "Unknown",
     gnDivision: plot.admin_unit || "Unknown",
@@ -369,6 +488,8 @@ export function mapBatchStatusToViewModel(res: BatchStatusResponse): WatchBatchV
     progressPct: res.progress_pct,
     signedByName: res.signed_by_name,
     signedAt: res.signed_at,
+    createdAt: res.created_at ?? null,
+    completedAt: res.completed_at ?? null,
     dossierSha256: res.dossier_sha256,
     errorMessage: res.error_message ?? null,
     kpis: res.kpis,

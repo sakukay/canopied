@@ -1,5 +1,5 @@
 import { BRAND } from "@/config/brand";
-import type { LanguageCode, LegalityTier, PlotAuditResult } from "@/lib/api";
+import type { GeoJsonGeometry, LanguageCode, LegalityTier, PlotAuditResult } from "@/lib/api";
 import {
   formatAreaHa,
   formatArpDisplay,
@@ -8,6 +8,7 @@ import {
 } from "@/lib/geo";
 import { getMessages } from "@/lib/i18n";
 import { getRuleLabel } from "@/lib/humanLabels";
+import type { WatchPlotRecord } from "@/lib/sampleWatchData";
 
 export const WATERMARK_EN = "Pre-check only. Your buyer completes the EU export check.";
 export const GIS_ATTRIBUTION =
@@ -445,4 +446,281 @@ export function printHtmlDocument(html: string, fallbackFilename: string): void 
   } catch {
     downloadBlobFile(html, fallbackFilename, "text/html;charset=utf-8");
   }
+}
+
+export interface WatchPlotReportInput {
+  id: string;
+  plotRef: string;
+  farmerName: string;
+  district: string;
+  gnDivision: string;
+  dsDivision: string;
+  areaHa: number;
+  arpDisplay: string;
+  permitCode: string | null;
+  geometry: GeoJsonGeometry;
+  wdpaOverlap: boolean;
+  nearestReserveKm: number;
+  nearestReserveName: string;
+  baseline2020Forest: boolean;
+  post2020LossHa: number;
+  verdict: "GREEN" | "AMBER" | "RED";
+  verdictRuleId: string;
+  uiLabel: string;
+  explanation: string;
+  replantingConfirmed: boolean;
+}
+
+export function buildWatchPlotGeoJson(plot: WatchPlotReportInput): Record<string, unknown> {
+  return {
+    type: "FeatureCollection",
+    features: [
+      {
+        type: "Feature",
+        geometry: plot.geometry,
+        properties: {
+          generated_by: BRAND.appName,
+          plot_id: plot.id,
+          plot_ref: plot.plotRef,
+          CountryOfProduction: "LK",
+          Area: Math.round(Math.max(0, plot.areaHa) * 10000) / 10000,
+          area_ha: Math.round(Math.max(0, plot.areaHa) * 10000) / 10000,
+          district: plot.district,
+          gn_division: plot.gnDivision,
+          verdict: plot.replantingConfirmed && plot.verdict === "AMBER" ? "GREEN" : plot.verdict,
+          rule_id: plot.verdictRuleId,
+          wdpa_overlap: plot.wdpaOverlap,
+          nearest_reserve_name: plot.nearestReserveName,
+          nearest_reserve_km: plot.nearestReserveKm,
+          post_2020_loss_ha: plot.post2020LossHa,
+          attribution: GIS_ATTRIBUTION,
+          generated_at_utc: new Date().toISOString(),
+        },
+      },
+    ],
+  };
+}
+
+export function buildPrintableWatchPlotReportHtml(
+  plot: WatchPlotReportInput,
+  groupName: string,
+  language: LanguageCode = "en",
+): string {
+  const effectiveVerdict =
+    plot.replantingConfirmed && plot.verdict === "AMBER" ? "GREEN" : plot.verdict;
+  const vStyle = getVerdictBannerStyle(effectiveVerdict);
+  const humanRuleLabel = getRuleLabel(plot.verdictRuleId, language);
+  const reserveText = plot.wdpaOverlap
+    ? `Inside ${plot.nearestReserveName}`
+    : `${plot.nearestReserveKm.toFixed(1)} km from ${plot.nearestReserveName}`;
+  const headline = plot.replantingConfirmed
+    ? "Replanting confirmed. Ready to keep selling."
+    : plot.uiLabel || humanRuleLabel;
+
+  const body = `
+    <div class="header" style="border-bottom:3px solid #C9F24B;">
+      <div>
+        <div class="brand" style="color:#123524;">${escapeHtml(BRAND.appName)} | Forest Watch Plot Report</div>
+        <h1>${escapeHtml(plot.plotRef)}</h1>
+        <div class="meta">${escapeHtml(groupName)}</div>
+      </div>
+      <div class="meta">${escapeHtml(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC</div>
+    </div>
+
+    <div class="verdict" style="background:${vStyle.bg};border-color:${vStyle.border};color:${vStyle.ink};">
+      <div><span class="badge" style="background:${vStyle.ink};">${escapeHtml(vStyle.badge)}</span><strong>${escapeHtml(headline)}</strong></div>
+      <p style="margin:8px 0 0 0;">${escapeHtml(plot.explanation || humanRuleLabel)}</p>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <span class="card-label">Farmer or estate</span>
+        <span class="card-val">${escapeHtml(plot.farmerName)}</span>
+      </div>
+      <div class="card">
+        <span class="card-label">Village / division</span>
+        <span class="card-val">${escapeHtml(plot.gnDivision)}${plot.dsDivision ? `, ${escapeHtml(plot.dsDivision)}` : ""}, ${escapeHtml(plot.district)}</span>
+      </div>
+      <div class="card">
+        <span class="card-label">Mapped size</span>
+        <span class="card-val">${escapeHtml(plot.arpDisplay || formatAreaHa(plot.areaHa))}</span>
+      </div>
+      <div class="card">
+        <span class="card-label">Protected forest</span>
+        <span class="card-val">${escapeHtml(reserveText)}</span>
+      </div>
+      <div class="card">
+        <span class="card-label">Forest lost since 2020</span>
+        <span class="card-val">${escapeHtml(plot.post2020LossHa.toFixed(2))} ha</span>
+      </div>
+      <div class="card">
+        <span class="card-label">Rubber permit</span>
+        <span class="card-val">${escapeHtml(plot.permitCode || "Not added")}</span>
+      </div>
+    </div>
+
+    <div class="footer">
+      Check finding: ${escapeHtml(humanRuleLabel)} | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
+    </div>
+  `;
+
+  return baseDocumentShell(language, `${BRAND.appName} Plot Report - ${plot.plotRef}`, body);
+}
+
+export interface WatchdogSummaryRow {
+  reserveName: string;
+  inside: number;
+  within3Km: number;
+  from3To10Km: number;
+  over10Km: number;
+}
+
+export interface WatchdogSummaryData {
+  batchName: string;
+  checkedLabel: string;
+  totalPlots: number;
+  rows: WatchdogSummaryRow[];
+  nearPlots: {
+    plotRef: string;
+    gnDivision: string;
+    district: string;
+    distanceText: string;
+    reserveName: string;
+  }[];
+}
+
+export function buildWatchdogSummaryData(
+  batchName: string,
+  checkedLabel: string,
+  plots: Pick<
+    WatchPlotRecord,
+    | "plotRef"
+    | "gnDivision"
+    | "district"
+    | "wdpaOverlap"
+    | "nearestReserveKm"
+    | "nearestReserveName"
+    | "removedFromShipment"
+  >[],
+): WatchdogSummaryData {
+  const active = plots.filter((p) => !p.removedFromShipment);
+  const byReserve = new Map<string, WatchdogSummaryRow>();
+
+  for (const plot of active) {
+    const reserveName = plot.nearestReserveName || "Sri Lanka Protected Reserve";
+    const row = byReserve.get(reserveName) ?? {
+      reserveName,
+      inside: 0,
+      within3Km: 0,
+      from3To10Km: 0,
+      over10Km: 0,
+    };
+    if (plot.wdpaOverlap || plot.nearestReserveKm <= 0) {
+      row.inside += 1;
+    } else if (plot.nearestReserveKm <= 3) {
+      row.within3Km += 1;
+    } else if (plot.nearestReserveKm <= 10) {
+      row.from3To10Km += 1;
+    } else {
+      row.over10Km += 1;
+    }
+    byReserve.set(reserveName, row);
+  }
+
+  const nearPlots = active
+    .filter((p) => p.wdpaOverlap || p.nearestReserveKm <= 3)
+    .map((p) => ({
+      plotRef: p.plotRef,
+      gnDivision: p.gnDivision,
+      district: p.district,
+      distanceText:
+        p.wdpaOverlap || p.nearestReserveKm <= 0
+          ? "inside"
+          : `${p.nearestReserveKm.toFixed(1)} km from`,
+      reserveName: p.nearestReserveName || "Sri Lanka Protected Reserve",
+    }));
+
+  return {
+    batchName,
+    checkedLabel,
+    totalPlots: active.length,
+    rows: Array.from(byReserve.values()),
+    nearPlots,
+  };
+}
+
+export function buildWatchdogSummaryPlainText(summary: WatchdogSummaryData): string {
+  const lines = [
+    "Forest Department and RDD summary",
+    `${summary.batchName} | ${summary.totalPlots} plots | checked ${summary.checkedLabel}`,
+    "No farmer names, ID numbers or phone numbers in this summary.",
+    "",
+    "Protected forest | Inside | Within 3 km | 3-10 km | Over 10 km",
+    ...summary.rows.map(
+      (r) => `${r.reserveName} | ${r.inside} | ${r.within3Km} | ${r.from3To10Km} | ${r.over10Km}`,
+    ),
+  ];
+  if (summary.nearPlots.length > 0) {
+    lines.push("", "Plots inside or within 3 km:");
+    for (const p of summary.nearPlots) {
+      lines.push(`- ${p.plotRef} | ${p.gnDivision}, ${p.district} | ${p.distanceText} ${p.reserveName}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function buildPrintableWatchdogSummaryHtml(
+  summary: WatchdogSummaryData,
+  language: LanguageCode = "en",
+): string {
+  const rowsHtml = summary.rows.length
+    ? summary.rows
+        .map(
+          (r) =>
+            `<tr><td>${escapeHtml(r.reserveName)}</td><td style="text-align:right;">${r.inside}</td><td style="text-align:right;">${r.within3Km}</td><td style="text-align:right;">${r.from3To10Km}</td><td style="text-align:right;">${r.over10Km}</td></tr>`,
+        )
+        .join("")
+    : `<tr><td colspan="5">No active plots in this group.</td></tr>`;
+
+  const nearHtml = summary.nearPlots.length
+    ? `<h2>Plots inside or within 3 km</h2>
+       <ul>${summary.nearPlots
+         .map(
+           (p) =>
+             `<li>${escapeHtml(p.plotRef)} | ${escapeHtml(p.gnDivision)}, ${escapeHtml(p.district)} | ${escapeHtml(p.distanceText)} ${escapeHtml(p.reserveName)}</li>`,
+         )
+         .join("")}</ul>`
+    : "";
+
+  const body = `
+    <div class="header" style="border-bottom:3px solid #C9F24B;">
+      <div>
+        <div class="brand" style="color:#123524;">${escapeHtml(BRAND.appName)} | Forest Department and RDD summary</div>
+        <h1>${escapeHtml(summary.batchName)}</h1>
+        <div class="meta">${summary.totalPlots} plots | checked ${escapeHtml(summary.checkedLabel)}</div>
+      </div>
+      <div class="meta">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
+    </div>
+    <div class="watermark" style="background:#E2F3E9;border-color:#11784C;color:#11784C;">
+      No farmer names, ID numbers or phone numbers in this summary.
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+      <thead>
+        <tr style="border-bottom:1px solid #D6DDD5;">
+          <th style="text-align:left;padding:8px 6px;">Protected forest</th>
+          <th style="text-align:right;padding:8px 6px;">Inside</th>
+          <th style="text-align:right;padding:8px 6px;">Within 3 km</th>
+          <th style="text-align:right;padding:8px 6px;">3-10 km</th>
+          <th style="text-align:right;padding:8px 6px;">Over 10 km</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    ${nearHtml}
+    <div class="footer">
+      Anonymized reserve-proximity summary | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
+    </div>
+  `;
+
+  return baseDocumentShell(language, `${BRAND.appName} Forest Dept and RDD Summary`, body);
 }

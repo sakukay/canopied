@@ -795,3 +795,65 @@ def test_xff_rightmost_hop_prevents_ip_spoofing() -> None:
     }
     req = Request(scope)
     assert extract_client_ip(req, trusted_proxy_hops=1) == "203.0.113.77"
+
+
+def test_cross_tenant_and_unauth_isolation_on_group_crud_and_append() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings()
+    app = create_app(
+        settings=settings,
+        repo=repo,
+        gis_index=_make_gis_index(),
+        satellite_provider=_FakeSatelliteProvider(),
+        kb_store=KnowledgeBaseStore(KB_DB_PATH),
+    )
+    tenant_a = {"Authorization": "Bearer test-uid:iso_group_a"}
+    tenant_b = {"Authorization": "Bearer test-uid:iso_group_b"}
+    append_body = {
+        "plots_geojson": {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {"plot_ref": "ISO-1", "declared_area_ha": 1.0, "owner_name": "K. Perera"},
+                    "geometry": KALUTARA_POINT,
+                }
+            ],
+        }
+    }
+
+    with TestClient(app) as client:
+        # Unauthenticated requests blocked with 401
+        assert client.post("/api/v1/workspace/batches", json={"label": "Unauth"}).status_code == 401
+        assert client.patch("/api/v1/workspace/batch/missing", json={"label": "Unauth"}).status_code == 401
+        assert client.delete("/api/v1/workspace/batch/missing").status_code == 401
+        assert client.post("/api/v1/workspace/batch/missing/plots", json=append_body).status_code == 401
+
+        # Tenant A creates a group
+        created = client.post("/api/v1/workspace/batches", headers=tenant_a, json={"label": "Tenant A Group"})
+        assert created.status_code == 201
+        bid = created.json()["batch_id"]
+
+        # Tenant B is strictly blocked (404) from renaming, appending to, or deleting Tenant A's group
+        assert (
+            client.patch(
+                f"/api/v1/workspace/batch/{bid}",
+                headers=tenant_b,
+                json={"label": "Hijack"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client.post(
+                f"/api/v1/workspace/batch/{bid}/plots",
+                headers=tenant_b,
+                json=append_body,
+            ).status_code
+            == 404
+        )
+        assert client.delete(f"/api/v1/workspace/batch/{bid}", headers=tenant_b).status_code == 404
+
+        # Tenant A group remains intact
+        fetched = client.get(f"/api/v1/workspace/batches/{bid}", headers=tenant_a)
+        assert fetched.status_code == 200
+        assert fetched.json()["label"] == "Tenant A Group"
