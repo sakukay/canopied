@@ -169,9 +169,14 @@ test("frontend UI components contain zero capture= attributes and include Google
   }
 
   const watchAuthSrc = fs.readFileSync(WATCH_AUTH_PATH, "utf8");
+  const enMessages = JSON.parse(
+    fs.readFileSync(path.join(FRONTEND_DIR, "messages", "en.json"), "utf8"),
+  );
   assert.ok(
-    watchAuthSrc.includes("Signs in or creates a new isolated workspace automatically."),
-    "WatchAuthGate.tsx must show the Google sign-in workspace helper caption",
+    watchAuthSrc.includes("m.googleNote") &&
+      enMessages.signin.googleNote ===
+        "Signs in or creates a new isolated workspace automatically.",
+    "WatchAuthGate.tsx must render the Google sign-in workspace helper caption",
   );
 });
 

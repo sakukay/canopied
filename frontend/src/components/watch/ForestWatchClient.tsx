@@ -46,6 +46,7 @@ import {
   WhatsappLogo,
   XCircle,
 } from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { IconButton } from "@/components/kit/Button";
 import { Chip } from "@/components/kit/Chip";
 import { CountUpNumber } from "@/components/kit/CountUpNumber";
@@ -54,6 +55,7 @@ import { Panel } from "@/components/kit/Panel";
 import { usePanelSize } from "@/components/kit/usePanelSize";
 import { PopoverMenu } from "@/components/kit/PopoverMenu";
 import { SegmentedControl } from "@/components/kit/SegmentedControl";
+import { StatusBanner } from "@/components/kit/StatusBanner";
 import { useToast } from "@/components/kit/ToastProvider";
 import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
 import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
@@ -74,6 +76,7 @@ import type {
 import WatchMiniMap from "@/components/watch/WatchMiniMap";
 import { BRAND } from "@/config/brand";
 import {
+  ApiError,
   appendPlotsToBatch,
   bootstrapWorkspace,
   createWorkspaceBatch,
@@ -118,12 +121,14 @@ import {
   type AuthSessionUser,
 } from "@/lib/firebaseAuth";
 import {
+  buildPrintableSignedBatchAuditReportHtml,
   buildPrintableWatchdogSummaryHtml,
   buildWatchdogSummaryData,
   buildWatchdogSummaryPlainText,
   downloadBlobFile,
   printHtmlDocument,
 } from "@/lib/landReport";
+import { interpolate } from "@/lib/i18n";
 import {
   deriveWatchdogAlerts,
   SAMPLE_RESERVES,
@@ -298,8 +303,11 @@ function maskOfflineOwnerPii(raw: string): string {
 }
 
 export default function ForestWatchClient() {
+  const { lang, messages } = useLanguage();
+  const wm = messages.watch;
   const { showToast } = useToast();
   const { size: lpSize, setSize: setLpSize, restore: restoreLp } = usePanelSize("watch-list");
+  const [quotaNotice, setQuotaNotice] = useState(false);
 
   const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -336,6 +344,7 @@ export default function ForestWatchClient() {
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadFirstVisit, setUploadFirstVisit] = useState(false);
+  const [isOffline, setIsOffline] = useState(false);
 
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupInput, setNewGroupInput] = useState("");
@@ -388,6 +397,19 @@ export default function ForestWatchClient() {
       stopPolling();
     };
   }, [stopPolling]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsOffline(!window.navigator.onLine);
+    const onOnline = () => setIsOffline(false);
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
 
   useEffect(() => {
     const unsubscribe = subscribeAuthState((user) => {
@@ -451,14 +473,17 @@ export default function ForestWatchClient() {
     ) => {
       stopPolling();
       const statusRes = await fetchBatchStatus(token, batchId);
+      if (!mountedRef.current) return;
       const view = mapBatchStatusToViewModel(statusRes);
       setBatch(view);
 
       if (statusRes.status === "PROCESSING") {
         pollTimerRef.current = setTimeout(() => {
+          if (!mountedRef.current) return;
           void (async () => {
             try {
               const latestToken = (await getCurrentIdToken()) || token;
+              if (!mountedRef.current) return;
               await loadBatchById(latestToken, batchId, {
                 wasPolling: true,
                 onFinished: options?.onFinished,
@@ -474,6 +499,7 @@ export default function ForestWatchClient() {
       if (options?.wasPolling) {
         try {
           const refreshed = await listWorkspaceBatches(token, 25, 0);
+          if (!mountedRef.current) return;
           setWorkspaceBatches(refreshed);
         } catch {
           // Non-blocking list refresh.
@@ -483,8 +509,10 @@ export default function ForestWatchClient() {
 
       try {
         const reserves = await fetchBatchReserves(token, batchId);
+        if (!mountedRef.current) return;
         setReservesGeoJson(reserves.features.length > 0 ? reserves : SAMPLE_RESERVES);
       } catch {
+        if (!mountedRef.current) return;
         setReservesGeoJson(SAMPLE_RESERVES);
       }
     },
@@ -1126,6 +1154,9 @@ export default function ForestWatchClient() {
       }
       showToast("Scan finished. No new clearing found.", "check-circle");
     } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setQuotaNotice(true);
+      }
       showToast(err instanceof Error ? err.message : "Scan failed.", "warning");
     } finally {
       setWatchdogScanning(false);
@@ -1281,6 +1312,28 @@ export default function ForestWatchClient() {
     } finally {
       setExportBusy(false);
     }
+  }
+
+  function handlePrintAuditReport() {
+    if (!batch) return;
+    const html = buildPrintableSignedBatchAuditReportHtml(
+      {
+        batchLabel: batch.batchLabel,
+        organisationName: workspaceProfile?.org_name || BRAND.appName,
+        status: batch.status,
+        signedAt: batch.signedAt,
+        signedByName: batch.signedByName,
+        dossierSha256: batch.dossierSha256,
+        hsCode: batch.hsCode,
+        naturalRubberPct: batch.naturalRubberPct,
+        netMassKg: batch.netMassKg,
+        effectiveYieldKgHaYr: batch.volumeCheck?.effective_yield_kg_ha_yr ?? null,
+        plots: activePlots,
+      },
+      lang,
+    );
+    printHtmlDocument(html, `${batch.batchLabel.replace(/\W+/g, "-")}-audit-report.html`);
+    showToast("Audit report ready to print or save as PDF", "check-circle");
   }
 
   function handleAssistantUiActions(actions: AtlasUiAction[]) {
@@ -1714,9 +1767,10 @@ export default function ForestWatchClient() {
           role="menuitem"
           onClick={() => {
             setMoreMenuOpen(false);
+            const brandSlug = BRAND.appName.toLowerCase().replace(/[^a-z0-9]+/g, "-");
             downloadBlobFile(
               buildSamplePlotsCsv(),
-              "canopied-sample-plots.csv",
+              `${brandSlug}-sample-plots.csv`,
               "text/csv;charset=utf-8",
             );
             showToast("Sample CSV downloaded", "check-circle");
@@ -1777,19 +1831,19 @@ export default function ForestWatchClient() {
           options={[
             {
               value: "map",
-              label: "Forest map",
+              label: wm.tabMap,
               icon: <MapTrifold size={17} weight="light" aria-hidden="true" />,
             },
             {
               value: "volume",
-              label: "Volume checks",
+              label: wm.tabVolume,
               icon: <Scales size={17} weight="light" aria-hidden="true" />,
             },
             {
               value: "export",
               label: (
                 <span className="inline-flex items-center gap-1">
-                  <span>Export for EU</span>
+                  <span>{wm.tabExport.replace(" (TRACES)", "")}</span>
                   <span className="trx">(TRACES)</span>
                 </span>
               ),
@@ -1882,7 +1936,7 @@ export default function ForestWatchClient() {
           <div className="flex min-h-0 flex-1 flex-col">
             <div className="ph-head">
               <h2>
-                Plots <span className="count">{activePlots.length}</span>
+                {wm.plotsHeading} <span className="count">{activePlots.length}</span>
               </h2>
               <span className="small inline-flex items-center gap-1">
                 <Clock size={14} weight="light" aria-hidden="true" />
@@ -1892,6 +1946,70 @@ export default function ForestWatchClient() {
               </span>
               <span className="grow" />
             </div>
+
+            {isOffline ? (
+              <div className="mb-2.5">
+                <StatusBanner tone="review">
+                  {interpolate(messages.common.offlineNotice, {
+                    assistant: BRAND.assistantName,
+                  })}
+                </StatusBanner>
+              </div>
+            ) : null}
+
+            {quotaNotice ? (
+              <div className="mb-2.5">
+                <StatusBanner tone="review">
+                  {interpolate(messages.common.quotaNotice, {
+                    assistant: BRAND.assistantName,
+                  })}
+                </StatusBanner>
+              </div>
+            ) : null}
+
+            {batch?.status === "PROCESSING" && !uploadOpen ? (
+              <div className="mb-2.5 grid gap-1.5 rounded-[14px] bg-[var(--surface-2)] p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-[var(--ink)]">
+                  <span>
+                    {interpolate(wm.processingProgress, {
+                      done: Math.min(batch.completedPlots, Math.max(1, batch.totalPlots)),
+                      total: Math.max(1, batch.totalPlots),
+                    })}
+                  </span>
+                  <span className="num text-[var(--muted)]">{batch.progressPct}%</span>
+                </div>
+                <div className="pbar">
+                  <i style={{ width: `${Math.min(100, Math.max(5, batch.progressPct))}%` }} />
+                </div>
+              </div>
+            ) : null}
+
+            {batch?.status === "FAILED" ? (
+              <div className="mb-2.5">
+                <StatusBanner
+                  tone="block"
+                  title={wm.failedBatchTitle}
+                  action={
+                    <button
+                      type="button"
+                      className="btn btn-line btn-sm"
+                      onClick={() => {
+                        void (async () => {
+                          const token = await getCurrentIdToken();
+                          if (token && batch) {
+                            await loadBatchById(token, batch.id);
+                          }
+                        })();
+                      }}
+                    >
+                      {wm.retryBatchBtn}
+                    </button>
+                  }
+                >
+                  {batch.errorMessage || wm.failedBatchFallback}
+                </StatusBanner>
+              </div>
+            ) : null}
 
             <div className="lockbar">
               <LockSimple
@@ -1915,8 +2033,8 @@ export default function ForestWatchClient() {
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search plot, village, district or permit"
-                aria-label="Search plot, village, district or permit"
+                placeholder={wm.searchPlaceholder}
+                aria-label={wm.searchPlaceholder}
               />
             </label>
 
@@ -1926,7 +2044,7 @@ export default function ForestWatchClient() {
                 aria-pressed={plotFilter === "all"}
                 onClick={() => setPlotFilter("all")}
               >
-                All
+                {wm.filterAll}
               </button>
               <button
                 type="button"
@@ -1934,7 +2052,7 @@ export default function ForestWatchClient() {
                 onClick={() => setPlotFilter("pass")}
               >
                 <span className="dot pass" />
-                <span>Ready</span>
+                <span>{wm.filterReady}</span>
               </button>
               <button
                 type="button"
@@ -1942,7 +2060,7 @@ export default function ForestWatchClient() {
                 onClick={() => setPlotFilter("review")}
               >
                 <span className="dot review" />
-                <span>Review</span>
+                <span>{wm.filterReview}</span>
               </button>
               <button
                 type="button"
@@ -1950,7 +2068,7 @@ export default function ForestWatchClient() {
                 onClick={() => setPlotFilter("block")}
               >
                 <span className="dot block" />
-                <span>Not ready</span>
+                <span>{wm.filterNotReady}</span>
               </button>
               <button
                 type="button"
@@ -1958,7 +2076,7 @@ export default function ForestWatchClient() {
                 onClick={() => setPlotFilter("near")}
               >
                 <TreeEvergreen size={15} weight="light" aria-hidden="true" />
-                <span>Within 3 km</span>
+                <span>{wm.filterNear}</span>
               </button>
             </div>
 
@@ -1978,7 +2096,7 @@ export default function ForestWatchClient() {
                       onClick={openAddPlotMode}
                     >
                       <Plus size={15} weight="regular" aria-hidden="true" />
-                      <span>Add plot</span>
+                      <span>{wm.addPlotBtn}</span>
                     </button>
                     <button
                       type="button"
@@ -1987,7 +2105,7 @@ export default function ForestWatchClient() {
                       onClick={() => openUploadModal(false)}
                     >
                       <UploadSimple size={15} weight="light" aria-hidden="true" />
-                      <span>Upload plots</span>
+                      <span>{wm.uploadPlotsBtn}</span>
                     </button>
                   </div>
                 </div>
@@ -1999,9 +2117,8 @@ export default function ForestWatchClient() {
                     className="text-[var(--faint)]"
                     aria-hidden="true"
                   />
-                  <p className="small m-0">
-                    No plots match. Try another search or filter.
-                  </p>
+                  <b className="text-[14px] font-semibold">{wm.emptyFilterTitle}</b>
+                  <p className="small m-0">{wm.emptyFilterBody}</p>
                   <button
                     type="button"
                     className="btn btn-line btn-sm"
@@ -2010,7 +2127,7 @@ export default function ForestWatchClient() {
                       setPlotFilter("all");
                     }}
                   >
-                    Clear filters
+                    {messages.common.clearFilters}
                   </button>
                 </div>
               ) : (
@@ -2144,7 +2261,7 @@ export default function ForestWatchClient() {
           <div className="sc-h">
             <h3>
               <Siren size={19} weight="light" className="ph-light" aria-hidden="true" />
-              <span>Forest alerts</span>
+              <span>{wm.alertsTitle}</span>
               <Chip variant="block" className="h-[22px]">
                 {displayedAlerts.length}
               </Chip>
@@ -2216,14 +2333,19 @@ export default function ForestWatchClient() {
                 })}
               </div>
             ) : (
-              <div className="card-2 flex items-center gap-2.5 p-3.5">
+              <div className="card-2 flex items-start gap-2.5 p-3.5">
                 <ShieldCheck
                   size={24}
                   weight="light"
                   className="shrink-0 text-[var(--pass)]"
                   aria-hidden="true"
                 />
-                <span className="small">No alerts in this group.</span>
+                <div className="grid gap-0.5">
+                  <b className="text-[13px] font-semibold text-[var(--ink)]">
+                    {wm.noAlertsTitle}
+                  </b>
+                  <span className="small">{wm.noAlertsBody}</span>
+                </div>
               </div>
             )}
 
@@ -2251,7 +2373,7 @@ export default function ForestWatchClient() {
                 onClick={() => setSummaryOpen(true)}
               >
                 <FileText size={15} weight="light" aria-hidden="true" />
-                <span>Summary for Forest Dept and RDD</span>
+                <span>{wm.summaryCta}</span>
               </button>
             </div>
           </div>
@@ -2423,12 +2545,14 @@ export default function ForestWatchClient() {
           onSignOff={handleSignOff}
           onDownloadTraces={handleDownloadTraces}
           onDownloadDossier={handleDownloadDossier}
+          onPrintAuditReport={handlePrintAuditReport}
         />
       ) : null}
 
       <UploadPlotsModal
         open={uploadOpen}
         firstVisit={uploadFirstVisit}
+        isOffline={isOffline}
         hasActiveGroup={Boolean(batch)}
         isCurrentGroupLocked={Boolean(isLocked)}
         currentGroupPlotCount={activePlots.length}
@@ -2615,7 +2739,7 @@ export default function ForestWatchClient() {
       <DialogModal
         open={summaryOpen}
         onClose={() => setSummaryOpen(false)}
-        title="Forest Department and RDD summary"
+        title={wm.summaryModalTitle}
         subtitle={`${summaryData.batchName} | ${summaryData.totalPlots} plots | checked ${summaryData.checkedLabel}`}
         wide
         actions={
@@ -2630,19 +2754,19 @@ export default function ForestWatchClient() {
               }}
             >
               <Copy size={16} weight="light" aria-hidden="true" />
-              <span>Copy</span>
+              <span>{wm.summaryCopyBtn}</span>
             </button>
             <button
               type="button"
               className="btn btn-lime"
               onClick={() => {
-                const html = buildPrintableWatchdogSummaryHtml(summaryData, "en");
+                const html = buildPrintableWatchdogSummaryHtml(summaryData, lang);
                 printHtmlDocument(html, "forest-dept-rdd-summary.html");
                 showToast("Summary ready to print or save as PDF", "check-circle");
               }}
             >
               <Printer size={16} weight="light" aria-hidden="true" />
-              <span>Print or save PDF</span>
+              <span>{wm.summaryPrintBtn}</span>
             </button>
           </>
         }
@@ -2654,9 +2778,7 @@ export default function ForestWatchClient() {
             className="shrink-0 text-[var(--pass)]"
             aria-hidden="true"
           />
-          <span className="small text-[var(--ink)]">
-            No farmer names, ID numbers or phone numbers in this summary.
-          </span>
+          <span className="small text-[var(--ink)]">{wm.summaryPrivacyBanner}</span>
         </div>
         <div className="overflow-x-auto">
           <table className="sumtab">
@@ -2713,6 +2835,7 @@ export default function ForestWatchClient() {
         activeTab="watch"
         idToken={idToken}
         userName={orgName}
+        isOffline={isOffline}
         question="How can I help with this group?"
         hint={`${BRAND.assistantName} reads your group and the EU rules, and explains results. It never changes a result, signs off or exports.`}
         suggestions={suggestions}

@@ -1,14 +1,7 @@
 "use client";
 
 import { Check } from "@phosphor-icons/react";
-
-export const CHECKING_STEP_LABELS = [
-  "Checking the plot shape and size",
-  "Finding your village",
-  "Checking protected forests nearby",
-  "Comparing satellite images from 2020 and today",
-  "Writing your result",
-] as const;
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 
 export function mapTraceStepToCheckIndex(stepId: string): number {
   switch (stepId) {
@@ -53,20 +46,30 @@ export function CheckingStepsPane({
   activeStepIndex: number;
   completedCount: number;
 }) {
+  const { messages } = useLanguage();
+  const c = messages.check;
+  const steps = [
+    c.checkStep1,
+    c.checkStep2,
+    c.checkStep3,
+    c.checkStep4,
+    c.checkStep5,
+  ] as const;
+
   return (
     <div className="pane">
       <div>
-        <h2 className="q">Checking your land...</h2>
-        <p className="qs">This takes about 20 seconds. Keep this screen open.</p>
+        <h2 className="q">{c.checkingBtn}</h2>
+        <p className="qs">{c.checkingNote}</p>
       </div>
 
       <div className="checking" aria-live="polite">
-        {CHECKING_STEP_LABELS.map((label, idx) => {
+        {steps.map((label, idx) => {
           const isDone = idx < completedCount;
           const isRun = !isDone && idx === activeStepIndex;
           const stateClass = isDone ? "ck ok" : isRun ? "ck run" : "ck";
           return (
-            <div key={label} className={stateClass}>
+            <div key={idx} className={stateClass}>
               <span className="ci" aria-hidden="true">
                 <Check size={16} weight="bold" />
               </span>

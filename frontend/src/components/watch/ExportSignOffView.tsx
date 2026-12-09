@@ -11,13 +11,16 @@ import {
   GlobeHemisphereWest,
   LockSimple,
   MapPinArea,
+  Printer,
   SealCheck,
   Signature,
   User,
   WarningCircle,
   XCircle,
 } from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { BRAND } from "@/config/brand";
+import { interpolate } from "@/lib/i18n";
 import type { WatchBatchView } from "@/lib/batchUpload";
 import { BOM_PRESETS, type WatchPlotRecord } from "@/lib/sampleWatchData";
 
@@ -36,6 +39,7 @@ interface ExportSignOffViewProps {
   }) => Promise<void>;
   onDownloadTraces: () => Promise<void>;
   onDownloadDossier: () => Promise<void>;
+  onPrintAuditReport: () => void;
 }
 
 function effectiveVerdict(plot: WatchPlotRecord) {
@@ -53,7 +57,10 @@ export default function ExportSignOffView({
   onSignOff,
   onDownloadTraces,
   onDownloadDossier,
+  onPrintAuditReport,
 }: ExportSignOffViewProps) {
+  const { messages } = useLanguage();
+  const wm = messages.watch;
   const activePlots = batch.plots.filter((p) => !p.removedFromShipment);
   const flaggedPlots = activePlots.filter((p) => effectiveVerdict(p) !== "GREEN");
   const readyCount = activePlots.length - flaggedPlots.length;
@@ -119,11 +126,8 @@ export default function ExportSignOffView({
     >
       <div className="vhead">
         <div className="flex-1">
-          <h2>Review and sign off</h2>
-          <p>
-            A compliance officer must check and sign before the EU file (TRACES) is created.{" "}
-            {BRAND.assistantName} can&apos;t sign or export.
-          </p>
+          <h2>{wm.exportTitle}</h2>
+          <p>{interpolate(wm.exportSubtitle, { assistant: BRAND.assistantName })}</p>
         </div>
       </div>
 
@@ -212,11 +216,13 @@ export default function ExportSignOffView({
             {!isLocked ? (
               <div
                 className={`zone ${
-                  flaggedPlots.length > 0 || activePlots.length === 0 ? "locked" : ""
+                  flaggedPlots.length > 0 || activePlots.length === 0 || volumeBlocked
+                    ? "locked"
+                    : ""
                 }`}
               >
                 {lockMessage ? (
-                  <div className="lockmsg">
+                  <div className="lockmsg on">
                     <LockSimple size={16} weight="fill" aria-hidden="true" />
                     <span>{lockMessage}</span>
                   </div>
@@ -496,6 +502,27 @@ export default function ExportSignOffView({
                 >
                   <DownloadSimple size={15} weight="light" aria-hidden="true" />
                   <span>Download</span>
+                </button>
+              </div>
+
+              <div className="dl">
+                <Printer
+                  size={26}
+                  weight="light"
+                  className="shrink-0 text-[var(--lime)]"
+                  aria-hidden="true"
+                />
+                <div className="grow">
+                  <b>{wm.auditReportTitle}</b>
+                  <small>{wm.auditReportSubtitle}</small>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-lime btn-sm"
+                  onClick={onPrintAuditReport}
+                >
+                  <Printer size={15} weight="light" aria-hidden="true" />
+                  <span>{wm.printAuditReport}</span>
                 </button>
               </div>
             </div>

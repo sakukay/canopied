@@ -4,6 +4,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -127,6 +128,16 @@ export async function signOutUser(): Promise<void> {
   const auth = getFirebaseAuthInstance();
   if (!auth) return;
   await signOut(auth);
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  const auth = getFirebaseAuthInstance();
+  if (!auth) {
+    throw new Error(
+      "Firebase Authentication is not configured in this environment yet.",
+    );
+  }
+  await sendPasswordResetEmail(auth, email.trim());
 }
 
 export async function getCurrentIdToken(forceRefresh = false): Promise<string | null> {

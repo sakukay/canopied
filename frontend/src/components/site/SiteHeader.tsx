@@ -19,6 +19,7 @@ import { LogoMark } from "@/components/kit/LogoMark";
 import { PopoverMenu } from "@/components/kit/PopoverMenu";
 import { useToast } from "@/components/kit/ToastProvider";
 import { subscribeAuthState } from "@/lib/firebaseAuth";
+import { interpolate } from "@/lib/i18n";
 
 export type SitePageId = "home" | "how" | "accuracy" | "contact" | "privacy";
 
@@ -35,8 +36,9 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
   const langBtnRef = useRef<HTMLButtonElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const { lang, setLang, languages } = useLanguage();
+  const { lang, setLang, languages, messages } = useLanguage();
   const { showToast } = useToast();
+  const sh = messages.site.header;
 
   useEffect(() => {
     const onScroll = () => {
@@ -62,14 +64,14 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
           <span>{BRAND.appName}</span>
         </Link>
 
-        <nav className="hnav" aria-label="Main">
-          <Link href="/check">Plot Check</Link>
-          <Link href="/watch">Forest Watch</Link>
+        <nav className="hnav" aria-label={sh.mainNav}>
+          <Link href="/check">{sh.plotCheck}</Link>
+          <Link href="/watch">{sh.forestWatch}</Link>
           <Link
             href="/contact"
             aria-current={activePage === "contact" ? "page" : undefined}
           >
-            Contact us
+            {sh.contactUs}
           </Link>
         </nav>
 
@@ -78,7 +80,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
             ref={langBtnRef}
             type="button"
             className="langp"
-            aria-label="Language"
+            aria-label={messages.common.language}
             aria-expanded={langMenuOpen}
             onClick={() => setLangMenuOpen((prev) => !prev)}
           >
@@ -89,11 +91,11 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
 
           {signedIn ? (
             <Link className="btn btn-dark btn-sm" href="/watch">
-              Open Forest Watch
+              {sh.openForestWatch}
             </Link>
           ) : (
             <Link className="signin" href="/signin">
-              Sign in
+              {sh.signIn}
             </Link>
           )}
 
@@ -101,7 +103,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
             ref={mobileMenuBtnRef}
             type="button"
             className="icon-btn flat hmenu"
-            aria-label="Menu"
+            aria-label={sh.menu}
             aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen((prev) => !prev)}
           >
@@ -115,9 +117,9 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
         anchorRef={langBtnRef}
         onClose={() => setLangMenuOpen(false)}
         side="bottom-right"
-        ariaLabel="Select language"
+        ariaLabel={sh.selectLanguage}
       >
-        <div className="mh">Language</div>
+        <div className="mh">{messages.common.language}</div>
         {languages.map((option) => {
           const active = option.code === lang;
           return (
@@ -130,7 +132,12 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
               onClick={() => {
                 setLang(option.code);
                 setLangMenuOpen(false);
-                showToast(`Language: ${option.label}`, "translate");
+                showToast(
+                  interpolate(messages.common.languageChanged, {
+                    label: option.label,
+                  }),
+                  "translate",
+                );
               }}
             >
               {active ? (
@@ -149,7 +156,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
         anchorRef={mobileMenuBtnRef}
         onClose={() => setMobileMenuOpen(false)}
         side="bottom-right"
-        ariaLabel="Site navigation"
+        ariaLabel={sh.siteNav}
       >
         <Link
           href="/check"
@@ -157,7 +164,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
           onClick={() => setMobileMenuOpen(false)}
         >
           <MapPinArea size={18} weight="light" aria-hidden="true" />
-          <span>Plot Check</span>
+          <span>{sh.plotCheck}</span>
         </Link>
         <Link
           href="/watch"
@@ -165,7 +172,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
           onClick={() => setMobileMenuOpen(false)}
         >
           <Buildings size={18} weight="light" aria-hidden="true" />
-          <span>Forest Watch</span>
+          <span>{sh.forestWatch}</span>
         </Link>
         <Link
           href="/contact"
@@ -173,7 +180,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
           onClick={() => setMobileMenuOpen(false)}
         >
           <EnvelopeSimple size={18} weight="light" aria-hidden="true" />
-          <span>Contact us</span>
+          <span>{sh.contactUs}</span>
         </Link>
         <div className="divider my-1.5" />
         <Link
@@ -182,7 +189,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
           onClick={() => setMobileMenuOpen(false)}
         >
           <SignIn size={18} weight="light" aria-hidden="true" />
-          <span>{signedIn ? "Open Forest Watch" : "Sign in"}</span>
+          <span>{signedIn ? sh.openForestWatch : sh.signIn}</span>
         </Link>
       </PopoverMenu>
     </header>

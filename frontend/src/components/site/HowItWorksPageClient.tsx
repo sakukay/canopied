@@ -17,53 +17,37 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import { BRAND } from "@/config/brand";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { StaggerGroup, StaggerItem } from "@/components/kit/MotionPrimitives";
 import { SegmentedControl } from "@/components/kit/SegmentedControl";
 import { SiteShell } from "@/components/site/SiteShell";
 import { subscribeAuthState } from "@/lib/firebaseAuth";
+import { interpolate } from "@/lib/i18n";
 
 type WatchStageTab = "a" | "b" | "c";
 
-const WATCH_STAGE_STEPS: Record<
-  WatchStageTab,
-  readonly { title: string; desc: string }[]
-> = {
-  a: [
-    {
-      title: "Upload plots",
-      desc: "Add a GeoJSON or CSV file, or try a sample group.",
-    },
-    {
-      title: "Every plot is checked",
-      desc: "Against 2020 forest maps, satellite images from today and protected forests.",
-    },
-  ],
-  b: [
-    {
-      title: "See flags on the map",
-      desc: "Plots inside protected forests or needing review are marked in red or amber.",
-    },
-    {
-      title: "Confirm replanting",
-      desc: "Add a field photo if you have one, then confirm normal replanting so the farmer keeps selling.",
-    },
-  ],
-  c: [
-    {
-      title: "Check rubber amounts",
-      desc: "Make sure the shipment matches what the land can grow in a year.",
-    },
-    {
-      title: "Sign off and download",
-      desc: "Tick the officer statements, sign, and download the EU file and audit record.",
-    },
-  ],
-};
-
 export function HowItWorksPageClient() {
+  const { messages } = useLanguage();
+  const hw = messages.howItWorks;
+
   const [stageTab, setStageTab] = useState<WatchStageTab>("a");
   const [signedIn, setSignedIn] = useState(false);
   const pvCarRef = useRef<HTMLDivElement | null>(null);
+
+  const stageSteps: Record<WatchStageTab, readonly { title: string; desc: string }[]> = {
+    a: [
+      { title: hw.stageA1Title, desc: hw.stageA1Desc },
+      { title: hw.stageA2Title, desc: hw.stageA2Desc },
+    ],
+    b: [
+      { title: hw.stageB1Title, desc: hw.stageB1Desc },
+      { title: hw.stageB2Title, desc: hw.stageB2Desc },
+    ],
+    c: [
+      { title: hw.stageC1Title, desc: hw.stageC1Desc },
+      { title: hw.stageC2Title, desc: hw.stageC2Desc },
+    ],
+  };
 
   useEffect(() => {
     const unsubscribe = subscribeAuthState((user) => {
@@ -84,24 +68,23 @@ export function HowItWorksPageClient() {
         <div style={{ display: "grid", gap: "18px" }}>
           <span className="eyebrow-pill rv" style={{ justifySelf: "start" }}>
             <BookOpenText size={15} weight="fill" aria-hidden="true" />
-            <span>How it works</span>
+            <span>{hw.eyebrow}</span>
           </span>
           <h1 className="h-xl rv" style={{ fontSize: "clamp(34px,4.6vw,60px)" }}>
-            From a rubber plot to an EU-ready file.
+            {hw.title}
           </h1>
           <p className="lead rv" style={{ margin: 0 }}>
-            Farmers check one plot on their phone. Exporters check whole groups before they ship.
-            Both use the same forest maps and the same fixed rules.
+            {hw.lead}
           </p>
           <div className="rv" style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
             <Link className="btn btn-lime btn-split" href="/check">
-              <span>Check my land</span>
+              <span>{hw.checkCta}</span>
               <span className="bi" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>
             <Link className="btn btn-line" href="/accuracy">
-              How accurate is it?
+              {hw.accuracyCta}
             </Link>
           </div>
         </div>
@@ -109,7 +92,7 @@ export function HowItWorksPageClient() {
         <div
           className="img rv"
           role="img"
-          aria-label="Rubber smallholding in Sri Lanka"
+          aria-label={hw.imgAlt}
           style={{ backgroundImage: "url(/img/rubber-walk.jpg)" }}
         >
           <span
@@ -117,62 +100,59 @@ export function HowItWorksPageClient() {
             style={{ background: "rgba(255,255,255,.9)" }}
           >
             <MapPin size={15} weight="light" aria-hidden="true" />
-            <span>Rubber smallholding, Sri Lanka</span>
+            <span>{hw.imgBadge}</span>
           </span>
         </div>
       </section>
 
       <section className="band wrap">
         <p className="statement rv">
-          We compare your land with{" "}
+          {hw.statement1}{" "}
           <span
             className="inl-img"
             style={{ backgroundImage: "url(/img/sat-clean-2020.jpg)" }}
             aria-hidden="true"
           />{" "}
-          <b>forest maps from 2020</b> and{" "}
+          <b>{hw.statement2}</b> {hw.statement3}{" "}
           <span
             className="inl-img"
             style={{ backgroundImage: "url(/img/sat-clean-today.jpg)" }}
             aria-hidden="true"
           />{" "}
-          <b>satellite images from today</b>, and check how close it is to protected forests.
+          <b>{hw.statement4}</b>
+          {hw.statement5}
         </p>
       </section>
 
       <section className="wrap">
         <div className="aud">
           <article className="ac l rv">
-            <span className="small">For farmers, collectors and field officers</span>
-            <h2>Plot Check, in three steps</h2>
+            <span className="small">{hw.plotTag}</span>
+            <h2>{hw.plotTitle}</h2>
             <div className="stepl">
               <div className="si">
                 <span className="n">1</span>
                 <div>
-                  <b>Mark your land</b>
-                  <span>
-                    Use your location, draw the corners on the map, or upload a map file.
-                  </span>
+                  <b>{hw.plotS1Title}</b>
+                  <span>{hw.plotS1Desc}</span>
                 </div>
               </div>
               <div className="si">
                 <span className="n">2</span>
                 <div>
-                  <b>Add your land papers</b>
+                  <b>{hw.plotS2Title}</b>
                   <span>
-                    Snap your deed or permit and {BRAND.assistantName} fills the details for you to
-                    check. No deed? Choose family land.
+                    {interpolate(hw.plotS2Desc, {
+                      assistant: BRAND.assistantName,
+                    })}
                   </span>
                 </div>
               </div>
               <div className="si">
                 <span className="n">3</span>
                 <div>
-                  <b>Get your result</b>
-                  <span>
-                    See the result with satellite images, download your land report, and share what
-                    to do next on WhatsApp.
-                  </span>
+                  <b>{hw.plotS3Title}</b>
+                  <span>{hw.plotS3Desc}</span>
                 </div>
               </div>
             </div>
@@ -181,7 +161,7 @@ export function HowItWorksPageClient() {
               style={{ justifySelf: "start" }}
               href="/check"
             >
-              <span>Check my land</span>
+              <span>{hw.checkCta}</span>
               <span className="bi" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
@@ -189,24 +169,24 @@ export function HowItWorksPageClient() {
           </article>
 
           <article className="ac d rv">
-            <span className="small">For exporters, auditors, government officers and NGOs</span>
-            <h2>Forest Watch, from plots to sign-off</h2>
+            <span className="small">{hw.watchTag}</span>
+            <h2>{hw.watchTitle}</h2>
             <div style={{ justifySelf: "start" }}>
               <SegmentedControl
                 tone="dark"
-                ariaLabel="Forest Watch workflow stages"
+                ariaLabel={hw.watchTitle}
                 value={stageTab}
                 onChange={setStageTab}
                 options={[
-                  { value: "a", label: "Check" },
-                  { value: "b", label: "Review" },
-                  { value: "c", label: "Sign off" },
+                  { value: "a", label: hw.tabCheck },
+                  { value: "b", label: hw.tabReview },
+                  { value: "c", label: hw.tabSignOff },
                 ]}
               />
             </div>
             <StaggerGroup key={stageTab} staggerMs={70} className="stepl">
-              {WATCH_STAGE_STEPS[stageTab].map((step, idx) => (
-                <StaggerItem key={step.title} risePx={8}>
+              {stageSteps[stageTab].map((step, idx) => (
+                <StaggerItem key={idx} risePx={8}>
                   <div className="si">
                     <span className="n">{idx + 1}</span>
                     <div>
@@ -222,7 +202,7 @@ export function HowItWorksPageClient() {
               style={{ justifySelf: "start" }}
               href={signedIn ? "/watch" : "/signin"}
             >
-              <span>Open Forest Watch</span>
+              <span>{hw.watchCta}</span>
               <span className="bi" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
@@ -233,10 +213,9 @@ export function HowItWorksPageClient() {
 
       <section className="band wrap">
         <div className="sechd">
-          <h2 className="h-l rv">What the result means</h2>
+          <h2 className="h-l rv">{hw.verdictHeading}</h2>
           <p className="lead rv" style={{ margin: 0, maxWidth: "440px" }}>
-            Every result comes with a colour, an icon and words, so it&apos;s clear even in bright
-            sun.
+            {hw.verdictLead}
           </p>
         </div>
         <div className="cols">
@@ -244,33 +223,25 @@ export function HowItWorksPageClient() {
             <span className="ic" aria-hidden="true">
               <CheckCircle size={26} weight="fill" />
             </span>
-            <h3>Forest-free. Ready to keep selling.</h3>
-            <p>
-              No forest was cleared on the land after 2020, and it is outside protected forests.
-            </p>
-            <span className="do">Next: share your land report with your buyer.</span>
+            <h3>{hw.passTitle}</h3>
+            <p>{hw.passDesc}</p>
+            <span className="do">{hw.passNext}</span>
           </div>
           <div className="colc r rv">
             <span className="ic" aria-hidden="true">
               <WarningCircle size={26} weight="fill" />
             </span>
-            <h3>Needs a quick review</h3>
-            <p>
-              Usually normal replanting: old rubber trees cut and new ones planted. A person checks
-              and confirms it.
-            </p>
-            <span className="do">Next: your buyer confirms the replanting.</span>
+            <h3>{hw.reviewTitle}</h3>
+            <p>{hw.reviewDesc}</p>
+            <span className="do">{hw.reviewNext}</span>
           </div>
           <div className="colc b rv">
             <span className="ic" aria-hidden="true">
               <XCircle size={26} weight="fill" />
             </span>
-            <h3>Not ready yet</h3>
-            <p>
-              The land is inside a protected forest, or forest was cleared after 2020. Rubber from
-              it can&apos;t go to the EU.
-            </p>
-            <span className="do">Next: see what to fix, or remove the plot from the shipment.</span>
+            <h3>{hw.blockTitle}</h3>
+            <p>{hw.blockDesc}</p>
+            <span className="do">{hw.blockNext}</span>
           </div>
         </div>
       </section>
@@ -278,12 +249,12 @@ export function HowItWorksPageClient() {
       <section className="soft band">
         <div className="wrap">
           <div className="sechd">
-            <h2 className="h-l rv">What happens to your information</h2>
+            <h2 className="h-l rv">{hw.privacyHeading}</h2>
             <div className="carnav">
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Previous"
+                aria-label={hw.prevBtn}
                 onClick={() => scrollCarousel(-1)}
               >
                 <ArrowLeft size={20} weight="light" aria-hidden="true" />
@@ -291,7 +262,7 @@ export function HowItWorksPageClient() {
               <button
                 type="button"
                 className="icon-btn"
-                aria-label="Next"
+                aria-label={hw.nextBtn}
                 onClick={() => scrollCarousel(1)}
               >
                 <ArrowRight size={20} weight="light" aria-hidden="true" />
@@ -303,7 +274,7 @@ export function HowItWorksPageClient() {
             ref={pvCarRef}
             className="car"
             tabIndex={0}
-            aria-label="Privacy safeguards"
+            aria-label={hw.privacyHeading}
             onKeyDown={(e) => {
               if (e.key === "ArrowRight") scrollCarousel(1);
               if (e.key === "ArrowLeft") scrollCarousel(-1);
@@ -313,32 +284,29 @@ export function HowItWorksPageClient() {
               <span className="num" aria-hidden="true">
                 <Camera size={20} weight="regular" />
               </span>
-              <h3>Deed photos are read, then deleted</h3>
-              <p>Your photo is read in memory and removed straight away. It is never stored.</p>
+              <h3>{hw.p1Title}</h3>
+              <p>{hw.p1Body}</p>
             </div>
             <div className="slide dk">
               <span className="num" aria-hidden="true">
                 <EyeSlash size={20} weight="regular" />
               </span>
-              <h3>ID and phone numbers are hidden</h3>
-              <p>NIC and phone numbers are masked before anything is shown or recorded.</p>
+              <h3>{hw.p2Title}</h3>
+              <p>{hw.p2Body}</p>
             </div>
             <div className="slide">
               <span className="num" aria-hidden="true">
                 <DeviceMobile size={20} weight="regular" />
               </span>
-              <h3>Saved plots stay on your phone</h3>
-              <p>
-                Plot Check stores nothing on our servers. Saved plots delete themselves after 24
-                hours.
-              </p>
+              <h3>{hw.p3Title}</h3>
+              <p>{hw.p3Body}</p>
             </div>
             <div className="slide dk">
               <span className="num" aria-hidden="true">
                 <LockSimple size={20} weight="regular" />
               </span>
-              <h3>Each company&apos;s data is separate</h3>
-              <p>Every organisation in Forest Watch has its own private workspace.</p>
+              <h3>{hw.p4Title}</h3>
+              <p>{hw.p4Body}</p>
             </div>
           </div>
 
@@ -347,7 +315,7 @@ export function HowItWorksPageClient() {
             href="/privacy"
             style={{ marginTop: "6px" }}
           >
-            <span>Read the privacy notice</span>
+            <span>{hw.privacyCta}</span>
             <span className="bi" aria-hidden="true">
               <ArrowUpRight size={17} weight="regular" />
             </span>
@@ -357,17 +325,17 @@ export function HowItWorksPageClient() {
 
       <section className="wrap band tight">
         <div className="cta rv">
-          <b>Ready to check your first plot?</b>
+          <b>{hw.closingTitle}</b>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <Link className="btn btn-lime" href="/check">
-              Check my land
+              {hw.checkCta}
             </Link>
             <Link
               className="btn"
               style={{ background: "rgba(255,255,255,.1)", color: "#fff" }}
               href={signedIn ? "/watch" : "/signin"}
             >
-              Open Forest Watch
+              {hw.watchCta}
             </Link>
           </div>
         </div>

@@ -13,6 +13,8 @@ import type { WatchPlotRecord } from "@/lib/sampleWatchData";
 export const WATERMARK_EN = "Pre-check only. Your buyer completes the EU export check.";
 export const GIS_ATTRIBUTION =
   "Esri, Maxar, Earthstar Geographics, OpenStreetMap, EU JRC, WDPA, HDX";
+export const AUDIT_REPORT_ATTRIBUTION =
+  "EU JRC, Hansen/UMD, Sentinel-2 (Google Earth Engine), UNEP-WCMC WDPA, HDX ADM4, RRISL";
 
 export interface LandReportContext {
   language: LanguageCode;
@@ -131,12 +133,12 @@ function getVerdictBannerStyle(verdict: PlotAuditResult["verdict"]["verdict"]): 
   badge: string;
 } {
   if (verdict === "GREEN") {
-    return { bg: "#ECFDF3", border: "#86EFAC", ink: "#14532D", badge: "PASS" };
+    return { bg: "#E2F3E9", border: "#9AD6B4", ink: "#11784C", badge: "PASS" };
   }
   if (verdict === "AMBER") {
-    return { bg: "#FEFCE8", border: "#FCD34D", ink: "#854D0E", badge: "REVIEW" };
+    return { bg: "#FFF0D3", border: "#F0C56B", ink: "#A86400", badge: "REVIEW" };
   }
-  return { bg: "#FEF2F2", border: "#FCA5A5", ink: "#991B1B", badge: "BLOCK" };
+  return { bg: "#FCE5E2", border: "#F0A49D", ink: "#C1352A", badge: "BLOCK" };
 }
 
 function baseDocumentShell(language: LanguageCode, title: string, bodyHtml: string): string {
@@ -147,95 +149,187 @@ function baseDocumentShell(language: LanguageCode, title: string, bodyHtml: stri
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(title)}</title>
   <style>
+    @font-face{font-family:"Geist";src:url("/fonts/geist-latin-wght-normal.woff2") format("woff2");font-weight:100 900;font-display:swap}
+    @font-face{font-family:"Noto Sans Sinhala";src:url("/fonts/noto-sans-sinhala-sinhala-400-normal.woff2") format("woff2");font-weight:400;font-display:swap}
+    @font-face{font-family:"Noto Sans Sinhala";src:url("/fonts/noto-sans-sinhala-sinhala-700-normal.woff2") format("woff2");font-weight:700;font-display:swap}
+    @font-face{font-family:"Noto Sans Tamil";src:url("/fonts/noto-sans-tamil-tamil-400-normal.woff2") format("woff2");font-weight:400;font-display:swap}
+    @font-face{font-family:"Noto Sans Tamil";src:url("/fonts/noto-sans-tamil-tamil-700-normal.woff2") format("woff2");font-weight:700;font-display:swap}
+    @page { size: A4; margin: 14mm; }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       padding: 24px;
-      background: #F7F8F6;
-      color: #111C16;
-      font-family: Inter, "Noto Sans Sinhala", "Noto Sans Tamil", system-ui, -apple-system, sans-serif;
-      font-size: 14px;
-      line-height: 1.5;
+      background: #ECEFEA;
+      color: #0E1B14;
+      font-family: "Geist", "Noto Sans Sinhala", "Noto Sans Tamil", system-ui, -apple-system, sans-serif;
+      font-size: 13.5px;
+      line-height: 1.55;
     }
     .sheet {
-      max-width: 820px;
+      max-width: 860px;
       margin: 0 auto;
       background: #FFFFFF;
-      border: 1px solid #D6DDD5;
-      border-radius: 8px;
-      padding: 24px;
+      border: 1px solid #E1E6DF;
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 12px 32px -12px rgba(8, 28, 18, 0.16);
     }
-    .watermark {
-      border: 1px solid #B4C0B3;
-      background: #EEF1EC;
-      color: #111C16;
-      padding: 10px 12px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 600;
-      margin-bottom: 16px;
-    }
-    .header {
+    .header-band {
+      background: #123524;
+      color: #FFFFFF;
+      padding: 18px 24px;
+      border-bottom: 4px solid #C9F24B;
       display: flex;
       justify-content: space-between;
       align-items: flex-start;
-      gap: 12px;
-      border-bottom: 1px solid #D6DDD5;
-      padding-bottom: 12px;
-      margin-bottom: 16px;
+      gap: 16px;
+      flex-wrap: wrap;
     }
-    .brand { font-size: 13px; font-weight: 600; color: #14532D; }
-    h1 { margin: 4px 0 0 0; font-size: 20px; line-height: 1.3; }
-    h2 { margin: 18px 0 8px 0; font-size: 15px; color: #111C16; }
-    .meta { font-size: 12px; color: #5C6D63; }
+    .header-brand {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      color: #C9F24B;
+      text-transform: uppercase;
+    }
+    .header-band h1 {
+      margin: 4px 0 0 0;
+      font-size: 20px;
+      line-height: 1.25;
+      color: #FFFFFF;
+      letter-spacing: -0.02em;
+    }
+    .header-sub {
+      margin-top: 4px;
+      font-size: 12.5px;
+      color: rgba(255, 255, 255, 0.8);
+    }
+    .header-meta {
+      text-align: right;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.85);
+    }
+    .body-pad {
+      padding: 20px 24px 24px;
+    }
+    .watermark {
+      border: 1px solid #C9D3C8;
+      background: #F3F5F1;
+      color: #0E1B14;
+      padding: 9px 12px;
+      border-radius: 10px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
+    h2 {
+      margin: 18px 0 8px 0;
+      font-size: 14.5px;
+      font-weight: 650;
+      color: #0E1B14;
+    }
+    .meta { font-size: 12px; color: #66746B; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .num { font-variant-numeric: tabular-nums; }
     .verdict {
-      padding: 14px;
-      border-radius: 8px;
+      padding: 13px 15px;
+      border-radius: 12px;
       border: 1px solid;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .badge {
       display: inline-block;
-      padding: 2px 8px;
-      border-radius: 4px;
+      padding: 2px 9px;
+      border-radius: 999px;
       color: #FFFFFF;
       font-size: 11px;
       font-weight: 700;
       margin-right: 8px;
+      letter-spacing: 0.02em;
+    }
+    .pill-lime {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: #C9F24B;
+      color: #0E1B14;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
       gap: 10px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
     .card {
-      border: 1px solid #D6DDD5;
-      border-radius: 6px;
+      border: 1px solid #E1E6DF;
+      border-radius: 10px;
       padding: 10px 12px;
-      background: #FFFFFF;
+      background: #F9FAF8;
     }
-    .card-label { font-size: 11px; color: #5C6D63; display: block; margin-bottom: 2px; }
-    .card-val { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .card-label { font-size: 11px; color: #66746B; display: block; margin-bottom: 2px; }
+    .card-val { font-size: 13.5px; font-weight: 600; color: #0E1B14; font-variant-numeric: tabular-nums; }
     ol { margin: 8px 0 0 0; padding-left: 20px; }
     li { margin-bottom: 6px; }
     .rc-item {
-      border: 1px solid #D6DDD5;
-      background: #F7F8F6;
-      border-radius: 6px;
-      padding: 8px 10px;
+      border: 1px solid #E1E6DF;
+      background: #F3F5F1;
+      border-radius: 10px;
+      padding: 9px 12px;
       margin-bottom: 8px;
+    }
+    table.rpt {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      margin-top: 6px;
+    }
+    table.rpt th {
+      text-align: left;
+      padding: 7px 6px;
+      background: #F3F5F1;
+      border-bottom: 1.5px solid #D3DBD1;
+      color: #2C3A31;
+      font-weight: 600;
+      font-size: 11px;
+    }
+    table.rpt td {
+      padding: 7px 6px;
+      border-bottom: 1px solid #E1E6DF;
+      vertical-align: top;
+    }
+    table.rpt td.n, table.rpt th.n { text-align: right; font-variant-numeric: tabular-nums; }
+    .hash-box {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #FFFFFF;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      word-break: break-all;
+    }
+    .attest-box {
+      margin-top: 16px;
+      padding: 14px;
+      border-radius: 12px;
+      background: #F3F5F1;
+      border: 1px solid #E1E6DF;
     }
     .footer {
       margin-top: 18px;
       padding-top: 12px;
-      border-top: 1px solid #D6DDD5;
+      border-top: 1px solid #E1E6DF;
       font-size: 11px;
-      color: #5C6D63;
+      color: #66746B;
     }
     @media print {
+      * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       body { background: #FFFFFF; padding: 0; }
-      .sheet { border: none; padding: 0; max-width: 100%; }
+      .sheet { border: none; border-radius: 0; box-shadow: none; max-width: 100%; }
+      .header-band { border-radius: 0; }
     }
   </style>
 </head>
@@ -311,52 +405,54 @@ export function buildPrintableLandReportHtml(
     : "";
 
   const body = `
-    <div class="watermark">${escapeHtml(watermark)}</div>
-    <div class="header">
+    <div class="header-band">
       <div>
-        <div class="brand">${escapeHtml(BRAND.appName)} | ${escapeHtml(m.check.title)}</div>
+        <div class="header-brand">${escapeHtml(BRAND.appName)} | ${escapeHtml(m.check.title)}</div>
         <h1>${escapeHtml(result.verdict.ui_label)}</h1>
       </div>
-      <div class="meta">${escapeHtml(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC</div>
+      <div class="header-meta">${escapeHtml(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC</div>
     </div>
+    <div class="body-pad">
+      <div class="watermark">${escapeHtml(watermark)}</div>
 
-    <div class="verdict" style="background:${vStyle.bg};border-color:${vStyle.border};color:${vStyle.ink};">
-      <div><span class="badge" style="background:${vStyle.ink};">${escapeHtml(vStyle.badge)}</span><strong>${escapeHtml(humanRuleLabel)}</strong></div>
-      <p style="margin:8px 0 0 0;">${escapeHtml(result.verdict.explanation_text || "")}</p>
-    </div>
+      <div class="verdict" style="background:${vStyle.bg};border-color:${vStyle.border};color:${vStyle.ink};">
+        <div><span class="badge" style="background:${vStyle.ink};">${escapeHtml(vStyle.badge)}</span><strong>${escapeHtml(humanRuleLabel)}</strong></div>
+        <p style="margin:8px 0 0 0;">${escapeHtml(result.verdict.explanation_text || "")}</p>
+      </div>
 
-    <div class="grid">
-      <div class="card">
-        <span class="card-label">${escapeHtml(m.result.mappedArea)}</span>
-        <span class="card-val">${escapeHtml(areaStr)}</span>
+      <div class="grid">
+        <div class="card">
+          <span class="card-label">${escapeHtml(m.result.mappedArea)}</span>
+          <span class="card-val">${escapeHtml(areaStr)}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">${escapeHtml(m.result.locationHdx)}</span>
+          <span class="card-val">${escapeHtml(hdxText)}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">${escapeHtml(m.result.reserveDistance)}</span>
+          <span class="card-val">${escapeHtml(wdpaText)}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">${escapeHtml(m.result.baselineLoss)}</span>
+          <span class="card-val">${escapeHtml(baselineText)} (${escapeHtml(lossText)})</span>
+        </div>
+        <div class="card" style="grid-column: 1 / -1;">
+          <span class="card-label">${escapeHtml(m.result.rrislCapacity)}</span>
+          <span class="card-val">${escapeHtml(rrislText)}</span>
+        </div>
       </div>
-      <div class="card">
-        <span class="card-label">${escapeHtml(m.result.locationHdx)}</span>
-        <span class="card-val">${escapeHtml(hdxText)}</span>
-      </div>
-      <div class="card">
-        <span class="card-label">${escapeHtml(m.result.reserveDistance)}</span>
-        <span class="card-val">${escapeHtml(wdpaText)}</span>
-      </div>
-      <div class="card">
-        <span class="card-label">${escapeHtml(m.result.baselineLoss)}</span>
-        <span class="card-val">${escapeHtml(baselineText)} (${escapeHtml(lossText)})</span>
-      </div>
-      <div class="card" style="grid-column: 1 / -1;">
-        <span class="card-label">${escapeHtml(m.result.rrislCapacity)}</span>
-        <span class="card-val">${escapeHtml(rrislText)}</span>
-      </div>
-    </div>
 
-    <h2>${escapeHtml(result.fix_card.headline)}</h2>
-    <p>${escapeHtml(result.fix_card.summary)}</p>
-    <ol>${stepsHtml}</ol>
+      <h2>${escapeHtml(result.fix_card.headline)}</h2>
+      <p>${escapeHtml(result.fix_card.summary)}</p>
+      <ol>${stepsHtml}</ol>
 
-    ${rcHtml}
+      ${rcHtml}
 
-    <div class="watermark" style="margin-top:16px;margin-bottom:0;">${escapeHtml(watermark)}</div>
-    <div class="footer">
-      Rule-pack: ${escapeHtml(result.verdict.rule_pack_id)} | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
+      <div class="watermark" style="margin-top:16px;margin-bottom:0;">${escapeHtml(watermark)}</div>
+      <div class="footer">
+        Rule-pack: ${escapeHtml(result.verdict.rule_pack_id)} | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
+      </div>
     </div>
   `;
 
@@ -368,6 +464,7 @@ export function buildPrintableFixCardHtml(
   context: LandReportContext,
 ): string {
   const m = getMessages(context.language);
+  const vStyle = getVerdictBannerStyle(result.verdict.verdict);
   const watermark = result.fix_card.watermark_notice || result.watermarked_notice || WATERMARK_EN;
   const humanRuleLabel = getRuleLabel(result.verdict.rule_id, context.language);
   const stepsHtml = result.fix_card.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("");
@@ -388,21 +485,101 @@ export function buildPrintableFixCardHtml(
     : "";
 
   const body = `
-    <div class="watermark">${escapeHtml(watermark)}</div>
-    <div class="header">
+    <div class="header-band">
       <div>
-        <div class="brand">${escapeHtml(BRAND.appName)} | ${escapeHtml(humanRuleLabel)}</div>
+        <div class="header-brand">${escapeHtml(BRAND.appName)} | ${escapeHtml(humanRuleLabel)}</div>
         <h1>${escapeHtml(result.fix_card.headline)}</h1>
       </div>
-      <div class="meta">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
+      <div class="header-meta">
+        <span class="badge" style="background:${vStyle.ink};margin-right:0;">${escapeHtml(vStyle.badge)}</span>
+        <div style="margin-top:4px;">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
+      </div>
     </div>
-    <p>${escapeHtml(result.fix_card.summary)}</p>
-    <ol>${stepsHtml}</ol>
-    ${rcHtml}
-    <div class="footer">${escapeHtml(watermark)}</div>
+    <div class="body-pad">
+      <div class="watermark">${escapeHtml(watermark)}</div>
+      <p>${escapeHtml(result.fix_card.summary)}</p>
+      <ol>${stepsHtml}</ol>
+      ${rcHtml}
+      <div class="footer">${escapeHtml(watermark)} | ${escapeHtml(GIS_ATTRIBUTION)}</div>
+    </div>
   `;
 
   return baseDocumentShell(context.language, `${BRAND.appName} Fix Card`, body);
+}
+
+export function buildPrintableRc123ChecklistHtml(
+  result: PlotAuditResult,
+  context: LandReportContext,
+): string {
+  const m = getMessages(context.language);
+  const rc = result.rc123_checklist;
+  if (!rc) {
+    return buildPrintableFixCardHtml(result, context);
+  }
+
+  const watermark = result.watermarked_notice || WATERMARK_EN;
+  const humanRuleLabel = getRuleLabel(result.verdict.rule_id, context.language);
+  const prefilledEntries = Object.entries(rc.prefilled_fields || {}).filter(
+    ([, val]) => val !== null && val !== undefined && String(val).trim() !== "",
+  );
+
+  const prefilledHtml = prefilledEntries.length
+    ? `<div class="grid">
+         ${prefilledEntries
+           .map(
+             ([key, val]) => `<div class="card">
+               <span class="card-label">${escapeHtml(key.replace(/_/g, " "))}</span>
+               <span class="card-val">${escapeHtml(String(val))}</span>
+             </div>`,
+           )
+           .join("")}
+       </div>`
+    : "";
+
+  const itemsHtml = rc.checklist_items
+    .map(
+      (item) => `<tr>
+        <td class="n" style="width:44px;"><b>${item.step_number}</b></td>
+        <td style="width:28%;"><b>${escapeHtml(item.title)}</b></td>
+        <td>${escapeHtml(item.detail)}</td>
+        <td style="width:24%;">${escapeHtml(item.responsible_office)}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const body = `
+    <div class="header-band">
+      <div>
+        <div class="header-brand">${escapeHtml(BRAND.appName)} | Form ${escapeHtml(rc.form_code)}</div>
+        <h1>${escapeHtml(rc.title)}</h1>
+        <div class="header-sub">${escapeHtml(rc.subtitle)}</div>
+      </div>
+      <div class="header-meta">
+        <div>${escapeHtml(humanRuleLabel)}</div>
+        <div style="margin-top:4px;">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
+      </div>
+    </div>
+    <div class="body-pad">
+      <div class="watermark">${escapeHtml(watermark)}</div>
+      ${prefilledHtml}
+      <h2>Grama Niladhari &amp; Rubber Development Officer Checklist</h2>
+      <table class="rpt">
+        <thead>
+          <tr>
+            <th class="n">#</th>
+            <th>Step</th>
+            <th>What to prepare</th>
+            <th>${escapeHtml(m.result.officeLabel)}</th>
+          </tr>
+        </thead>
+        <tbody>${itemsHtml}</tbody>
+      </table>
+      <p class="meta" style="margin-top:14px;">${escapeHtml(rc.disclaimer)}</p>
+      <div class="footer">${escapeHtml(watermark)} | ${escapeHtml(GIS_ATTRIBUTION)}</div>
+    </div>
+  `;
+
+  return baseDocumentShell(context.language, `${BRAND.appName} Form RC123 Checklist`, body);
 }
 
 export function printHtmlDocument(html: string, fallbackFilename: string): void {
@@ -518,49 +695,50 @@ export function buildPrintableWatchPlotReportHtml(
     : plot.uiLabel || humanRuleLabel;
 
   const body = `
-    <div class="header" style="border-bottom:3px solid #C9F24B;">
+    <div class="header-band">
       <div>
-        <div class="brand" style="color:#123524;">${escapeHtml(BRAND.appName)} | Forest Watch Plot Report</div>
+        <div class="header-brand">${escapeHtml(BRAND.appName)} | Forest Watch Plot Report</div>
         <h1>${escapeHtml(plot.plotRef)}</h1>
-        <div class="meta">${escapeHtml(groupName)}</div>
+        <div class="header-sub">${escapeHtml(groupName)}</div>
       </div>
-      <div class="meta">${escapeHtml(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC</div>
+      <div class="header-meta">${escapeHtml(new Date().toISOString().slice(0, 16).replace("T", " "))} UTC</div>
     </div>
+    <div class="body-pad">
+      <div class="verdict" style="background:${vStyle.bg};border-color:${vStyle.border};color:${vStyle.ink};">
+        <div><span class="badge" style="background:${vStyle.ink};">${escapeHtml(vStyle.badge)}</span><strong>${escapeHtml(headline)}</strong></div>
+        <p style="margin:8px 0 0 0;">${escapeHtml(plot.explanation || humanRuleLabel)}</p>
+      </div>
 
-    <div class="verdict" style="background:${vStyle.bg};border-color:${vStyle.border};color:${vStyle.ink};">
-      <div><span class="badge" style="background:${vStyle.ink};">${escapeHtml(vStyle.badge)}</span><strong>${escapeHtml(headline)}</strong></div>
-      <p style="margin:8px 0 0 0;">${escapeHtml(plot.explanation || humanRuleLabel)}</p>
-    </div>
+      <div class="grid">
+        <div class="card">
+          <span class="card-label">Farmer or estate</span>
+          <span class="card-val">${escapeHtml(plot.farmerName)}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Village / division</span>
+          <span class="card-val">${escapeHtml(plot.gnDivision)}${plot.dsDivision ? `, ${escapeHtml(plot.dsDivision)}` : ""}, ${escapeHtml(plot.district)}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Mapped size</span>
+          <span class="card-val">${escapeHtml(plot.arpDisplay || formatAreaHa(plot.areaHa))}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Protected forest</span>
+          <span class="card-val">${escapeHtml(reserveText)}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Forest lost since 2020</span>
+          <span class="card-val">${escapeHtml(plot.post2020LossHa.toFixed(2))} ha</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Rubber permit</span>
+          <span class="card-val">${escapeHtml(plot.permitCode || "Not added")}</span>
+        </div>
+      </div>
 
-    <div class="grid">
-      <div class="card">
-        <span class="card-label">Farmer or estate</span>
-        <span class="card-val">${escapeHtml(plot.farmerName)}</span>
+      <div class="footer">
+        Check finding: ${escapeHtml(humanRuleLabel)} | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
       </div>
-      <div class="card">
-        <span class="card-label">Village / division</span>
-        <span class="card-val">${escapeHtml(plot.gnDivision)}${plot.dsDivision ? `, ${escapeHtml(plot.dsDivision)}` : ""}, ${escapeHtml(plot.district)}</span>
-      </div>
-      <div class="card">
-        <span class="card-label">Mapped size</span>
-        <span class="card-val">${escapeHtml(plot.arpDisplay || formatAreaHa(plot.areaHa))}</span>
-      </div>
-      <div class="card">
-        <span class="card-label">Protected forest</span>
-        <span class="card-val">${escapeHtml(reserveText)}</span>
-      </div>
-      <div class="card">
-        <span class="card-label">Forest lost since 2020</span>
-        <span class="card-val">${escapeHtml(plot.post2020LossHa.toFixed(2))} ha</span>
-      </div>
-      <div class="card">
-        <span class="card-label">Rubber permit</span>
-        <span class="card-val">${escapeHtml(plot.permitCode || "Not added")}</span>
-      </div>
-    </div>
-
-    <div class="footer">
-      Check finding: ${escapeHtml(humanRuleLabel)} | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
     </div>
   `;
 
@@ -677,7 +855,7 @@ export function buildPrintableWatchdogSummaryHtml(
     ? summary.rows
         .map(
           (r) =>
-            `<tr><td>${escapeHtml(r.reserveName)}</td><td style="text-align:right;">${r.inside}</td><td style="text-align:right;">${r.within3Km}</td><td style="text-align:right;">${r.from3To10Km}</td><td style="text-align:right;">${r.over10Km}</td></tr>`,
+            `<tr><td>${escapeHtml(r.reserveName)}</td><td class="n">${r.inside}</td><td class="n">${r.within3Km}</td><td class="n">${r.from3To10Km}</td><td class="n">${r.over10Km}</td></tr>`,
         )
         .join("")
     : `<tr><td colspan="5">No active plots in this group.</td></tr>`;
@@ -693,34 +871,207 @@ export function buildPrintableWatchdogSummaryHtml(
     : "";
 
   const body = `
-    <div class="header" style="border-bottom:3px solid #C9F24B;">
+    <div class="header-band">
       <div>
-        <div class="brand" style="color:#123524;">${escapeHtml(BRAND.appName)} | Forest Department and RDD summary</div>
+        <div class="header-brand">${escapeHtml(BRAND.appName)} | Forest Department and RDD summary</div>
         <h1>${escapeHtml(summary.batchName)}</h1>
-        <div class="meta">${summary.totalPlots} plots | checked ${escapeHtml(summary.checkedLabel)}</div>
+        <div class="header-sub">${summary.totalPlots} plots | checked ${escapeHtml(summary.checkedLabel)}</div>
       </div>
-      <div class="meta">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
+      <div class="header-meta">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
     </div>
-    <div class="watermark" style="background:#E2F3E9;border-color:#11784C;color:#11784C;">
-      No farmer names, ID numbers or phone numbers in this summary.
-    </div>
-    <table style="width:100%;border-collapse:collapse;font-size:13px;">
-      <thead>
-        <tr style="border-bottom:1px solid #D6DDD5;">
-          <th style="text-align:left;padding:8px 6px;">Protected forest</th>
-          <th style="text-align:right;padding:8px 6px;">Inside</th>
-          <th style="text-align:right;padding:8px 6px;">Within 3 km</th>
-          <th style="text-align:right;padding:8px 6px;">3-10 km</th>
-          <th style="text-align:right;padding:8px 6px;">Over 10 km</th>
-        </tr>
-      </thead>
-      <tbody>${rowsHtml}</tbody>
-    </table>
-    ${nearHtml}
-    <div class="footer">
-      Anonymized reserve-proximity summary | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
+    <div class="body-pad">
+      <div class="watermark" style="background:#E2F3E9;border-color:#9AD6B4;color:#11784C;">
+        No farmer names, ID numbers or phone numbers in this summary.
+      </div>
+      <table class="rpt">
+        <thead>
+          <tr>
+            <th>Protected forest</th>
+            <th class="n">Inside</th>
+            <th class="n">Within 3 km</th>
+            <th class="n">3-10 km</th>
+            <th class="n">Over 10 km</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+      ${nearHtml}
+      <div class="footer">
+        Anonymized reserve-proximity summary | Map & GIS data: ${escapeHtml(GIS_ATTRIBUTION)}
+      </div>
     </div>
   `;
 
   return baseDocumentShell(language, `${BRAND.appName} Forest Dept and RDD Summary`, body);
+}
+
+export interface SignedBatchAuditReportInput {
+  batchLabel: string;
+  organisationName: string;
+  status: string;
+  signedAt: string | null;
+  signedByName: string | null;
+  dossierSha256: string | null;
+  hsCode: string;
+  naturalRubberPct: number;
+  netMassKg: number;
+  effectiveYieldKgHaYr: number | null;
+  plots: WatchPlotRecord[];
+  attestations?: readonly string[];
+}
+
+export const DEFAULT_OFFICER_ATTESTATIONS = [
+  "I have seen each seller's ID card and the original land deed or permit for every farmer in this group.",
+  "I have checked every replanting plot, and no natural forest was cleared after 31 December 2020.",
+  "I take responsibility for this EU submission and will keep these records for 5 years.",
+] as const;
+
+export function buildPrintableSignedBatchAuditReportHtml(
+  input: SignedBatchAuditReportInput,
+  language: LanguageCode = "en",
+): string {
+  const activePlots = input.plots.filter((p) => !p.removedFromShipment);
+  const totalHa = activePlots.reduce((sum, p) => sum + (p.areaHa || 0), 0);
+  const forestFreeHa = activePlots.reduce((sum, p) => {
+    const eff = p.replantingConfirmed && p.verdict === "AMBER" ? "GREEN" : p.verdict;
+    return eff === "GREEN" ? sum + (p.areaHa || 0) : sum;
+  }, 0);
+  const insideProtectedHa = activePlots.reduce(
+    (sum, p) => (p.wdpaOverlap ? sum + (p.areaHa || 0) : sum),
+    0,
+  );
+  const replantingConfirmedCount = activePlots.filter((p) => p.replantingConfirmed).length;
+  const forestFreePct =
+    totalHa > 0 ? Math.min(100, (forestFreeHa / totalHa) * 100).toFixed(1) : "0.0";
+
+  const dryRubberKg = (input.netMassKg * input.naturalRubberPct) / 100;
+  const computedYield =
+    input.effectiveYieldKgHaYr ?? (totalHa > 0 ? dryRubberKg / totalHa : 0);
+  const parsedSignedAt = input.signedAt ? new Date(input.signedAt) : null;
+  const safeSignedDate =
+    parsedSignedAt && !Number.isNaN(parsedSignedAt.getTime()) ? parsedSignedAt : new Date();
+  const signedDate = `${safeSignedDate.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+  const attestations =
+    input.attestations && input.attestations.length > 0
+      ? input.attestations
+      : DEFAULT_OFFICER_ATTESTATIONS;
+
+  const plotRowsHtml = activePlots.length
+    ? activePlots
+        .map((p) => {
+          const eff = p.replantingConfirmed && p.verdict === "AMBER" ? "GREEN" : p.verdict;
+          const vStyle = getVerdictBannerStyle(eff);
+          const humanVerdict = p.replantingConfirmed
+            ? "Replanting confirmed (Pass)"
+            : getRuleLabel(p.verdictRuleId, language);
+          const reserveDist = p.wdpaOverlap
+            ? `Inside (${p.nearestReserveName})`
+            : `${p.nearestReserveKm.toFixed(1)} km (${p.nearestReserveName})`;
+          const baselineLabel = p.baseline2020Forest ? "Forest" : "Non-forest";
+          const tierOrPermit = p.permitCode || `Tier ${p.permitType || "verified"}`;
+
+          return `<tr>
+            <td><b>${escapeHtml(p.plotRef)}</b><br /><span class="meta">${escapeHtml(p.farmerName)}</span></td>
+            <td>${escapeHtml(p.gnDivision)}, ${escapeHtml(p.district)}</td>
+            <td class="n">${p.areaHa.toFixed(2)} ha<br /><span class="meta">${escapeHtml(p.arpDisplay)}</span></td>
+            <td>${escapeHtml(tierOrPermit)}</td>
+            <td>${escapeHtml(reserveDist)}</td>
+            <td class="n">${escapeHtml(baselineLabel)}<br /><span class="meta">${p.post2020LossHa.toFixed(2)} ha loss</span></td>
+            <td><span class="badge" style="background:${vStyle.ink};margin-right:0;">${escapeHtml(vStyle.badge)}</span><div style="margin-top:3px;">${escapeHtml(humanVerdict)}</div></td>
+          </tr>`;
+        })
+        .join("")
+    : `<tr><td colspan="7">No active plots in this group.</td></tr>`;
+
+  const statusBadge =
+    input.status === "APPROVED" ? "APPROVED &amp; LOCKED" : escapeHtml(input.status);
+  const hashDisplay =
+    input.dossierSha256 || "Pending server SHA-256 dossier hash generation";
+
+  const body = `
+    <div class="header-band">
+      <div style="flex:1;min-width:260px;">
+        <div class="header-brand">${escapeHtml(BRAND.appName)} | EUDR Forest-Free Compliance Audit Summary</div>
+        <h1>${escapeHtml(input.batchLabel)}</h1>
+        <div class="header-sub">Organisation: ${escapeHtml(input.organisationName)}</div>
+        <div class="hash-box">SHA-256: ${escapeHtml(hashDisplay)}</div>
+      </div>
+      <div class="header-meta">
+        <span class="pill-lime">${statusBadge}</span>
+        <div style="margin-top:8px;">Signed off: ${escapeHtml(signedDate)}</div>
+        <div>Officer: ${escapeHtml(input.signedByName || "Compliance officer")}</div>
+      </div>
+    </div>
+
+    <div class="body-pad">
+      <h2>Executive KPI Summary</h2>
+      <div class="grid">
+        <div class="card">
+          <span class="card-label">Active plots verified</span>
+          <span class="card-val">${activePlots.length} (${totalHa.toFixed(2)} ha)</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Forest-free verified</span>
+          <span class="card-val">${forestFreePct}% (${forestFreeHa.toFixed(2)} ha)</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Inside protected forest</span>
+          <span class="card-val">${insideProtectedHa.toFixed(2)} ha</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Replanting confirmed</span>
+          <span class="card-val">${replantingConfirmedCount} ${replantingConfirmedCount === 1 ? "plot" : "plots"}</span>
+        </div>
+        <div class="card">
+          <span class="card-label">Customs &amp; NR content</span>
+          <span class="card-val">HS ${escapeHtml(input.hsCode)} | ${Math.round(input.naturalRubberPct)}% NR | ${Math.round(input.netMassKg).toLocaleString("en-US")} kg</span>
+        </div>
+        <div class="card">
+          <span class="card-label">RRISL yield check</span>
+          <span class="card-val">${Math.round(computedYield).toLocaleString("en-US")} kg/ha/yr</span>
+        </div>
+      </div>
+
+      <h2>Plot-by-Plot Verification Table</h2>
+      <table class="rpt">
+        <thead>
+          <tr>
+            <th>Plot Ref</th>
+            <th>Village / District</th>
+            <th class="n">Area (ha / A-R-P)</th>
+            <th>Permit / Legality</th>
+            <th>Nearest Forest</th>
+            <th class="n">2020 / Loss</th>
+            <th>Verdict</th>
+          </tr>
+        </thead>
+        <tbody>${plotRowsHtml}</tbody>
+      </table>
+
+      <div class="attest-box">
+        <h2 style="margin-top:0;">Human Sign-Off &amp; Legal Attestation</h2>
+        <ol style="margin-bottom:10px;">
+          ${attestations.map((line) => `<li>${escapeHtml(line)}</li>`).join("")}
+        </ol>
+        <div class="meta" style="color:#0E1B14;">
+          <strong>Compliance Officer:</strong> ${escapeHtml(input.signedByName || "Compliance officer")} |
+          <strong>Timestamp:</strong> ${escapeHtml(signedDate)}
+        </div>
+        <div class="meta" style="margin-top:4px;">
+          EUDR Article 4/9 record retention: maintain this tamper-evident dossier and supporting deeds/permits for 5 years.
+        </div>
+      </div>
+
+      <div class="footer">
+        Scientific &amp; GIS sources: ${escapeHtml(AUDIT_REPORT_ATTRIBUTION)} | ${escapeHtml(GIS_ATTRIBUTION)}
+      </div>
+    </div>
+  `;
+
+  return baseDocumentShell(
+    language,
+    `${BRAND.appName} EUDR Compliance Audit Report - ${input.batchLabel}`,
+    body,
+  );
 }

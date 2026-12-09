@@ -3,6 +3,7 @@ import { BRAND } from "@/config/brand";
 import { LanguageProvider } from "@/components/i18n/LanguageProvider";
 import { ToastProvider } from "@/components/kit/ToastProvider";
 import { PwaServiceWorkerRegistrar } from "@/components/pwa/PwaSupport";
+import { StorageNoticeBanner } from "@/components/site/StorageNoticeBanner";
 import "./globals.css";
 
 export const viewport: Viewport = {
@@ -47,6 +48,7 @@ export default function RootLayout({
           <ToastProvider>
             <PwaServiceWorkerRegistrar />
             {children}
+            <StorageNoticeBanner />
           </ToastProvider>
         </LanguageProvider>
       </body>

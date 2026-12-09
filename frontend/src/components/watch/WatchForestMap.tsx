@@ -401,6 +401,27 @@ export default function WatchForestMap({
           }),
         );
       }
+      return;
+    }
+    if (draftGeometry.type === "MultiPolygon" && drawVertsRef.current.length === 0) {
+      draftGroup.clearLayers();
+      const preview = L.geoJSON(
+        {
+          type: "Feature",
+          properties: {},
+          geometry: draftGeometry,
+        } as GeoJSON.Feature,
+        {
+          style: {
+            color: "#C9F24B",
+            weight: 3,
+            fillColor: "#C9F24B",
+            fillOpacity: 0.25,
+            dashArray: "6 6",
+          },
+        },
+      );
+      preview.eachLayer((child) => draftGroup.addLayer(child));
     }
   }, [draftGeometry, draftMode]);
 

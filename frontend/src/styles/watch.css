@@ -214,7 +214,7 @@
   .watch-page .zone{position:relative;transition:opacity var(--t-norm)}
   .watch-page .zone.locked > :not(.lockmsg){opacity:.4;pointer-events:none;filter:grayscale(.4)}
   .watch-page .lockmsg{display:none;align-items:center;gap:8px;padding:10px 12px;border-radius:12px;background:var(--review-bg);color:#7A4A00;font-size:13.5px;font-weight:500;margin-top:20px}
-  .watch-page .zone.locked .lockmsg{display:flex}
+  .watch-page .zone.locked .lockmsg,.watch-page .lockmsg.on{display:flex}
   .watch-page .grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
   .watch-page .gauge{padding:18px;border-radius:18px;background:var(--forest);color:#fff;display:grid;gap:14px}
   .watch-page .gauge .big{font-size:44px;font-weight:650;letter-spacing:-.04em;line-height:1}

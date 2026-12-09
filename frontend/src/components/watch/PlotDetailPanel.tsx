@@ -21,6 +21,7 @@ import {
   WarningCircle,
   XCircle,
 } from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { IconButton } from "@/components/kit/Button";
 import { DialogModal } from "@/components/kit/DialogModal";
 import { PopoverMenu } from "@/components/kit/PopoverMenu";
@@ -106,6 +107,7 @@ export default function PlotDetailPanel({
   onRemoveFromGroup,
   onInspectPhoto,
 }: PlotDetailPanelProps) {
+  const { lang } = useLanguage();
   const { showToast } = useToast();
   const [enlargeOpen, setEnlargeOpen] = useState(false);
   const [photoMenuOpen, setPhotoMenuOpen] = useState(false);
@@ -128,7 +130,7 @@ export default function PlotDetailPanel({
   const displayedNote = photoResult?.observation_note ?? plot.photoObservationNote ?? null;
   const displayedAssessment =
     photoResult?.canopy_assessment ?? plot.photoCanopyAssessment ?? null;
-  const humanRuleLabel = getRuleLabel(plot.verdictRuleId, "en");
+  const humanRuleLabel = getRuleLabel(plot.verdictRuleId, lang);
   const verdictHeadline = plot.replantingConfirmed
     ? "Replanting confirmed. Ready to keep selling."
     : plot.uiLabel || humanRuleLabel;
@@ -370,7 +372,7 @@ export default function PlotDetailPanel({
             type="button"
             className="btn btn-line btn-sm"
             onClick={() => {
-              const html = buildPrintableWatchPlotReportHtml(plot, groupName, "en");
+              const html = buildPrintableWatchPlotReportHtml(plot, groupName, lang);
               printHtmlDocument(html, `${plot.plotRef}-report.html`);
               showToast(`${plot.plotRef} plot report ready to save as PDF`, "check-circle");
             }}

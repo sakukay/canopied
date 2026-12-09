@@ -28,6 +28,7 @@ import {
   AssistantOrb,
   type AssistantOrbState,
 } from "@/components/shell/AssistantOrb";
+import { interpolate } from "@/lib/i18n";
 
 const RAIL_STORAGE_KEY = "cnp.rail-open";
 
@@ -104,8 +105,9 @@ export function AppRail({
   const userBtnRef = useRef<HTMLButtonElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const { lang, setLang, languages } = useLanguage();
+  const { lang, setLang, languages, messages } = useLanguage();
   const { showToast } = useToast();
+  const rl = messages.rail;
 
   useEffect(() => {
     const stored = readRailOpen();
@@ -214,12 +216,12 @@ export function AppRail({
     <>
       <aside
         className={`rail ${railOpen ? "open" : ""}`.trim()}
-        aria-label="Main navigation"
+        aria-label={rl.mainNav}
       >
         <Link
           className="brand"
           href="/"
-          aria-label={`${BRAND.appName} home`}
+          aria-label={interpolate(rl.homeAria, { app: BRAND.appName })}
         >
           <LogoMark />
           <b>{BRAND.appName}</b>
@@ -229,7 +231,7 @@ export function AppRail({
           type="button"
           className="rail-toggle"
           onClick={toggleRail}
-          aria-label={railOpen ? "Collapse menu" : "Expand menu"}
+          aria-label={railOpen ? rl.collapseMenu : rl.expandMenu}
           aria-expanded={railOpen}
         >
           <CaretRight size={14} weight="light" aria-hidden="true" />
@@ -246,7 +248,7 @@ export function AppRail({
               ref={langBtnRef}
               type="button"
               className="ri"
-              aria-label="Language"
+              aria-label={messages.common.language}
               aria-expanded={langMenuOpen}
               onClick={() => setLangMenuOpen((prev) => !prev)}
               onMouseEnter={(e) => handleTipEnter("rail-language", e)}
@@ -255,9 +257,9 @@ export function AppRail({
               <span className="rcirc">
                 <Translate size={23} weight="light" aria-hidden="true" />
               </span>
-              <span className="t">Language</span>
+              <span className="t">{messages.common.language}</span>
               <span className="tip" style={langTipStyle}>
-                Language
+                {messages.common.language}
               </span>
             </button>
           ) : null}
@@ -289,7 +291,7 @@ export function AppRail({
             ref={userBtnRef}
             type="button"
             className="me"
-            aria-label="Account"
+            aria-label={rl.account}
             aria-expanded={userMenuOpen}
             onClick={() => setUserMenuOpen((prev) => !prev)}
           >
@@ -303,16 +305,16 @@ export function AppRail({
           <Link
             className="ri"
             href={signInHref}
-            aria-label="Sign in"
+            aria-label={messages.site.header.signIn}
             onMouseEnter={(e) => handleTipEnter("rail-signin", e)}
             onMouseLeave={handleTipLeave}
           >
             <span className="rcirc">
               <SignIn size={23} weight="light" aria-hidden="true" />
             </span>
-            <span className="t">Sign in</span>
+            <span className="t">{messages.site.header.signIn}</span>
             <span className="tip" style={signInTipStyle}>
-              Sign in
+              {messages.site.header.signIn}
             </span>
           </Link>
         )}
@@ -324,7 +326,7 @@ export function AppRail({
           <button
             type="button"
             className="icon-btn"
-            aria-label={`Open ${BRAND.assistantName}`}
+            aria-label={BRAND.assistantName}
             onClick={onOpenAssistant}
           >
             <AssistantOrb size="sm" customPx={28} state={assistantState} />
@@ -334,7 +336,7 @@ export function AppRail({
           ref={mobileMenuBtnRef}
           type="button"
           className="icon-btn"
-          aria-label="Open menu"
+          aria-label={rl.openMenu}
           aria-expanded={mobileMenuOpen}
           onClick={() => setMobileMenuOpen((prev) => !prev)}
         >
@@ -347,9 +349,9 @@ export function AppRail({
         anchorRef={langBtnRef}
         onClose={() => setLangMenuOpen(false)}
         side="right"
-        ariaLabel="Select language"
+        ariaLabel={messages.site.header.selectLanguage}
       >
-        <div className="mh">Language</div>
+        <div className="mh">{messages.common.language}</div>
         {languages.map((option) => {
           const active = option.code === lang;
           return (
@@ -362,7 +364,12 @@ export function AppRail({
               onClick={() => {
                 setLang(option.code);
                 setLangMenuOpen(false);
-                showToast(`Language: ${option.label}`, "translate");
+                showToast(
+                  interpolate(messages.common.languageChanged, {
+                    label: option.label,
+                  }),
+                  "translate",
+                );
               }}
             >
               {active ? (
@@ -381,7 +388,7 @@ export function AppRail({
         anchorRef={userBtnRef}
         onClose={() => setUserMenuOpen(false)}
         side="right"
-        ariaLabel="Account menu"
+        ariaLabel={rl.account}
       >
         {user ? <div className="mh">{user.email}</div> : null}
         <button
@@ -389,11 +396,11 @@ export function AppRail({
           role="menuitem"
           onClick={() => {
             setUserMenuOpen(false);
-            showToast("Profile page is design only for now", "info");
+            showToast(rl.profileDesignOnly, "info");
           }}
         >
           <UserCircle size={18} weight="light" aria-hidden="true" />
-          <span>Profile and organisation</span>
+          <span>{rl.profileOrg}</span>
           <span className="ml-auto">
             <DesignOnlyBadge />
           </span>
@@ -406,12 +413,12 @@ export function AppRail({
             if (onSignOut) {
               onSignOut();
             } else {
-              showToast("Signed out", "info");
+              showToast(rl.signedOut, "info");
             }
           }}
         >
           <SignOut size={18} weight="light" aria-hidden="true" />
-          <span>Sign out</span>
+          <span>{rl.signOut}</span>
         </button>
       </PopoverMenu>
 
@@ -420,7 +427,7 @@ export function AppRail({
         anchorRef={mobileMenuBtnRef}
         onClose={() => setMobileMenuOpen(false)}
         side="bottom-right"
-        ariaLabel="Mobile navigation"
+        ariaLabel={rl.mobileNav}
       >
         <div className="mh">{BRAND.appName}</div>
         {[...mainItems, ...lowerItems].map((item) =>
@@ -451,7 +458,7 @@ export function AppRail({
         )}
         {showLanguageItem ? (
           <>
-            <div className="mh">Language</div>
+            <div className="mh">{messages.common.language}</div>
             {languages.map((option) => (
               <button
                 key={option.code}
@@ -462,7 +469,12 @@ export function AppRail({
                 onClick={() => {
                   setLang(option.code);
                   setMobileMenuOpen(false);
-                  showToast(`Language: ${option.label}`, "translate");
+                  showToast(
+                    interpolate(messages.common.languageChanged, {
+                      label: option.label,
+                    }),
+                    "translate",
+                  );
                 }}
               >
                 {option.code === lang ? (

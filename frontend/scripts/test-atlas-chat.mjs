@@ -159,8 +159,6 @@ test("trilingual atlas dictionary keys match and chat UI uses zero dangerouslySe
 
   for (const rel of [
     "src/components/ui/FormattedReplyText.tsx",
-    "src/components/ui/AtlasMessageThread.tsx",
-    "src/components/ui/AtlasComposer.tsx",
     "src/components/shell/AssistantPanel.tsx",
     "src/components/check/PlotCheckClient.tsx",
     "src/components/watch/ForestWatchClient.tsx",

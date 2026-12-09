@@ -3,15 +3,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  AlertTriangle,
+  ArrowCounterClockwise,
+  ArrowsClockwise,
   Camera,
   Check,
   FolderOpen,
-  RefreshCw,
-  RotateCcw,
   ShieldCheck,
   X,
-} from "lucide-react";
+} from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
+import { IconButton } from "@/components/kit/Button";
+import { StatusBanner } from "@/components/kit/StatusBanner";
 import {
   buildCapturedPhotoFile,
   classifyCameraError,
@@ -36,23 +38,6 @@ export interface CameraCaptureLabels {
   ramPrivacyNote: string;
 }
 
-export const DEFAULT_CAMERA_CAPTURE_LABELS: CameraCaptureLabels = {
-  title: "Take photo",
-  subtitle: "Align the document or canopy clearly inside the frame.",
-  captureBtn: "Capture",
-  retakeBtn: "Retake",
-  usePhotoBtn: "Use photo",
-  switchCameraBtn: "Switch camera",
-  startingNote: "Starting camera...",
-  permissionDenied:
-    "Camera permission was denied or blocked by your browser. Choose an existing photo or PDF from your device instead.",
-  noCameraDevice:
-    "No camera device is available on this device. Choose an existing photo or PDF from your device instead.",
-  fallbackChooseFileBtn: "Choose file / Gallery",
-  closeLabel: "Close camera dialog",
-  ramPrivacyNote: "Captured photos stay in RAM until you submit or save offline.",
-};
-
 export interface CameraCaptureModalProps {
   open: boolean;
   onClose: () => void;
@@ -70,12 +55,13 @@ export default function CameraCaptureModal({
   fileNamePrefix = "photo",
   labels,
 }: CameraCaptureModalProps) {
+  const { messages } = useLanguage();
   const mergedLabels = useMemo<CameraCaptureLabels>(
     () => ({
-      ...DEFAULT_CAMERA_CAPTURE_LABELS,
+      ...messages.camera,
       ...(labels ?? {}),
     }),
-    [labels],
+    [messages.camera, labels],
   );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -319,150 +305,149 @@ export default function CameraCaptureModal({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[1300] flex items-end justify-center bg-ink-primary/50 p-0 sm:items-center sm:p-4"
+      className="modal on wide"
+      style={{ zIndex: 1300 }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="camera-capture-modal-title"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) {
+          handleClose();
+        }
+      }}
     >
-      <div className="fixed inset-0" onClick={handleClose} aria-hidden="true" />
-      <div className="relative z-10 flex max-h-[92dvh] w-full max-w-xl flex-col overflow-hidden rounded-t-[16px] border border-border bg-surface sm:rounded-[12px]">
-        <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3.5 sm:px-5">
-          <div className="flex flex-col gap-0.5">
-            <h2
-              id="camera-capture-modal-title"
-              className="text-[18px] font-semibold leading-[26px] text-ink-primary"
-            >
+      <div className="panel grid max-h-[92dvh] gap-3.5 overflow-y-auto">
+        <div className="dh">
+          <div className="min-w-0 flex-1">
+            <b id="camera-capture-modal-title" className="block">
               {mergedLabels.title}
-            </h2>
-            <p className="text-xs leading-[18px] text-ink-secondary">{mergedLabels.subtitle}</p>
+            </b>
+            <p className="small mt-1">{mergedLabels.subtitle}</p>
           </div>
-          <button
-            type="button"
+          <IconButton
+            flat
+            sm
             onClick={handleClose}
             aria-label={mergedLabels.closeLabel}
-            className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center rounded-[6px] border border-border bg-surface text-ink-secondary transition-colors hover:border-border-strong hover:text-ink-primary"
           >
-            <X className="h-5 w-5" aria-hidden="true" />
-          </button>
+            <X size={17} weight="light" aria-hidden="true" />
+          </IconButton>
         </div>
 
-        <div className="flex flex-col gap-3 overflow-y-auto px-4 py-4 pb-[max(16px,env(safe-area-inset-bottom))] sm:px-5">
-          {errorKind ? (
-            <div
-              role="alert"
-              className="flex flex-col gap-3 rounded-[8px] border border-review-border bg-review-bg p-4 text-sm text-review-ink"
-            >
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <p className="leading-5">
-                  {errorKind === "permission_denied"
-                    ? mergedLabels.permissionDenied
-                    : mergedLabels.noCameraDevice}
-                </p>
+        {errorKind ? (
+          <div className="grid gap-3">
+            <StatusBanner tone="review" role="alert">
+              {errorKind === "permission_denied"
+                ? mergedLabels.permissionDenied
+                : mergedLabels.noCameraDevice}
+            </StatusBanner>
+            {onFallbackFileSelect ? (
+              <button
+                type="button"
+                onClick={handleFallbackPicker}
+                className="btn btn-line btn-block"
+              >
+                <FolderOpen size={18} weight="light" aria-hidden="true" />
+                <span>{mergedLabels.fallbackChooseFileBtn}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <div className="relative aspect-[4/3] w-full overflow-hidden rounded-[16px] bg-[var(--surface-2)]">
+            {previewUrl ? (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                src={previewUrl}
+                alt={mergedLabels.title}
+                className="h-full w-full object-contain bg-[#0E1B14]"
+              />
+            ) : (
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                onLoadedMetadata={(e) => {
+                  if (e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) {
+                    setVideoReady(true);
+                  }
+                }}
+                onCanPlay={(e) => {
+                  if (e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) {
+                    setVideoReady(true);
+                  }
+                }}
+                className="h-full w-full object-cover"
+              />
+            )}
+
+            {starting && !previewUrl ? (
+              <div className="absolute inset-0 flex items-center justify-center bg-[var(--surface-2)]/90 px-4 text-center text-sm font-medium text-[var(--ink-2)]">
+                {mergedLabels.startingNote}
               </div>
-              {onFallbackFileSelect && (
+            ) : null}
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 rounded-[12px] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--muted)]">
+          <ShieldCheck
+            size={16}
+            weight="light"
+            className="shrink-0 text-[var(--forest-3)]"
+            aria-hidden="true"
+          />
+          <span>{mergedLabels.ramPrivacyNote}</span>
+        </div>
+
+        {!errorKind ? (
+          <div className="da">
+            {capturedFile ? (
+              <>
                 <button
                   type="button"
-                  onClick={handleFallbackPicker}
-                  className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
+                  onClick={handleRetake}
+                  className="btn btn-line"
                 >
-                  <FolderOpen className="h-4 w-4 text-atlas" aria-hidden="true" />
-                  <span>{mergedLabels.fallbackChooseFileBtn}</span>
+                  <ArrowCounterClockwise size={17} weight="light" aria-hidden="true" />
+                  <span>{mergedLabels.retakeBtn}</span>
                 </button>
-              )}
-            </div>
-          ) : (
-            <div className="relative aspect-[4/3] w-full overflow-hidden rounded-[8px] border border-border bg-surface-subtle">
-              {previewUrl ? (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img
-                  src={previewUrl}
-                  alt={mergedLabels.title}
-                  className="h-full w-full object-contain bg-surface-subtle"
-                />
-              ) : (
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  playsInline
-                  muted
-                  onLoadedMetadata={(e) => {
-                    if (e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) {
-                      setVideoReady(true);
-                    }
+                <button
+                  type="button"
+                  onClick={handleUsePhoto}
+                  className="btn btn-lime"
+                >
+                  <Check size={17} weight="bold" aria-hidden="true" />
+                  <span>{mergedLabels.usePhotoBtn}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                {canSwitchCamera ? (
+                  <button
+                    type="button"
+                    onClick={handleSwitchCamera}
+                    disabled={starting}
+                    className="btn btn-line"
+                  >
+                    <ArrowsClockwise size={17} weight="light" aria-hidden="true" />
+                    <span>{mergedLabels.switchCameraBtn}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleCaptureFrame();
                   }}
-                  onCanPlay={(e) => {
-                    if (e.currentTarget.videoWidth > 0 && e.currentTarget.videoHeight > 0) {
-                      setVideoReady(true);
-                    }
-                  }}
-                  className="h-full w-full object-cover"
-                />
-              )}
-
-              {starting && !previewUrl && (
-                <div className="absolute inset-0 flex items-center justify-center bg-surface-subtle/90 px-4 text-center text-sm font-medium text-ink-secondary">
-                  {mergedLabels.startingNote}
-                </div>
-              )}
-            </div>
-          )}
-
-          <p className="flex items-center gap-1.5 text-xs leading-[18px] text-ink-muted">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-brand" aria-hidden="true" />
-            <span>{mergedLabels.ramPrivacyNote}</span>
-          </p>
-
-          {!errorKind && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              {capturedFile ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleRetake}
-                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
-                  >
-                    <RotateCcw className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-                    <span>{mergedLabels.retakeBtn}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleUsePhoto}
-                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover"
-                  >
-                    <Check className="h-4 w-4" aria-hidden="true" />
-                    <span>{mergedLabels.usePhotoBtn}</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  {canSwitchCamera && (
-                    <button
-                      type="button"
-                      onClick={handleSwitchCamera}
-                      disabled={starting}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle disabled:opacity-60"
-                    >
-                      <RefreshCw className="h-4 w-4 text-atlas" aria-hidden="true" />
-                      <span>{mergedLabels.switchCameraBtn}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleCaptureFrame();
-                    }}
-                    disabled={starting || capturing || !videoReady}
-                    className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
-                  >
-                    <Camera className="h-4 w-4" aria-hidden="true" />
-                    <span>{mergedLabels.captureBtn}</span>
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
+                  disabled={starting || capturing || !videoReady}
+                  className="btn btn-lime"
+                >
+                  <Camera size={17} weight="light" aria-hidden="true" />
+                  <span>{mergedLabels.captureBtn}</span>
+                </button>
+              </>
+            )}
+          </div>
+        ) : null}
       </div>
     </div>,
     document.body,

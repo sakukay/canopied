@@ -42,33 +42,71 @@ export function PopoverMenu({
     if (!open) return;
     const anchor = anchorRef.current;
     if (!anchor) return;
-    const updatePosition = () => {
+
+    let rafId = 0;
+    const clampToViewport = () => {
+      const pad = 12;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
       const r = anchor.getBoundingClientRect();
+
+      const next: CSSProperties = {
+        maxWidth: `${Math.max(180, vw - pad * 2)}px`,
+        maxHeight: `${Math.max(160, vh - pad * 2)}px`,
+        overflowY: "auto",
+      };
+
       if (side === "right") {
-        setCoords({
-          left: `${Math.min(window.innerWidth - 250, r.right + 10)}px`,
-          bottom: `${Math.max(12, window.innerHeight - r.bottom)}px`,
-        });
+        next.left = `${r.right + 10}px`;
+        next.bottom = `${vh - r.bottom}px`;
       } else if (side === "top-left") {
-        setCoords({
-          left: `${Math.max(12, r.left)}px`,
-          bottom: `${Math.max(12, window.innerHeight - r.top + 8)}px`,
-        });
+        next.left = `${r.left}px`;
+        next.bottom = `${vh - r.top + 8}px`;
       } else if (side === "bottom-left") {
-        setCoords({
-          left: `${Math.max(12, r.left)}px`,
-          top: `${Math.min(window.innerHeight - 120, r.bottom + 8)}px`,
-        });
+        next.left = `${r.left}px`;
+        next.top = `${r.bottom + 8}px`;
       } else {
-        setCoords({
-          right: `${Math.max(12, window.innerWidth - r.right)}px`,
-          top: `${Math.min(window.innerHeight - 120, r.bottom + 8)}px`,
-        });
+        next.right = `${vw - r.right}px`;
+        next.top = `${r.bottom + 8}px`;
       }
+
+      setCoords(next);
+
+      rafId = window.requestAnimationFrame(() => {
+        const el = menuRef.current;
+        if (!el) return;
+        const q = el.getBoundingClientRect();
+        const clamped: CSSProperties = { ...next };
+
+        if (q.right > vw - pad) {
+          clamped.right = "auto";
+          clamped.left = `${Math.max(pad, vw - pad - q.width)}px`;
+        }
+        if (q.left < pad) {
+          clamped.right = "auto";
+          clamped.left = `${pad}px`;
+        }
+        if (q.bottom > vh - pad && q.height < vh) {
+          clamped.bottom = "auto";
+          clamped.top = `${Math.max(pad, vh - pad - q.height)}px`;
+        }
+        if (q.top < pad) {
+          clamped.bottom = "auto";
+          clamped.top = `${pad}px`;
+        }
+
+        setCoords(clamped);
+      });
     };
-    updatePosition();
-    window.addEventListener("resize", updatePosition);
-    return () => window.removeEventListener("resize", updatePosition);
+
+    clampToViewport();
+    window.addEventListener("resize", clampToViewport);
+    window.addEventListener("scroll", clampToViewport, true);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", clampToViewport);
+      window.removeEventListener("scroll", clampToViewport, true);
+    };
   }, [open, anchorRef, side]);
 
   useEffect(() => {

@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import { ArrowsOutSimple } from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import type { ReserveFeatureCollection, VerdictType } from "@/lib/api";
 import type { WatchPlotRecord } from "@/lib/sampleWatchData";
 
@@ -42,6 +43,8 @@ export default function WatchMiniMap({
   onOpenMap,
   onSelectPlot,
 }: WatchMiniMapProps) {
+  const { messages } = useLanguage();
+  const wm = messages.watch;
   const activePlots = useMemo(
     () => plots.filter((p) => !p.removedFromShipment),
     [plots],
@@ -115,14 +118,14 @@ export default function WatchMiniMap({
   return (
     <aside className="mini panel" aria-label="Group map">
       <div className="flex items-center gap-2">
-        <b className="flex-1 text-[14px] font-semibold">Plots on the map</b>
+        <b className="flex-1 text-[14px] font-semibold">{wm.miniMapTitle}</b>
         <button
           type="button"
           className="btn btn-ghost btn-sm"
           onClick={onOpenMap}
         >
           <ArrowsOutSimple size={15} weight="light" aria-hidden="true" />
-          <span>Open map</span>
+          <span>{wm.miniMapOpen}</span>
         </button>
       </div>
 
@@ -193,7 +196,7 @@ export default function WatchMiniMap({
           <span className="dot block" /> Not ready
         </span>
       </div>
-      <p className="small m-0">Click a plot to see it on the forest map.</p>
+      <p className="small m-0">{wm.miniMapHint}</p>
     </aside>
   );
 }

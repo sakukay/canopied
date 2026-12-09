@@ -1,10 +1,13 @@
 "use client";
 
 import { Buildings, EnvelopeSimple, Plant } from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { SiteShell } from "@/components/site/SiteShell";
 import { BRAND } from "@/config/brand";
 
 export function ContactPageClient() {
+  const { messages } = useLanguage();
+  const c = messages.contact;
   const mailtoHref = `mailto:${BRAND.contactEmail}`;
 
   return (
@@ -12,17 +15,16 @@ export function ContactPageClient() {
       <section className="ch">
         <span className="eyebrow-pill rv">
           <EnvelopeSimple size={15} weight="fill" aria-hidden="true" />
-          <span>Contact us</span>
+          <span>{c.eyebrow}</span>
         </span>
         <h1
           className="h-xl rv"
           style={{ fontSize: "clamp(34px,5vw,64px)", maxWidth: "820px" }}
         >
-          Questions about your plot or your supply chain?
+          {c.title}
         </h1>
         <p className="lead rv" style={{ margin: 0, maxWidth: "560px" }}>
-          Write to us in English, Sinhala or Tamil. Tell us who you are, so the right person
-          replies.
+          {c.lead}
         </p>
       </section>
 
@@ -34,11 +36,11 @@ export function ContactPageClient() {
             style={{ color: "var(--ink)" }}
             aria-hidden="true"
           />
-          <h2>Farmers and collectors</h2>
-          <p>Help with checking a plot, your result, or what to fix.</p>
+          <h2>{c.card1Title}</h2>
+          <p>{c.card1Body}</p>
           <ul>
-            <li>Your village and district</li>
-            <li>The result you got, if any</li>
+            <li>{c.card1B1}</li>
+            <li>{c.card1B2}</li>
           </ul>
         </article>
 
@@ -49,18 +51,18 @@ export function ContactPageClient() {
             style={{ color: "var(--lime)" }}
             aria-hidden="true"
           />
-          <h2>Exporters, officers and NGOs</h2>
-          <p>Questions about Forest Watch, groups, volume checks, forest alerts or the EU file.</p>
+          <h2>{c.card2Title}</h2>
+          <p>{c.card2Body}</p>
           <ul>
-            <li>Your organisation&apos;s name</li>
-            <li>What you&apos;d like to check</li>
+            <li>{c.card2B1}</li>
+            <li>{c.card2B2}</li>
           </ul>
         </article>
       </section>
 
       <div className="mail rv">
         <a className="btn btn-lime btn-split btn-lg" href={mailtoHref}>
-          <span>Email us</span>
+          <span>{c.emailCta}</span>
           <span className="bi" aria-hidden="true">
             <EnvelopeSimple size={17} weight="regular" />
           </span>

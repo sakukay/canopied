@@ -5,10 +5,13 @@ import { BRAND } from "@/config/brand";
 import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { LogoMark } from "@/components/kit/LogoMark";
 import { useToast } from "@/components/kit/ToastProvider";
+import { interpolate } from "@/lib/i18n";
 
 export function SiteFooter() {
-  const { lang, setLang, languages } = useLanguage();
+  const { lang, setLang, languages, messages } = useLanguage();
   const { showToast } = useToast();
+  const ft = messages.site.footer;
+  const hd = messages.site.header;
 
   return (
     <footer className="ftr">
@@ -28,33 +31,35 @@ export function SiteFooter() {
                 margin: "14px 0 0",
               }}
             >
-              Forest-free rubber checks for Sri Lankan farmers, exporters and forest watchdogs.
+              {ft.tagline}
             </p>
           </div>
 
           <div>
-            <h4>Tools</h4>
-            <Link href="/check">Plot Check</Link>
-            <Link href="/watch">Forest Watch</Link>
-            <Link href="/signin">Sign in</Link>
+            <h4>{ft.toolsHeading}</h4>
+            <Link href="/check">{hd.plotCheck}</Link>
+            <Link href="/watch">{hd.forestWatch}</Link>
+            <Link href="/signin">{hd.signIn}</Link>
           </div>
 
           <div>
-            <h4>Learn</h4>
-            <Link href="/how-it-works">How it works</Link>
+            <h4>{ft.learnHeading}</h4>
+            <Link href="/how-it-works">{messages.nav.howItWorks}</Link>
             <Link href="/accuracy">
-              Accuracy and how {BRAND.assistantName} works
+              {interpolate(ft.accuracyLink, {
+                assistant: BRAND.assistantName,
+              })}
             </Link>
           </div>
 
           <div>
             <h4>{BRAND.appName}</h4>
-            <Link href="/contact">Contact us</Link>
-            <Link href="/privacy">Privacy</Link>
+            <Link href="/contact">{ft.contactLink}</Link>
+            <Link href="/privacy">{ft.privacyLink}</Link>
           </div>
         </div>
 
-        <div className="flang" aria-label="Footer language switcher">
+        <div className="flang" aria-label={hd.selectLanguage}>
           {languages.map((option) => (
             <button
               key={option.code}
@@ -62,7 +67,12 @@ export function SiteFooter() {
               aria-pressed={option.code === lang}
               onClick={() => {
                 setLang(option.code);
-                showToast(`Language: ${option.label}`, "translate");
+                showToast(
+                  interpolate(messages.common.languageChanged, {
+                    label: option.label,
+                  }),
+                  "translate",
+                );
               }}
             >
               {option.label}
@@ -71,10 +81,8 @@ export function SiteFooter() {
         </div>
 
         <div className="fbot">
-          <span>
-            Map data: Esri, Maxar, OpenStreetMap, EU JRC, WDPA, HDX. Photos: Unsplash.
-          </span>
-          <span>Pre-check only. Buyers complete the EU export check.</span>
+          <span>{ft.attribution}</span>
+          <span>{ft.precheckNote}</span>
         </div>
       </div>
     </footer>
