@@ -111,13 +111,13 @@ export function parseReplyBlocks(text: string): ReplyBlock[] {
 
 export function buildAtlasHistoryPayload(
   turns: readonly { role: "user" | "assistant"; content: string }[],
-  maxTurns = 6,
+  maxTurns = 10,
 ): AtlasHistoryTurn[] {
-  const safeMax = Math.max(1, Math.min(6, Math.floor(maxTurns)));
+  const safeMax = Math.max(1, Math.min(10, Math.floor(maxTurns)));
   const cleaned: AtlasHistoryTurn[] = [];
   for (const turn of turns) {
     if (turn.role !== "user" && turn.role !== "assistant") continue;
-    const text = (turn.content || "").trim().slice(0, 500);
+    const text = (turn.content || "").trim().slice(0, 2000);
     if (!text) continue;
     cleaned.push({ role: turn.role, content: text });
   }

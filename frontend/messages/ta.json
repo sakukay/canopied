@@ -499,7 +499,8 @@
     "downloadRc123": "RC123 படிவம் சேமி (.html)",
     "checkAnother": "மற்றொரு நிலத்தைச் சரிபார்",
     "enlargeTitle": "உங்கள் நிலம், 2020 மற்றும் இன்று",
-    "moreActions": "மேலும்"
+    "moreActions": "மேலும்",
+    "viewOnMap": "வரைபடம்"
   },
   "atlas": {
     "speakSnapTitle": "{assistant} இதை நிரப்பட்டும்",

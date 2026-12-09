@@ -58,6 +58,18 @@ class AtlasHistoryTurn(BaseModel):
     content: str = Field(..., min_length=1, max_length=2000)
 
 
+class AtlasClientActionResult(BaseModel):
+    """Result returned by the frontend client action executor for an automatic round-trip."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action_id: str = Field(..., min_length=1, max_length=64)
+    type: str = Field(..., min_length=1, max_length=40)
+    ok: bool = True
+    data: dict[str, Any] = Field(default_factory=dict)
+    error: str | None = Field(default=None, max_length=500)
+
+
 class AtlasAssistJsonRequest(BaseModel):
     """JSON payload accepted by POST /api/v1/atlas/assist."""
 
@@ -68,6 +80,7 @@ class AtlasAssistJsonRequest(BaseModel):
     language: LanguageCode = "en"
     screen_context_json: dict[str, Any] = Field(default_factory=dict)
     history: list[AtlasHistoryTurn] = Field(default_factory=list, max_length=20)
+    action_results: list[AtlasClientActionResult] = Field(default_factory=list, max_length=10)
 
 
 def _parse_history_json(raw: Any) -> list[dict[str, str]]:
@@ -109,7 +122,44 @@ def _parse_history_json(raw: Any) -> list[dict[str, str]]:
                 detail="Invalid turn inside history_json.",
             ) from exc
         validated.append({"role": turn.role, "content": turn.content})
-    return validated[-6:]
+    return validated[-10:]
+
+
+def _parse_action_results_json(raw: Any) -> list[dict[str, Any]]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, list):
+        parsed = raw
+    elif isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="action_results_json must be valid JSON.",
+            ) from exc
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid action_results_json format.",
+        )
+
+    if not isinstance(parsed, list) or len(parsed) > 10:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="action_results_json must be an array of at most 10 items.",
+        )
+    validated: list[dict[str, Any]] = []
+    for item in parsed:
+        try:
+            res_obj = AtlasClientActionResult.model_validate(item)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid item inside action_results_json.",
+            ) from exc
+        validated.append(res_obj.model_dump(mode="json"))
+    return validated
 
 
 def _get_rate_limiter(request: Request) -> DistributedRateLimiter | None:
@@ -158,6 +208,7 @@ async def atlas_assist(
     language: LanguageCode = "en"
     screen_context: dict[str, Any] = {}
     history: list[dict[str, str]] = []
+    action_results: list[dict[str, Any]] = []
     attachment_bytes: bytes | None = None
     attachment_mime: str | None = None
     attachment_kind: Literal["document", "audio"] | None = None
@@ -220,6 +271,7 @@ async def atlas_assist(
 
             screen_context = _parse_screen_context(form.get("screen_context_json"))
             history = _parse_history_json(form.get("history_json"))
+            action_results = _parse_action_results_json(form.get("action_results_json"))
 
             audio_field = form.get("audio")
             file_field = form.get("file")
@@ -286,10 +338,11 @@ async def atlas_assist(
             screen_context = parsed_body.screen_context_json
             history = [
                 {"role": turn.role, "content": turn.content}
-                for turn in parsed_body.history[-6:]
+                for turn in parsed_body.history[-10:]
             ]
+            action_results = [item.model_dump(mode="json") for item in parsed_body.action_results]
 
-        if not message and attachment_bytes is None:
+        if not message and attachment_bytes is None and not action_results:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Provide a text message or an attached document/audio clip.",
@@ -323,6 +376,7 @@ async def atlas_assist(
             screen_context=screen_context,
             tenant_uid=tenant_uid,
             history=history,
+            action_results=action_results,
             attachment_bytes=attachment_bytes,
             attachment_mime=attachment_mime,
             attachment_kind=attachment_kind,

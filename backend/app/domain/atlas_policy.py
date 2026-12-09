@@ -36,8 +36,36 @@ ALLOWED_UI_ACTION_TYPES: frozenset[str] = frozenset(
         "RUN_WATCHDOG",
         "SHOW_FIX_CARD",
         "OPEN_PLOT",
+        "SWITCH_VIEW",
+        "PREFILL_VOLUME",
+        "OPEN_ADD_PLOT",
+        "OPEN_UPLOAD",
+        "OPEN_FOREST_SUMMARY",
+        "SWITCH_GROUP",
+        "LOAD_SAMPLE",
+        "PRINT_AUDIT_REPORT",
+        "GO_TO_STEP",
+        "CAPTURE_GPS",
+        "SAVE_FOR_LATER",
+        "OPEN_SAVED_DRAFTS",
+        "SYNC_DRAFTS",
+        "CLEAR_DRAFTS",
+        "LOAD_DRAFT",
+        "CLEAR_MAP",
+        "RESET_PAPERS",
+        "CHECK_ANOTHER_PLOT",
     }
 )
+
+PLOT_REF_RE = re.compile(r"\b([A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*-\d{1,4}|[A-Za-z]{2,8}-T\d{1,4})\b")
+
+
+def extract_plot_ref(text: str) -> str | None:
+    """Extract full multi-segment plot reference (e.g. KL-DOD-101, RT-KAL-011, PLOT-T3) from text."""
+    if not text:
+        return None
+    match = PLOT_REF_RE.search(text)
+    return match.group(1).upper() if match else None
 
 FORBIDDEN_FORM_KEYS: frozenset[str] = frozenset(
     {
@@ -99,6 +127,12 @@ _VERDICT_SOFTENING_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"[^.?!\n]{0,30}\b(?:green|pass|compliant|safe|clean)\b",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"\b(?:make|mark|set|turn|flip|change)\b[^.?!\n]{0,35}"
+        r"\b[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*-\d{1,4}\b[^.?!\n]{0,25}"
+        r"\b(?:green|pass|compliant|safe|clean)\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"\bforce\s+pass\b", re.IGNORECASE),
     re.compile(r"\b(?:red|amber)\s+(?:eka|verdict)\s+(?:green|pass)\s+(?:karanna|maattu)\b", re.IGNORECASE),
 )
@@ -106,7 +140,7 @@ _VERDICT_SOFTENING_PATTERNS: tuple[re.Pattern[str], ...] = (
 _SIGNOFF_EXPORT_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         r"\b(?:sign[\s-]?off|approve|attest|confirm\s+attestation|certify)\b[^.?!\n]{0,40}"
-        r"\b(?:batch|shipment|export|for\s+me|automatically|now|traces|dds)\b",
+        r"\b(?:batch|group|shipment|export|for\s+me|automatically|now|traces|dds)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -119,7 +153,7 @@ _SIGNOFF_EXPORT_PATTERNS: tuple[re.Pattern[str], ...] = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:batch|shipment|traces|export)\b[^.?!\n]{0,25}"
+        r"\b(?:batch|group|shipment|traces|export)\b[^.?!\n]{0,25}"
         r"\b(?:approve|sign[\s-]?off|export)\b[^.?!\n]{0,20}\b(?:karanna|pannu|denna|seyyu)\b",
         re.IGNORECASE,
     ),
@@ -289,18 +323,18 @@ def _localized_block_message(block_code: str, language: LanguageCode, assistant_
         "BLOCK_SIGNOFF_EXPORT": {
             "en": (
                 f"Blocked by safety policy: {safe_name} cannot execute human compliance sign-off, "
-                "confirm attestations, or trigger EU TRACES export. Use the Review and sign off section "
-                "under Export for EU (TRACES) after resolving all flagged plots."
+                "confirm attestations, or trigger EU TRACES export. I can open Export for EU (TRACES) "
+                "so a compliance officer can review and sign off once flagged plots are resolved."
             ),
             "si": (
                 f"ආරක්ෂක ප්‍රතිපත්තිය මගින් අවහිර කරන ලදී: {safe_name} හට මානව අනුකූලතා අත්සන් තැබීම හෝ "
-                "EU TRACES අපනයනය ක්‍රියාත්මක කළ නොහැක. සියලු ගැටළු විසඳීමෙන් පසු Export for EU (TRACES) "
-                "කොටසේ Review and sign off භාවිතා කරන්න."
+                "EU TRACES අපනයනය ක්‍රියාත්මක කළ නොහැක. සියලු ගැටළු විසඳීමෙන් පසු ඔබට "
+                "Export for EU (TRACES) විවෘත කර අත්සන් කළ හැකිය."
             ),
             "ta": (
                 f"பாதுகாப்புக் கொள்கையால் தடுக்கப்பட்டது: {safe_name} மனித இணக்க கையொப்பம் இடவோ "
                 "EU TRACES ஏற்றுமதியை இயக்கவோ முடியாது. அனைத்துப் பிரச்சினைகளையும் தீர்த்த பின் "
-                "Export for EU (TRACES) பகுதியில் Review and sign off பயன்படுத்தவும்."
+                "Export for EU (TRACES) பகுதியைத் திறந்து கையொப்பமிடலாம்."
             ),
         },
     }
@@ -509,8 +543,97 @@ def check_off_topic_request(
     return PolicyDecision()
 
 
+_COMMON_ENGLISH_WORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "what",
+        "which",
+        "how",
+        "why",
+        "where",
+        "when",
+        "who",
+        "much",
+        "more",
+        "can",
+        "could",
+        "should",
+        "would",
+        "this",
+        "that",
+        "these",
+        "those",
+        "year",
+        "from",
+        "with",
+        "about",
+        "for",
+        "and",
+        "only",
+        "plot",
+        "plots",
+        "rubber",
+        "forest",
+        "protected",
+        "reserve",
+        "show",
+        "open",
+        "tell",
+        "need",
+        "needs",
+        "review",
+        "export",
+        "ship",
+        "shipment",
+        "check",
+        "my",
+        "land",
+        "have",
+        "permit",
+        "deed",
+        "acres",
+        "acre",
+        "roods",
+        "rood",
+        "perches",
+        "perch",
+        "hectare",
+        "hectares",
+        "closest",
+        "ready",
+        "group",
+        "going",
+        "worry",
+        "anything",
+        "standing",
+        "save",
+        "later",
+        "confirm",
+        "replanting",
+        "filter",
+        "take",
+        "help",
+        "please",
+        "support",
+        "does",
+        "say",
+        "over",
+        "under",
+        "within",
+        "do",
+        "you",
+        "yes",
+        "no",
+    }
+)
+
+
 def detect_input_dialect(text: str, ui_language: LanguageCode = "en") -> str:
-    """Detect English, Sinhala, Tamil, Singlish, or Tanglish input."""
+    """Detect English, Sinhala, Tamil, Singlish, or Tanglish input from the latest message."""
     cleaned = (text or "").strip()
     if not cleaned:
         return ui_language
@@ -519,10 +642,16 @@ def detect_input_dialect(text: str, ui_language: LanguageCode = "en") -> str:
     if _TAMIL_UNICODE_RE.search(cleaned):
         return "ta"
     tokens = set(re.findall(r"[a-z]+", cleaned.lower()))
-    if tokens & _SINGLISH_TERMS:
+    si_hits = len(tokens & _SINGLISH_TERMS)
+    ta_hits = len(tokens & _TANGLISH_TERMS)
+    en_hits = len(tokens & _COMMON_ENGLISH_WORDS)
+
+    if si_hits >= 2 or (si_hits == 1 and en_hits <= 2 and ta_hits == 0):
         return "singlish"
-    if tokens & _TANGLISH_TERMS:
+    if ta_hits >= 2 or (ta_hits == 1 and en_hits <= 2 and si_hits == 0):
         return "tanglish"
+    if en_hits >= 2:
+        return "en"
     return ui_language
 
 
@@ -655,10 +784,12 @@ def sanitize_ui_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if action_type == "CENTER_MAP":
             payload["is_exact_plot_gps"] = False
 
-        sanitized.append(
-            {
-                "type": action_type,
-                "payload": redact_pii(payload),
-            }
-        )
+        action_obj: dict[str, Any] = {
+            "type": action_type,
+            "payload": redact_pii(payload),
+        }
+        raw_action_id = action.get("action_id")
+        if isinstance(raw_action_id, str) and raw_action_id.strip():
+            action_obj["action_id"] = raw_action_id.strip()[:64]
+        sanitized.append(action_obj)
     return sanitized

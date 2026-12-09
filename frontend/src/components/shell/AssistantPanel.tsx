@@ -39,6 +39,7 @@ import {
   AssistantOrb,
   type AssistantOrbState,
 } from "@/components/shell/AssistantOrb";
+import { AssistantResultCard } from "@/components/shell/AssistantResultCard";
 import { BRAND } from "@/config/brand";
 import {
   ApiError,
@@ -52,6 +53,12 @@ import {
   type PlotAuditResult,
   type TraceStep,
 } from "@/lib/api";
+import {
+  dedupeUiActionsAgainstPending,
+  executeClientActions,
+  MAX_ACTION_ROUND_TRIPS,
+  type ClientActionRegistry,
+} from "@/lib/atlasActionExecutor";
 import {
   buildAtlasHistoryPayload,
   formatAttachmentSize,
@@ -122,9 +129,11 @@ export interface AssistantTurn {
   blocked?: boolean;
   blockCode?: string | null;
   errorMessage?: string | null;
+  suggestions?: string[];
   citations?: KBCitation[];
   toolTrace?: TraceStep[];
   matchedPlots?: AtlasMatchedPlotSummary[];
+  auditResult?: PlotAuditResult | null;
 }
 
 export interface AssistantPanelProps {
@@ -137,6 +146,8 @@ export interface AssistantPanelProps {
   hint?: string;
   suggestions?: readonly AssistantSuggestion[];
   screenContext?: Record<string, unknown>;
+  getScreenContext?: () => Record<string, unknown>;
+  actionRegistry?: ClientActionRegistry;
   isOffline?: boolean;
   initialPrompt?: string | null;
   onInitialPromptConsumed?: () => void;
@@ -145,6 +156,7 @@ export interface AssistantPanelProps {
   onIntakeResult?: (intake: DocumentIntakeResult) => void;
   onAuditResult?: (result: PlotAuditResult) => void;
   onSelectPlot?: (plot: AtlasMatchedPlotSummary) => void;
+  onFocusMap?: () => void;
   onOrbStateChange?: (state: AssistantOrbState) => void;
 }
 
@@ -173,6 +185,8 @@ export function AssistantPanel({
   hint = "Ask about a plot, EU forest rules, or attach a deed photo.",
   suggestions = [],
   screenContext = {},
+  getScreenContext,
+  actionRegistry,
   isOffline = false,
   initialPrompt = null,
   onInitialPromptConsumed,
@@ -181,6 +195,7 @@ export function AssistantPanel({
   onIntakeResult,
   onAuditResult,
   onSelectPlot,
+  onFocusMap,
   onOrbStateChange,
 }: AssistantPanelProps) {
   const { lang, messages } = useLanguage();
@@ -399,7 +414,7 @@ export function AssistantPanel({
 
     const historyPayload = buildAtlasHistoryPayload(
       turns.map((t) => ({ role: t.role, content: t.content })),
-      6,
+      10,
     );
 
     setTurns((prev) => [
@@ -416,11 +431,12 @@ export function AssistantPanel({
     setIsBusy(true);
 
     try {
-      const res: AtlasAssistResponse = await assistWithAtlas({
+      const liveContext = getScreenContext ? getScreenContext() : screenContext;
+      let res: AtlasAssistResponse = await assistWithAtlas({
         message: cleanText || null,
         activeTab,
         language: lang,
-        screenContext,
+        screenContext: liveContext,
         history: historyPayload,
         idToken,
         documentFile: doc,
@@ -440,14 +456,84 @@ export function AssistantPanel({
         );
       }
 
-      if (res.ui_actions && res.ui_actions.length > 0) {
-        onUiActions?.(res.ui_actions);
-      }
-      if (res.intake) {
-        onIntakeResult?.(res.intake);
-      }
-      if (res.audit_result) {
-        onAuditResult?.(res.audit_result);
+      const combinedTrace: TraceStep[] = [...(res.tool_trace ?? [])];
+      const combinedCitations: KBCitation[] = [...(res.citations ?? [])];
+      let latestMatchedPlots: AtlasMatchedPlotSummary[] = res.matched_plots ?? [];
+      let latestAuditResult: PlotAuditResult | null = res.audit_result ?? null;
+
+      const processImmediateSideEffects = (stepRes: AtlasAssistResponse) => {
+        const pending = stepRes.pending_client_actions ?? [];
+        const immediate = dedupeUiActionsAgainstPending(
+          stepRes.ui_actions ?? [],
+          pending,
+        );
+        if (immediate.length > 0) {
+          onUiActions?.(immediate);
+        }
+        if (stepRes.intake) {
+          onIntakeResult?.(stepRes.intake);
+        }
+        if (stepRes.audit_result) {
+          latestAuditResult = stepRes.audit_result;
+          onAuditResult?.(stepRes.audit_result);
+        }
+      };
+
+      processImmediateSideEffects(res);
+
+      let roundTrip = 0;
+      const effectiveUserHistoryText = res.transcript || userDisplay;
+      let workingHistory = buildAtlasHistoryPayload(
+        [
+          ...historyPayload,
+          ...(effectiveUserHistoryText
+            ? [{ role: "user" as const, content: effectiveUserHistoryText }]
+            : []),
+        ],
+        10,
+      );
+      while (
+        res.pending_client_actions &&
+        res.pending_client_actions.length > 0 &&
+        actionRegistry &&
+        roundTrip < MAX_ACTION_ROUND_TRIPS
+      ) {
+        roundTrip += 1;
+        const actionResults = await executeClientActions(
+          res.pending_client_actions,
+          actionRegistry,
+        );
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
+        const nextContext = getScreenContext ? getScreenContext() : screenContext;
+        if (res.reply_text) {
+          workingHistory = buildAtlasHistoryPayload(
+            [...workingHistory, { role: "assistant" as const, content: res.reply_text }],
+            10,
+          );
+        }
+        res = await assistWithAtlas({
+          message: null,
+          activeTab,
+          language: lang,
+          screenContext: nextContext,
+          history: workingHistory,
+          actionResults,
+          idToken,
+        });
+        if (res.tool_trace && res.tool_trace.length > 0) {
+          combinedTrace.push(...res.tool_trace);
+        }
+        if (res.citations && res.citations.length > 0) {
+          for (const cit of res.citations) {
+            if (!combinedCitations.some((c) => c.section_ref === cit.section_ref)) {
+              combinedCitations.push(cit);
+            }
+          }
+        }
+        if (res.matched_plots && res.matched_plots.length > 0) {
+          latestMatchedPlots = res.matched_plots;
+        }
+        processImmediateSideEffects(res);
       }
 
       setTurns((prev) => [
@@ -458,9 +544,11 @@ export function AssistantPanel({
           content: res.reply_text,
           blocked: res.blocked,
           blockCode: res.block_code,
-          citations: res.citations,
-          toolTrace: res.tool_trace,
-          matchedPlots: res.matched_plots,
+          suggestions: res.suggestions ?? [],
+          citations: combinedCitations,
+          toolTrace: combinedTrace,
+          matchedPlots: latestMatchedPlots,
+          auditResult: latestAuditResult,
         },
       ]);
     } catch (err) {
@@ -895,6 +983,7 @@ export function AssistantPanel({
                 const citations = turn.citations ?? [];
                 const toolTrace = turn.toolTrace ?? [];
                 const matchedPlots = turn.matchedPlots ?? [];
+                const turnSuggestions = turn.suggestions ?? [];
 
                 return (
                   <div key={turn.id} className="msg ai">
@@ -947,6 +1036,14 @@ export function AssistantPanel({
                         <FormattedReplyText text={turn.content} />
                       )}
 
+                      {turn.auditResult ? (
+                        <AssistantResultCard
+                          result={turn.auditResult}
+                          language={lang}
+                          onViewOnMap={onFocusMap}
+                        />
+                      ) : null}
+
                       {matchedPlots.length > 0 ? (
                         <div className="grid gap-2">
                           {matchedPlots.map((plot) => (
@@ -987,6 +1084,23 @@ export function AssistantPanel({
                                 {cit.doc_source} ({cit.section_ref})
                               </span>
                             </span>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {turnSuggestions.length > 0 ? (
+                        <div className="sug-chips" aria-label="Suggested follow-ups">
+                          {turnSuggestions.map((sug) => (
+                            <button
+                              key={sug}
+                              type="button"
+                              className="sug-chip"
+                              disabled={isBusy}
+                              onClick={() => void sendTurn({ text: sug })}
+                            >
+                              <Sparkle size={13} weight="light" aria-hidden="true" />
+                              <span>{sug}</span>
+                            </button>
                           ))}
                         </div>
                       ) : null}
@@ -1128,6 +1242,7 @@ export function AssistantPanel({
             <button
               type="button"
               className="icon-btn"
+              disabled={isBusy}
               aria-label={`Talk to ${BRAND.assistantName}`}
               onClick={() => void startVoiceOverlay()}
             >

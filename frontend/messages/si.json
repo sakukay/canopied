@@ -499,7 +499,8 @@
     "downloadRc123": "RC123 පෝරමය සුරකින්න (.html)",
     "checkAnother": "වෙනත් ඉඩමක් පරීක්ෂා කරන්න",
     "enlargeTitle": "ඔබේ ඉඩම, 2020 සහ අද",
-    "moreActions": "තවත්"
+    "moreActions": "තවත්",
+    "viewOnMap": "සිතියම"
   },
   "atlas": {
     "speakSnapTitle": "{assistant} හට මෙය පිරවීමට ඉඩ දෙන්න",

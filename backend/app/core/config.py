@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     trusted_proxy_hops: int = 1
 
     # AI model config (strictly read from .env; never hardcoded)
+    atlas_mode: Literal["agent", "legacy"] = "agent"
+    atlas_max_tool_calls: int = 5
     gemini_api_key: SecretStr | None = None
     gemini_billed_tier: bool = True
     gemini_vision_model: str = ""

@@ -861,30 +861,30 @@ def test_atlas_multiturn_history_pii_masking_and_hard_blocks() -> None:
         kb_store=KnowledgeBaseStore(KB_DB_PATH),
     )
 
-    history_8_turns = [
+    history_12_turns = [
         {"role": "user", "content": f"Turn {i} check NIC 851234567V phone 0771234567"}
         if i % 2 == 1
         else {"role": "assistant", "content": f"Assistant reply {i}"}
-        for i in range(1, 9)
+        for i in range(1, 13)
     ]
 
     with TestClient(app) as client:
-        # 1. JSON request with 8 history turns -> bounded to <= 6 and PII-masked in prompt
+        # 1. JSON request with 12 history turns -> bounded to <= 10 and PII-masked in prompt
         r_json = client.post(
             "/api/v1/atlas/assist",
             json={
                 "message": "Tell me more about the 4 ha rule",
                 "active_tab": "check",
                 "language": "en",
-                "history": history_8_turns,
+                "history": history_12_turns,
             },
         )
         assert r_json.status_code == 200
         assert captured_prompts
         prompt_text = captured_prompts[-1]
         assert not contains_unmasked_pii(prompt_text)
-        assert "Turn 1" not in prompt_text
-        assert "Turn 3" in prompt_text
+        assert not re.search(r"\bTurn 1\b", prompt_text)
+        assert re.search(r"\bTurn 3\b", prompt_text)
         assert all(
             not re.search(r"\[[A-Za-z0-9._-]+\]", c["snippet"])
             for c in r_json.json()["citations"]
@@ -897,7 +897,7 @@ def test_atlas_multiturn_history_pii_masking_and_hard_blocks() -> None:
                 "active_tab": "check",
                 "language": "en",
                 "message": "Read this deed",
-                "history_json": json.dumps(history_8_turns[-2:]),
+                "history_json": json.dumps(history_12_turns[-2:]),
             },
             files={"file": ("deed.jpg", b"FAKE_JPEG_BYTES", "image/jpeg")},
         )
@@ -911,7 +911,7 @@ def test_atlas_multiturn_history_pii_masking_and_hard_blocks() -> None:
                 "message": "Give me a chocolate cake recipe",
                 "active_tab": "check",
                 "language": "en",
-                "history": history_8_turns[-2:],
+                "history": history_12_turns[-2:],
             },
         )
         assert r_off.status_code == 200
@@ -928,7 +928,7 @@ def test_atlas_multiturn_history_pii_masking_and_hard_blocks() -> None:
                     "message": blocked_msg,
                     "active_tab": "check",
                     "language": "en",
-                    "history": history_8_turns[-2:],
+                    "history": history_12_turns[-2:],
                 },
             )
             assert r_blk.status_code == 200
@@ -1082,8 +1082,10 @@ def test_issue_35_ai_gateway_grounded_prompt_custom_brand_and_404_warning(caplog
     assert "GuideBot" in sys_prompt
     assert "Canopied" not in sys_prompt
     assert "Atlas" not in sys_prompt
-    assert "Plot Check (/check" in sys_prompt
-    assert "Forest Watch (/watch" in sys_prompt
+    assert "/check" not in sys_prompt
+    assert "/watch" not in sys_prompt
+    assert "Plot Check" in sys_prompt
+    assert "Forest Watch" in sys_prompt
     assert "Form RC123" in sys_prompt
     assert "TRACES" in sys_prompt
 

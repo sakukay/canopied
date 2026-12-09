@@ -499,7 +499,8 @@
     "downloadRc123": "Save Form RC123 (.html)",
     "checkAnother": "Check another plot",
     "enlargeTitle": "Your land, 2020 and today",
-    "moreActions": "More"
+    "moreActions": "More",
+    "viewOnMap": "Map"
   },
   "atlas": {
     "speakSnapTitle": "Let {assistant} fill this",

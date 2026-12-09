@@ -151,6 +151,156 @@ const TOOL_LABELS: Record<string, LocalizedLabels> = {
     si: "හඬ පටිගත කිරීමට සවන් දීම",
     ta: "குரல் பதிவைக் கேட்டல்",
   },
+  get_group_overview: {
+    en: "Reading group summary",
+    si: "කණ්ඩායම් සාරාංශය කියවීම",
+    ta: "குழுச் சுருக்கத்தைப் படித்தல்",
+  },
+  find_plots: {
+    en: "Searching group plots",
+    si: "කණ්ඩායම් ඉඩම් සෙවීම",
+    ta: "குழு நிலங்களைத் தேடுதல்",
+  },
+  get_plot: {
+    en: "Inspecting plot details",
+    si: "ඉඩම් විස්තර පරීක්ෂා කිරීම",
+    ta: "நில விவரங்களைப் பார்த்தல்",
+  },
+  get_yield_headroom: {
+    en: "Calculating rubber yield headroom",
+    si: "රබර් අස්වැන්න සීමාව ගණනය කිරීම",
+    ta: "இறப்பர் விளைச்சல் வரம்பைக் கணக்கிடுதல்",
+  },
+  search_eudr_rules: {
+    en: "Checking official EUDR rules",
+    si: "නිල EUDR නීති පරීක්ෂා කිරීම",
+    ta: "அதிகாரப்பூர்வ EUDR விதிகளைத் தேடுதல்",
+  },
+  open_plot: {
+    en: "Opening plot on map",
+    si: "සිතියමේ ඉඩම විවෘත කිරීම",
+    ta: "வரைபடத்தில் நிலத்தைத் திறத்தல்",
+  },
+  filter_plots: {
+    en: "Filtering plots on map",
+    si: "සිතියමේ ඉඩම් පෙරීම",
+    ta: "வரைபடத்தில் நிலங்களை வடிகட்டுதல்",
+  },
+  switch_view: {
+    en: "Switching view",
+    si: "දසුන මාරු කිරීම",
+    ta: "காட்சியை மாற்றுதல்",
+  },
+  run_forest_sweep: {
+    en: "Running forest clearing sweep",
+    si: "වන එළිපෙහෙළි පරීක්ෂාව ක්‍රියාත්මක කිරීම",
+    ta: "காடு அழிப்புச் சோதனையை இயக்குதல்",
+  },
+  prepare_volume_check: {
+    en: "Updating volume check",
+    si: "පරිමා පරීක්ෂාව යාවත්කාලීන කිරීම",
+    ta: "அளவுச் சரிபார்ப்பைப் புதுப்பித்தல்",
+  },
+  open_add_plot: {
+    en: "Opening add plot panel",
+    si: "ඉඩම එක් කිරීමේ පුවරුව විවෘත කිරීම",
+    ta: "நிலம் சேர்க்கும் பலகத்தைத் திறத்தல்",
+  },
+  open_upload: {
+    en: "Opening plot upload",
+    si: "ඉඩම් උඩුගත කිරීම විවෘත කිරීම",
+    ta: "நிலப் பதிவேற்றத்தைத் திறத்தல்",
+  },
+  draft_forest_summary: {
+    en: "Preparing Forest Department summary",
+    si: "වන සංරක්ෂණ සාරාංශය සැකසීම",
+    ta: "வனத்துறை சுருக்கத்தைத் தயாரித்தல்",
+  },
+  switch_group: {
+    en: "Switching supplier group",
+    si: "සැපයුම් කණ්ඩායම මාරු කිරීම",
+    ta: "விநியோகக் குழுவை மாற்றுதல்",
+  },
+  load_sample: {
+    en: "Loading sample group",
+    si: "නියැදි කණ්ඩායම පූරණය කිරීම",
+    ta: "மாதிரி குழுவை ஏற்றுதல்",
+  },
+  print_audit_report: {
+    en: "Preparing printable audit report",
+    si: "මුද්‍රිත විගණන වාර්තාව සැකසීම",
+    ta: "அச்சிடக்கூடிய தணிக்கை அறிக்கையைத் தயாரித்தல்",
+  },
+  get_form_state: {
+    en: "Checking form progress",
+    si: "පෝරමයේ ප්‍රගතිය පරීක්ෂා කිරීම",
+    ta: "படிவ நிலையைச் சரிபார்த்தல்",
+  },
+  lookup_village: {
+    en: "Looking up village division",
+    si: "ග්‍රාම නිලධාරී වසම සෙවීම",
+    ta: "கிராம சேவகர் பிரிவைத் தேடுதல்",
+  },
+  center_map_on_village: {
+    en: "Centering map on village",
+    si: "ගම මත සිතියම මධ්‍යගත කිරීම",
+    ta: "கிராமத்தின் மீது வரைபடத்தை மையப்படுத்துதல்",
+  },
+  go_to_step: {
+    en: "Moving to wizard step",
+    si: "ඊළඟ පියවරට යාම",
+    ta: "படிக்கு நகர்தல்",
+  },
+  use_device_location: {
+    en: "Reading device GPS",
+    si: "උපාංගයේ GPS ලබාගැනීම",
+    ta: "சாதன GPS பெறுதல்",
+  },
+  show_fix_card: {
+    en: "Preparing fix steps",
+    si: "නිවැරදි කිරීමේ පියවර සැකසීම",
+    ta: "சரிசெய்யும் படிகளைத் தயாரித்தல்",
+  },
+  save_for_later: {
+    en: "Saving offline draft",
+    si: "නොබැඳි කෙටුම්පත සුරැකීම",
+    ta: "ஆஃப்லைன் வரைவைச் சேமித்தல்",
+  },
+  open_saved_drafts: {
+    en: "Opening saved plots",
+    si: "සුරැකි ඉඩම් විවෘත කිරීම",
+    ta: "சேமித்த நிலங்களைத் திறத்தல்",
+  },
+  sync_drafts: {
+    en: "Uploading saved plots",
+    si: "සුරැකි ඉඩම් උඩුගත කිරීම",
+    ta: "சேமித்த நிலங்களைப் பதிவேற்றுதல்",
+  },
+  clear_drafts: {
+    en: "Clearing saved plots",
+    si: "සුරැකි ඉඩම් මැකීම",
+    ta: "சேமித்த நிலங்களை அழித்தல்",
+  },
+  load_draft: {
+    en: "Loading saved plot",
+    si: "සුරැකි ඉඩම පූරණය කිරීම",
+    ta: "சேமித்த நிலத்தை ஏற்றுதல்",
+  },
+  clear_map: {
+    en: "Clearing map marker",
+    si: "සිතියම් සලකුණ මැකීම",
+    ta: "வரைபடக் குறியை அழித்தல்",
+  },
+  reset_papers: {
+    en: "Clearing paper details",
+    si: "ලියකියවිලි විස්තර මැකීම",
+    ta: "ஆவண விவரங்களை அழித்தல்",
+  },
+  check_another_plot: {
+    en: "Starting a new plot check",
+    si: "නව ඉඩම් පරීක්ෂාවක් ඇරඹීම",
+    ta: "புதிய நிலச் சரிபார்ப்பைத் தொடங்குதல்",
+  },
 };
 
 const BLOCK_CODE_LABELS: Record<string, LocalizedLabels> = {

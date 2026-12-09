@@ -1541,6 +1541,7 @@ export async function exportBatchDossier(
 export type AtlasActiveTab = "check" | "watch";
 
 export interface AtlasUiAction {
+  action_id?: string | null;
   type:
     | "FILL_FORM"
     | "CENTER_MAP"
@@ -1548,8 +1549,40 @@ export interface AtlasUiAction {
     | "RUN_AUDIT"
     | "RUN_WATCHDOG"
     | "SHOW_FIX_CARD"
-    | "OPEN_PLOT";
+    | "OPEN_PLOT"
+    | "SWITCH_VIEW"
+    | "PREFILL_VOLUME"
+    | "OPEN_ADD_PLOT"
+    | "OPEN_UPLOAD"
+    | "OPEN_FOREST_SUMMARY"
+    | "SWITCH_GROUP"
+    | "LOAD_SAMPLE"
+    | "PRINT_AUDIT_REPORT"
+    | "GO_TO_STEP"
+    | "CAPTURE_GPS"
+    | "SAVE_FOR_LATER"
+    | "OPEN_SAVED_DRAFTS"
+    | "SYNC_DRAFTS"
+    | "CLEAR_DRAFTS"
+    | "LOAD_DRAFT"
+    | "CLEAR_MAP"
+    | "RESET_PAPERS"
+    | "CHECK_ANOTHER_PLOT";
   payload: Record<string, unknown>;
+}
+
+export interface AtlasPendingClientAction {
+  action_id: string;
+  type: string;
+  payload: Record<string, unknown>;
+}
+
+export interface AtlasClientActionResult {
+  action_id: string;
+  type: string;
+  ok: boolean;
+  data?: Record<string, unknown>;
+  error?: string | null;
 }
 
 export interface AtlasMatchedPlotSummary {
@@ -1598,8 +1631,10 @@ export interface AtlasAssistResponse {
   blocked: boolean;
   block_code: string | null;
   refused_off_topic: boolean;
+  suggestions?: string[];
   citations: KBCitation[];
   ui_actions: AtlasUiAction[];
+  pending_client_actions?: AtlasPendingClientAction[];
   tools_called: string[];
   tool_trace: TraceStep[];
   matched_plots: AtlasMatchedPlotSummary[];
@@ -1618,6 +1653,7 @@ export interface AtlasAssistOptions {
   language?: LanguageCode;
   screenContext?: Record<string, unknown>;
   history?: AtlasHistoryTurn[];
+  actionResults?: AtlasClientActionResult[];
   idToken?: string | null;
   audioFile?: Blob | null;
   audioFileName?: string;
@@ -1651,7 +1687,10 @@ export async function assistWithAtlas(
     formData.append("language", options.language ?? "en");
     formData.append("screen_context_json", JSON.stringify(options.screenContext ?? {}));
     if (options.history && options.history.length > 0) {
-      formData.append("history_json", JSON.stringify(options.history.slice(-6)));
+      formData.append("history_json", JSON.stringify(options.history.slice(-10)));
+    }
+    if (options.actionResults && options.actionResults.length > 0) {
+      formData.append("action_results_json", JSON.stringify(options.actionResults));
     }
     if (options.message && options.message.trim()) {
       formData.append("message", options.message.trim());
@@ -1676,7 +1715,10 @@ export async function assistWithAtlas(
       active_tab: options.activeTab,
       language: options.language ?? "en",
       screen_context_json: options.screenContext ?? {},
-      history: (options.history ?? []).slice(-6),
+      history: (options.history ?? []).slice(-10),
+      ...(options.actionResults && options.actionResults.length > 0
+        ? { action_results: options.actionResults }
+        : {}),
     });
   }
 

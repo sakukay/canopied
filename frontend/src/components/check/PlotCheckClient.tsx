@@ -91,6 +91,10 @@ import {
   roundCoord6,
   searchOfflineVillages,
 } from "@/lib/geo";
+import {
+  captureBestGpsReading,
+  type ClientActionRegistry,
+} from "@/lib/atlasActionExecutor";
 import { interpolate } from "@/lib/i18n";
 import type { CompressedPhotoResult } from "@/lib/imageCompress";
 import {
@@ -201,6 +205,7 @@ export default function PlotCheckClient() {
   const seqCounterRef = useRef(1);
   const isSyncingRef = useRef(false);
   const glowTimerRef = useRef<number | null>(null);
+  const screenContextRef = useRef<Record<string, unknown>>({});
 
   const wzSheet = useBottomSheet({
     panelRef: wzPanelRef,
@@ -443,7 +448,7 @@ export default function PlotCheckClient() {
     }
   }
 
-  function handleUseGps() {
+  async function captureGpsForPlot(targetAccuracyM = 20) {
     setMapError(null);
     setMapNotice(null);
     mapHandleRef.current?.cancelDraw();
@@ -451,31 +456,48 @@ export default function PlotCheckClient() {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setMapNotice(messages.check.gpsUnavailable);
       setVillageOpen(true);
-      return;
+      throw new Error(messages.check.gpsUnavailable);
     }
 
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        const lat = roundCoord6(position.coords.latitude);
-        const lon = roundCoord6(position.coords.longitude);
-        const acc = Math.round(position.coords.accuracy || 10);
-        const pointGeom = buildPointGeometry(lon, lat);
-        setGeometry(pointGeom);
-        setActiveWay("gps");
-        setGpsAccuracyMeters(acc);
-        setPlotHowText(`My location · accurate to about ${acc} m`);
-        setLatInput(lat.toFixed(6));
-        setLonInput(lon.toFixed(6));
-        triggerMapFocus(lat, lon, 16);
-        void loadReservesForCoord(lat, lon);
-        showToast(`Location found · accurate to about ${acc} m`, "check-circle");
-      },
-      () => {
-        setMapNotice(messages.check.gpsDenied);
-        setVillageOpen(true);
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 },
-    );
+    try {
+      const reading = await captureBestGpsReading(targetAccuracyM, 5500);
+      const pointGeom = buildPointGeometry(reading.lon, reading.lat);
+      setGeometry(pointGeom);
+      setActiveWay("gps");
+      setGpsAccuracyMeters(reading.accuracy_m);
+      setPlotHowText(`My location · accurate to about ${reading.accuracy_m} m`);
+      setLatInput(reading.lat.toFixed(6));
+      setLonInput(reading.lon.toFixed(6));
+      triggerMapFocus(reading.lat, reading.lon, 16);
+      void loadReservesForCoord(reading.lat, reading.lon);
+      showToast(
+        `Location found · accurate to about ${reading.accuracy_m} m`,
+        "check-circle",
+      );
+      screenContextRef.current = {
+        ...screenContextRef.current,
+        geometry: pointGeom,
+        geometry_type: "Point",
+        center: { lat: reading.lat, lon: reading.lon },
+        gps_accuracy_m: reading.accuracy_m,
+      };
+      return {
+        lat: reading.lat,
+        lon: reading.lon,
+        accuracy_m: reading.accuracy_m,
+        readings_count: reading.readings_count,
+      };
+    } catch (err) {
+      setMapNotice(messages.check.gpsDenied);
+      setVillageOpen(true);
+      throw err instanceof Error ? err : new Error(messages.check.gpsDenied);
+    }
+  }
+
+  function handleUseGps() {
+    void captureGpsForPlot(20).catch(() => {
+      // Notice and village fallback already surfaced in captureGpsForPlot.
+    });
   }
 
   function handleStartPolygonDraw() {
@@ -713,11 +735,29 @@ export default function PlotCheckClient() {
             filledAny = true;
           }
           if (
+            fields.declared_area_ha !== undefined &&
+            fields.declared_area_ha !== null &&
+            Number.isFinite(Number(fields.declared_area_ha))
+          ) {
+            setAreaInput(Number(fields.declared_area_ha).toFixed(2));
+            nextFilled.add("declared_area_ha");
+            newlyAnimated.add("declared_area_ha");
+            filledAny = true;
+          } else if (
+            fields.deed_area_ha !== undefined &&
+            fields.deed_area_ha !== null &&
+            Number.isFinite(Number(fields.deed_area_ha))
+          ) {
+            setAreaInput(Number(fields.deed_area_ha).toFixed(2));
+            filledAny = true;
+          }
+          if (
             fields.legality_tier === 1 ||
             fields.legality_tier === 2 ||
             fields.legality_tier === 3
           ) {
             setLegalityTier(fields.legality_tier);
+            filledAny = true;
           }
           nextFilled.forEach((key) => mergedFilled.add(key));
           setFilledFields(nextFilled);
@@ -753,13 +793,64 @@ export default function PlotCheckClient() {
             if (!deedGn.trim()) setDeedGn(gnName);
           }
         }
+      } else if (action.type === "GO_TO_STEP") {
+        const stepNum = Number(action.payload.step);
+        if (stepNum === 1 || stepNum === 2 || stepNum === 3) {
+          goStep(stepNum);
+        }
+      } else if (action.type === "CAPTURE_GPS") {
+        const targetAcc = Number(action.payload.accuracy_needed_m) || 20;
+        void captureGpsForPlot(targetAcc).catch(() => {});
+      } else if (action.type === "RUN_AUDIT") {
+        if (action.payload.verdict) {
+          goStep(3);
+        } else {
+          void handleRunCheck();
+        }
+      } else if (action.type === "SHOW_FIX_CARD") {
+        if (auditResult) {
+          goStep(3);
+        } else {
+          goStep(2);
+        }
+      } else if (action.type === "SAVE_FOR_LATER") {
+        void handleSaveForLater();
+      } else if (action.type === "OPEN_SAVED_DRAFTS") {
+        setSavedOpen(true);
+      } else if (action.type === "SYNC_DRAFTS") {
+        setSavedOpen(true);
+        void handleSyncSavedDrafts();
+      } else if (action.type === "CLEAR_DRAFTS") {
+        void handleClearAllSavedDrafts();
+      } else if (action.type === "LOAD_DRAFT") {
+        const ref = String(action.payload.draft_ref || "latest");
+        const target =
+          ref === "latest"
+            ? drafts[0]
+            : drafts.find((d) => d.draft_id === ref) ?? drafts[0];
+        if (target) {
+          handleLoadDraftIntoForm(target);
+          setSavedOpen(false);
+        }
+      } else if (action.type === "CLEAR_MAP") {
+        handleClearMap();
+      } else if (action.type === "RESET_PAPERS") {
+        handleResetPaperFields();
+      } else if (action.type === "CHECK_ANOTHER_PLOT") {
+        handleCheckAnother();
       }
     }
 
     if (newlyAnimated.size > 0) {
       triggerFieldGlow(newlyAnimated);
     }
-    if (filledAny && wizardStep === 1 && geometry) {
+    const explicitlyStepping = actions.some(
+      (a) =>
+        a.type === "GO_TO_STEP" ||
+        a.type === "RUN_AUDIT" ||
+        a.type === "CHECK_ANOTHER_PLOT",
+    );
+    if (!explicitlyStepping && filledAny && wizardStep === 1 && geometry) {
       goStep(2);
     }
   }
@@ -1162,14 +1253,21 @@ export default function PlotCheckClient() {
     () => ({
       route: "/check",
       step: wizardStep,
+      geometry,
       geometry_type: geometry?.type ?? null,
       declared_area_ha: parsedArea,
       center: centerCoords,
+      gps_accuracy_m: gpsAccuracyMeters,
       legality_tier: legalityTier,
       owner_name: ownerName || null,
+      acres: parseOptionalNumber(acresInput),
+      roods: parseOptionalNumber(roodsInput),
+      perches: parseOptionalNumber(perchesInput),
       deed_district: deedDistrict || null,
       deed_gn: deedGn || null,
       permit_code: permitCode || null,
+      rdd_reference_id: rddReferenceId || null,
+      saved_drafts_count: drafts.length,
       latest_verdict: auditResult?.verdict.verdict ?? null,
       latest_rule_id: auditResult?.verdict.rule_id ?? null,
     }),
@@ -1178,14 +1276,28 @@ export default function PlotCheckClient() {
       geometry,
       parsedArea,
       centerCoords,
+      gpsAccuracyMeters,
       legalityTier,
       ownerName,
+      acresInput,
+      roodsInput,
+      perchesInput,
       deedDistrict,
       deedGn,
       permitCode,
+      rddReferenceId,
+      drafts.length,
       auditResult,
     ],
   );
+  screenContextRef.current = screenContext;
+
+  const plotCheckActionRegistry: ClientActionRegistry = {
+    CAPTURE_GPS: async (payload) => {
+      const targetAcc = Number(payload.accuracy_needed_m) || 20;
+      return captureGpsForPlot(targetAcc);
+    },
+  };
 
   const numericStep = wizardStep === "check" ? 2 : wizardStep;
 
@@ -2172,6 +2284,8 @@ export default function PlotCheckClient() {
         hint={`${BRAND.assistantName} fills fields for you to check. It never guesses your location and never changes your result.`}
         suggestions={assistantSuggestions}
         screenContext={screenContext}
+        getScreenContext={() => screenContextRef.current}
+        actionRegistry={plotCheckActionRegistry}
         isOffline={isOffline}
         voiceTriggerSeq={voiceTriggerSeq}
         onUiActions={handleAtlasUiActions}
@@ -2179,6 +2293,10 @@ export default function PlotCheckClient() {
         onAuditResult={(res) => {
           setAuditResult(res);
           goStep(3);
+        }}
+        onFocusMap={() => {
+          setAssistantOpen(false);
+          mapHandleRef.current?.flyToPlot();
         }}
         onOrbStateChange={setAssistantOrbState}
       />
