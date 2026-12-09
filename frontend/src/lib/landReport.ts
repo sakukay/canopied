@@ -303,13 +303,27 @@ function baseDocumentShell(language: LanguageCode, title: string, bodyHtml: stri
     table.rpt td.n, table.rpt th.n { text-align: right; font-variant-numeric: tabular-nums; }
     .hash-box {
       margin-top: 10px;
-      padding: 8px 10px;
-      border-radius: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
       background: rgba(255, 255, 255, 0.12);
       color: #FFFFFF;
+    }
+    .seal-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: #C9F24B;
+      margin-bottom: 2px;
+    }
+    .seal-sub {
+      font-size: 11px;
+      opacity: 0.85;
+      margin-bottom: 6px;
+    }
+    .seal-hash {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 11px;
       word-break: break-all;
+      opacity: 0.95;
     }
     .attest-box {
       margin-top: 16px;
@@ -984,10 +998,11 @@ export function buildPrintableSignedBatchAuditReportHtml(
         .join("")
     : `<tr><td colspan="7">No active plots in this group.</td></tr>`;
 
+  const m = getMessages(language);
   const statusBadge =
     input.status === "APPROVED" ? "APPROVED &amp; LOCKED" : escapeHtml(input.status);
   const hashDisplay =
-    input.dossierSha256 || "Pending server SHA-256 dossier hash generation";
+    input.dossierSha256 || m.watch.verificationSealPending;
 
   const body = `
     <div class="header-band">
@@ -995,7 +1010,11 @@ export function buildPrintableSignedBatchAuditReportHtml(
         <div class="header-brand">${escapeHtml(BRAND.appName)} | EUDR Forest-Free Compliance Audit Summary</div>
         <h1>${escapeHtml(input.batchLabel)}</h1>
         <div class="header-sub">Organisation: ${escapeHtml(input.organisationName)}</div>
-        <div class="hash-box">SHA-256: ${escapeHtml(hashDisplay)}</div>
+        <div class="hash-box">
+          <div class="seal-title">${escapeHtml(m.watch.verificationSealLabel)}</div>
+          <div class="seal-sub">${escapeHtml(m.watch.verificationSealSubtitle)}</div>
+          <div class="seal-hash">${escapeHtml(hashDisplay)}</div>
+        </div>
       </div>
       <div class="header-meta">
         <span class="pill-lime">${statusBadge}</span>

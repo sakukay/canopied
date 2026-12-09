@@ -131,6 +131,8 @@
   .signin-shell .vis svg.draw polygon{stroke-dasharray:400;stroke-dashoffset:400;animation:drawin 2.4s var(--ease-out) .4s forwards}
   .signin-shell .vbrand{display:flex;align-items:center;gap:10px;font-weight:680;font-size:18px;text-decoration:none;color:#fff}
   .signin-shell .vis h1{font-size:clamp(30px,3.4vw,46px);line-height:1.04;letter-spacing:-.035em;margin:14px 0 10px;max-width:520px;font-weight:650}
+  .signin-shell .vis .chip{height:auto;min-height:28px;max-width:100%;padding:5px 12px;white-space:normal;line-height:1.35;align-items:flex-start}
+  .signin-shell .vis .chip > svg{flex-shrink:0;margin-top:2px}
   .signin-shell .vis p{margin:0;opacity:.8;max-width:440px;line-height:1.6}
   .signin-shell .wf{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:22px}
   .signin-shell .wfc{border-radius:18px;padding:14px;background:rgba(255,255,255,.12);backdrop-filter:blur(12px);display:grid;gap:22px;transition:background var(--t-slow),color var(--t-slow),transform var(--t-slow) var(--ease-spring)}

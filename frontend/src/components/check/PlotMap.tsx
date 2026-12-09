@@ -12,6 +12,7 @@ import {
   estimatePolygonAreaHa,
   roundCoord6,
 } from "@/lib/geo";
+import { renderDeclutteredReserveLabels } from "@/lib/reserveMapLayer";
 
 export interface MapFocusTarget {
   lat: number;
@@ -43,6 +44,7 @@ interface PlotMapProps {
   gpsAccuracyMeters?: number | null;
   walkCorners?: [number, number][];
   reserves: ReserveFeatureCollection | null;
+  showReserves?: boolean;
   focusTarget: MapFocusTarget | null;
   allowClickPin?: boolean;
   onMapReady?: (handle: PlotMapHandle | null) => void;
@@ -139,6 +141,7 @@ export default function PlotMap({
   gpsAccuracyMeters = null,
   walkCorners = [],
   reserves,
+  showReserves = true,
   focusTarget,
   allowClickPin = true,
   onMapReady,
@@ -152,6 +155,9 @@ export default function PlotMap({
   const drawLayerGroupRef = useRef<L.FeatureGroup | null>(null);
   const walkLayerGroupRef = useRef<L.FeatureGroup | null>(null);
   const reserveLayerGroupRef = useRef<L.FeatureGroup | null>(null);
+  const reserveLabelGroupRef = useRef<L.LayerGroup | null>(null);
+  const showReservesRef = useRef(showReserves);
+  showReservesRef.current = showReserves;
 
   const onGeometryChangeRef = useRef(onGeometryChange);
   const onDrawStateChangeRef = useRef(onDrawStateChange);
@@ -202,15 +208,28 @@ export default function PlotMap({
     }).addTo(map);
 
     const reserveGroup = L.featureGroup().addTo(map);
+    const reserveLabelGroup = L.layerGroup().addTo(map);
     const plotGroup = L.featureGroup().addTo(map);
     const drawGroup = L.featureGroup().addTo(map);
     const walkGroup = L.featureGroup().addTo(map);
 
     mapRef.current = map;
     reserveLayerGroupRef.current = reserveGroup;
+    reserveLabelGroupRef.current = reserveLabelGroup;
     plotLayerGroupRef.current = plotGroup;
     drawLayerGroupRef.current = drawGroup;
     walkLayerGroupRef.current = walkGroup;
+
+    const refreshLabels = () => {
+      renderDeclutteredReserveLabels(
+        L,
+        map,
+        reserveGroup,
+        reserveLabelGroup,
+        showReservesRef.current,
+      );
+    };
+    map.on("zoomend moveend", refreshLabels);
 
     const emitDrawState = () => {
       onDrawStateChangeRef.current?.({
@@ -413,6 +432,7 @@ export default function PlotMap({
       drawLayerGroupRef.current = null;
       walkLayerGroupRef.current = null;
       reserveLayerGroupRef.current = null;
+      reserveLabelGroupRef.current = null;
       lastSyncedJsonRef.current = "";
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -526,35 +546,47 @@ export default function PlotMap({
   }, [walkCorners]);
 
   useEffect(() => {
+    const map = mapRef.current;
     const reserveGroup = reserveLayerGroupRef.current;
-    if (!reserveGroup) return;
-    reserveGroup.clearLayers();
-    if (!reserves || reserves.features.length === 0) return;
+    const reserveLabelGroup = reserveLabelGroupRef.current;
+    if (!map || !reserveGroup || !reserveLabelGroup) return;
 
-    const overlay = L.geoJSON(reserves as unknown as GeoJSON.GeoJsonObject, {
-      style: {
-        color: "#FF7A66",
-        weight: 2,
-        dashArray: "6 6",
-        fillColor: "#FF5A4C",
-        fillOpacity: 0.14,
-      },
-      interactive: true,
-      onEachFeature: (feature, layer) => {
-        const props = (feature.properties || {}) as {
-          name?: string;
-          designation?: string | null;
-        };
-        const label = props.designation
-          ? `${props.name || "Protected forest"} (${props.designation})`
-          : props.name || "Protected forest";
-        const tooltipEl = document.createElement("span");
-        tooltipEl.textContent = label;
-        layer.bindTooltip(tooltipEl, { sticky: true, className: "rlabel" });
-      },
-    });
-    overlay.eachLayer((child) => reserveGroup.addLayer(child));
-  }, [reserves]);
+    reserveGroup.clearLayers();
+    reserveLabelGroup.clearLayers();
+
+    if (showReserves && reserves && reserves.features.length > 0) {
+      const overlay = L.geoJSON(reserves as unknown as GeoJSON.GeoJsonObject, {
+        style: {
+          color: "#FF7A66",
+          weight: 2,
+          dashArray: "6 6",
+          fillColor: "#FF5A4C",
+          fillOpacity: 0.14,
+        },
+        interactive: true,
+        onEachFeature: (feature, layer) => {
+          const props = (feature.properties || {}) as {
+            name?: string;
+            designation?: string | null;
+          };
+          const label = props.designation
+            ? `${props.name || "Protected forest"} (${props.designation})`
+            : props.name || "Protected forest";
+          const tooltipEl = document.createElement("span");
+          tooltipEl.textContent = label;
+          layer.bindTooltip(tooltipEl, { sticky: true, className: "rlabel" });
+        },
+      });
+      overlay.eachLayer((child) => reserveGroup.addLayer(child));
+      if (!map.hasLayer(reserveGroup)) reserveGroup.addTo(map);
+      if (!map.hasLayer(reserveLabelGroup)) reserveLabelGroup.addTo(map);
+      plotLayerGroupRef.current?.bringToFront();
+      renderDeclutteredReserveLabels(L, map, reserveGroup, reserveLabelGroup, true);
+    } else {
+      if (map.hasLayer(reserveGroup)) map.removeLayer(reserveGroup);
+      if (map.hasLayer(reserveLabelGroup)) map.removeLayer(reserveLabelGroup);
+    }
+  }, [reserves, showReserves]);
 
   return (
     <div className="stage">

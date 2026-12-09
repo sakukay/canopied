@@ -90,10 +90,12 @@ import {
   bootstrapWorkspace,
   createWorkspaceBatch,
   deleteWorkspaceBatch,
+  duplicateWorkspaceBatch,
   exportBatchDossier,
   exportBatchTraces,
   fetchBatchReserves,
   fetchBatchStatus,
+  fetchNearbyReserves,
   fetchWorkspaceLedger,
   inspectPlotFieldPhoto,
   listWorkspaceBatches,
@@ -143,6 +145,7 @@ import {
   captureBestGpsReading,
   type ClientActionRegistry,
 } from "@/lib/atlasActionExecutor";
+import { getGeometryCenter } from "@/lib/geo";
 import { interpolate } from "@/lib/i18n";
 import {
   deriveWatchdogAlerts,
@@ -339,6 +342,8 @@ export default function ForestWatchClient() {
   const [workspaceBatches, setWorkspaceBatches] = useState<BatchSummaryItem[]>([]);
   const [reservesGeoJson, setReservesGeoJson] =
     useState<ReserveFeatureCollection>(SAMPLE_RESERVES);
+  const [showReserves, setShowReserves] = useState(true);
+  const [duplicating, setDuplicating] = useState(false);
   const [ledgerEntries, setLedgerEntries] = useState<AnnualLedgerEntry[]>([]);
   const [ledgerYear, setLedgerYear] = useState<number>(new Date().getUTCFullYear());
 
@@ -533,11 +538,23 @@ export default function ForestWatchClient() {
     });
   };
 
+  const refreshBatchReserves = useCallback(async (token: string, batchId: string) => {
+    try {
+      const reserves = await fetchBatchReserves(token, batchId);
+      if (!mountedRef.current) return;
+      setReservesGeoJson(reserves.features.length > 0 ? reserves : SAMPLE_RESERVES);
+    } catch {
+      if (!mountedRef.current) return;
+      setReservesGeoJson(SAMPLE_RESERVES);
+    }
+  }, []);
+
   const refreshWorkspaceSummary = useCallback(async (token: string) => {
     const [batchesList, ledgerRes] = await Promise.all([
       listWorkspaceBatches(token, 25, 0),
       fetchWorkspaceLedger(token),
     ]);
+    if (!mountedRef.current) return batchesList;
     setWorkspaceBatches(batchesList);
     setLedgerEntries(ledgerRes.entries);
     setLedgerYear(ledgerRes.year);
@@ -586,16 +603,9 @@ export default function ForestWatchClient() {
         options?.onFinished?.();
       }
 
-      try {
-        const reserves = await fetchBatchReserves(token, batchId);
-        if (!mountedRef.current) return;
-        setReservesGeoJson(reserves.features.length > 0 ? reserves : SAMPLE_RESERVES);
-      } catch {
-        if (!mountedRef.current) return;
-        setReservesGeoJson(SAMPLE_RESERVES);
-      }
+      await refreshBatchReserves(token, batchId);
     },
-    [stopPolling],
+    [refreshBatchReserves, stopPolling],
   );
 
   useEffect(() => {
@@ -648,6 +658,93 @@ export default function ForestWatchClient() {
     () => (batch ? batch.plots.filter((p) => !p.removedFromShipment) : []),
     [batch],
   );
+
+  const activePlotReservesKey = useMemo(
+    () =>
+      activePlots
+        .map((p) => `${p.id}:${p.geometry.type}:${JSON.stringify(p.geometry.coordinates)}`)
+        .join("|"),
+    [activePlots],
+  );
+
+  const activeBatchId = batch?.id ?? null;
+  const activeBatchStatus = batch?.status ?? null;
+  const activeBatchSynced = Boolean(batch?.isBackendSynced);
+
+  useEffect(() => {
+    if (!isAuthenticated || !activeBatchId || !activeBatchSynced) return;
+    if (activeBatchStatus === "PROCESSING") return;
+    let cancelled = false;
+    void (async () => {
+      const token = (await getCurrentIdToken()) || idToken;
+      if (!token || cancelled || !mountedRef.current) return;
+      await refreshBatchReserves(token, activeBatchId);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isAuthenticated,
+    activeBatchId,
+    activeBatchStatus,
+    activeBatchSynced,
+    activePlotReservesKey,
+    idToken,
+    refreshBatchReserves,
+  ]);
+
+  useEffect(() => {
+    if (!isAuthenticated || leftMode !== "add" || !draftGeometry) return;
+    let cancelled = false;
+    const center = getGeometryCenter(draftGeometry);
+    void (async () => {
+      try {
+        const nearby = await fetchNearbyReserves(center.lat, center.lon, 15);
+        if (cancelled || !mountedRef.current || nearby.features.length === 0) return;
+        setReservesGeoJson((prev) => {
+          const seen = new Set<string>();
+          const merged = [...prev.features, ...nearby.features].filter((feat) => {
+            const p = (feat.properties || {}) as { site_id?: string | number; name?: string };
+            const key = `${p.site_id ?? ""}:${p.name ?? ""}`;
+            if (seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+          return {
+            type: "FeatureCollection",
+            attribution: nearby.attribution || prev.attribution,
+            features: merged.slice(0, 40),
+          };
+        });
+      } catch {
+        // Keep current reserves on transient lookup failure.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, leftMode, draftGeometry]);
+
+  useEffect(() => {
+    if (!isAuthenticated || activeView !== "volume" || isOffline) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const token = (await getCurrentIdToken()) || idToken;
+        if (!token || cancelled || !mountedRef.current) return;
+        const ledgerRes = await fetchWorkspaceLedger(token);
+        if (!cancelled && mountedRef.current) {
+          setLedgerEntries(ledgerRes.entries);
+          setLedgerYear(ledgerRes.year);
+        }
+      } catch {
+        // Non-blocking refresh when opening Volume Checks.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, activeView, isOffline, idToken]);
 
   const selectedPlot = useMemo(
     () => activePlots.find((p) => p.id === selectedPlotId) ?? null,
@@ -1020,6 +1117,7 @@ export default function ForestWatchClient() {
               return;
             }
             setWorkspaceBatches(list);
+            await refreshBatchReserves(activeToken, batch.id);
             const addedPlot = view.plots.find((p) => p.id === addedPlotId);
             setAddedRelayCount((c) => c + 1);
             showToast(
@@ -1157,6 +1255,7 @@ export default function ForestWatchClient() {
       const token = await getCurrentIdToken();
       if (!token) throw new Error("Sign in to reset your workspace.");
       const res = await resetWorkspaceDrafts(token);
+      setProfileSummary(null);
       const list = await refreshWorkspaceSummary(token);
       setWatchdogAlerts(null);
       setSelectedPlotId(null);
@@ -1238,6 +1337,7 @@ export default function ForestWatchClient() {
             }
           : prev,
       );
+      await refreshBatchReserves(token, batch.id);
     }
     setSelectedPlotId(null);
     setLeftMode("list");
@@ -1348,11 +1448,53 @@ export default function ForestWatchClient() {
     setSignOffError(null);
     try {
       if (!batch.isBackendSynced) {
+        const currentYear = new Date().getUTCFullYear();
+        const activeLocalPlots = batch.plots.filter((p) => !p.removedFromShipment);
+        const totalLocalArea = activeLocalPlots.reduce(
+          (sum, p) => sum + Math.max(0, p.areaHa),
+          0,
+        );
+        const nextPct = payload.naturalRubberPct ?? batch.naturalRubberPct;
+        const totalDryKg = Math.max(0, batch.netMassKg) * (nextPct / 100);
         setBatch({
           ...batch,
           status: "APPROVED",
           signedByName: payload.officerName,
           signedAt: new Date().toISOString(),
+        });
+        setLedgerYear(currentYear);
+        setLedgerEntries((prev) => {
+          const byKey = new Map(prev.map((e) => [e.plot_key, { ...e }]));
+          for (const plot of activeLocalPlots) {
+            const key = (plot.permitCode || plot.plotRef || plot.id).replace(/\//g, "_");
+            const addedDry =
+              plot.allocatedDryKg > 0
+                ? plot.allocatedDryKg * (nextPct / 100)
+                : totalLocalArea > 0
+                  ? totalDryKg * (plot.areaHa / totalLocalArea)
+                  : 0;
+            const existing = byKey.get(key);
+            const nextDry = (existing?.total_approved_dry_kg || 0) + addedDry;
+            const areaHa = Math.max(0, existing?.area_ha || plot.areaHa);
+            const rate = areaHa > 0 ? Math.round((nextDry / areaHa) * 100) / 100 : 0;
+            byKey.set(key, {
+              year: currentYear,
+              plot_key: key,
+              total_approved_dry_kg: Math.round(nextDry * 100) / 100,
+              area_ha: areaHa,
+              batch_ids: Array.from(new Set([...(existing?.batch_ids || []), batch.id])),
+              updated_at: new Date().toISOString(),
+              cumulative_yield_kg_ha_yr: rate,
+              zone: rate > 2500 ? "RED" : rate > 1500 ? "AMBER" : "GREEN",
+              status_label:
+                rate > 2500
+                  ? "Exceeds 2,500 kg/ha/yr ceiling"
+                  : rate > 1500
+                    ? `Amber review zone (${Math.round(rate).toLocaleString("en-US")} kg/ha/yr)`
+                    : "Within normal cap (1,500 kg/ha/yr)",
+            });
+          }
+          return Array.from(byKey.values());
         });
         showToast("Signed off. This group is now approved and locked.", "check-circle");
         return;
@@ -1370,13 +1512,83 @@ export default function ForestWatchClient() {
           : undefined,
         supplementary_unit_value: payload.narUnits,
       });
-      await loadBatchById(token, batch.id);
-      await refreshWorkspaceSummary(token);
+      setProfileSummary(null);
+      await Promise.all([
+        loadBatchById(token, batch.id),
+        refreshWorkspaceSummary(token),
+      ]);
       showToast("Signed off. This group is now approved and locked.", "check-circle");
     } catch (err) {
       setSignOffError(err instanceof Error ? err.message : "Sign-off failed.");
     } finally {
       setSigning(false);
+    }
+  }
+
+  async function handleDuplicateAsNewDraft() {
+    if (!batch || duplicating) return;
+    setDuplicating(true);
+    try {
+      const cleanBase = batch.batchLabel.replace(/\s*\(Draft copy\)$/i, "").trim();
+      const nextLabel = `${cleanBase || "Supplier Group"} (Draft copy)`;
+
+      if (!batch.isBackendSynced) {
+        const copiedPlots = batch.plots
+          .filter((p) => !p.removedFromShipment)
+          .map((p) => ({
+            ...p,
+            replantingConfirmed: false,
+            removedFromShipment: false,
+          }));
+        const draftId = `draft-${Date.now()}`;
+        const draftView: WatchBatchView = {
+          ...batch,
+          id: draftId,
+          batchLabel: nextLabel,
+          status: "READY",
+          isSample: false,
+          signedByName: null,
+          signedAt: null,
+          dossierSha256: null,
+          plots: copiedPlots,
+        };
+        setBatch(draftView);
+        setSelectedPlotId(null);
+        setLeftMode("list");
+        setActiveView("map");
+        showToast(
+          interpolate(wm.duplicatedDraftToast, { label: draftView.batchLabel }),
+          "check-circle",
+        );
+        return;
+      }
+
+      const token = await getCurrentIdToken();
+      if (!token) throw new Error("Sign in to duplicate this group.");
+      setIdToken(token);
+      const duplicated = await duplicateWorkspaceBatch(token, batch.id, nextLabel);
+      const view = mapBatchStatusToViewModel(duplicated);
+      setBatch(view);
+      setSelectedPlotId(null);
+      setHighlightedPlotIds(null);
+      setWatchdogAlerts(null);
+      setLeftMode("list");
+      setActiveView("map");
+      await Promise.all([
+        refreshWorkspaceSummary(token),
+        refreshBatchReserves(token, duplicated.batch_id),
+      ]);
+      showToast(
+        interpolate(wm.duplicatedDraftToast, { label: view.batchLabel }),
+        "check-circle",
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : "Could not duplicate group.",
+        "warning",
+      );
+    } finally {
+      setDuplicating(false);
     }
   }
 
@@ -1638,9 +1850,9 @@ export default function ForestWatchClient() {
         void (async () => {
           const token = await getCurrentIdToken();
           if (!token) return;
-          const list = await listWorkspaceBatches(token, 25, 0);
+          setProfileSummary(null);
+          const list = await refreshWorkspaceSummary(token);
           if (!mountedRef.current) return;
-          setWorkspaceBatches(list);
           setSelectedPlotId(null);
           setHighlightedPlotIds(null);
           setLeftMode("list");
@@ -1819,6 +2031,7 @@ export default function ForestWatchClient() {
       <WatchForestMap
         plots={batch?.plots || []}
         reserves={reservesGeoJson}
+        showReserves={showReserves}
         selectedPlotId={selectedPlotId}
         draftMode={leftMode === "add" ? draftMode : "idle"}
         draftGeometry={draftGeometry}
@@ -2271,6 +2484,20 @@ export default function ForestWatchClient() {
         <button
           type="button"
           role="menuitem"
+          disabled={!batch || duplicating}
+          style={!batch || duplicating ? { opacity: 0.45 } : undefined}
+          onClick={() => {
+            if (!batch || duplicating) return;
+            setMoreMenuOpen(false);
+            void handleDuplicateAsNewDraft();
+          }}
+        >
+          <Copy size={17} weight="light" aria-hidden="true" />
+          <span>{duplicating ? wm.duplicatingDraftBtn : wm.duplicateAsDraftBtn}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
           disabled={!batch || isLocked}
           style={!batch || isLocked ? { opacity: 0.45 } : undefined}
           onClick={() => {
@@ -2594,15 +2821,33 @@ export default function ForestWatchClient() {
             ) : null}
 
             <div className="lockbar">
-              <LockSimple
-                size={17}
-                weight="fill"
-                className="lockbar-icon"
-                aria-hidden="true"
-              />
-              <span>
-                Approved by {batch?.signedByName || "Compliance officer"} | locked
-              </span>
+              <div className="lockbar-copy">
+                <LockSimple
+                  size={17}
+                  weight="fill"
+                  className="lockbar-icon"
+                  aria-hidden="true"
+                />
+                <div>
+                  <div>
+                    {interpolate(wm.approvedLockedBanner, {
+                      officer: batch?.signedByName || "Compliance officer",
+                    })}
+                  </div>
+                  <div className="lockbar-sub">{wm.approvedLockedExplain}</div>
+                </div>
+              </div>
+              <div className="lockbar-actions">
+                <button
+                  type="button"
+                  className="btn btn-lime btn-sm"
+                  disabled={duplicating}
+                  onClick={() => void handleDuplicateAsNewDraft()}
+                >
+                  <Copy size={14} weight="light" aria-hidden="true" />
+                  <span>{duplicating ? wm.duplicatingDraftBtn : wm.duplicateAsDraftBtn}</span>
+                </button>
+              </div>
             </div>
 
             <label className="search input h-[44px]">
@@ -3068,7 +3313,44 @@ export default function ForestWatchClient() {
         </button>
       </div>
 
+      <button
+        type="button"
+        className="watch-layer-btn watch-layer-mobile"
+        aria-pressed={showReserves}
+        aria-label={
+          showReserves
+            ? messages.common.hideProtectedForests
+            : messages.common.showProtectedForests
+        }
+        onClick={() => setShowReserves((prev) => !prev)}
+      >
+        <span className="wl-dot" aria-hidden="true" />
+        <TreeEvergreen size={15} weight="light" aria-hidden="true" />
+        <span>{messages.common.protectedForestsLayer}</span>
+      </button>
+
       <div className="mapctl">
+        <button
+          type="button"
+          className="watch-layer-btn"
+          aria-pressed={showReserves}
+          aria-label={
+            showReserves
+              ? messages.common.hideProtectedForests
+              : messages.common.showProtectedForests
+          }
+          title={
+            showReserves
+              ? messages.common.hideProtectedForests
+              : messages.common.showProtectedForests
+          }
+          onClick={() => setShowReserves((prev) => !prev)}
+        >
+          <span className="wl-dot" aria-hidden="true" />
+          <TreeEvergreen size={17} weight="light" aria-hidden="true" />
+          <span>{messages.common.protectedForestsLayer}</span>
+        </button>
+
         <div className={`legend ${legendOpen ? "on" : ""}`}>
           <button
             type="button"
@@ -3160,10 +3442,12 @@ export default function ForestWatchClient() {
           key={batch.id}
           batch={batch}
           isLocked={Boolean(isLocked)}
+          duplicating={duplicating}
           ledgerYear={ledgerYear}
           ledgerEntries={ledgerEntries}
           savingCustoms={customsSaving}
           onSaveCustoms={handleSaveCustoms}
+          onDuplicateAsDraft={() => void handleDuplicateAsNewDraft()}
           onRequestResetWorkspace={() => setResetOpen(true)}
         />
       ) : null}
@@ -3173,11 +3457,18 @@ export default function ForestWatchClient() {
           key={batch.id}
           batch={batch}
           isLocked={Boolean(isLocked)}
+          duplicating={duplicating}
           signing={signing}
           exportBusy={exportBusy}
           signOffError={signOffError}
           onOpenPlot={selectPlot}
           onSignOff={handleSignOff}
+          onDuplicateAsDraft={() => void handleDuplicateAsNewDraft()}
+          onStartNewGroup={() => {
+            setNewGroupThenAdd(false);
+            setNewGroupInput("");
+            setNewGroupOpen(true);
+          }}
           onDownloadTraces={handleDownloadTraces}
           onDownloadDossier={handleDownloadDossier}
           onPrintAuditReport={handlePrintAuditReport}

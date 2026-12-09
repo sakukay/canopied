@@ -1261,6 +1261,35 @@ export async function deleteWorkspaceBatch(
   return (await response.json()) as { deleted: boolean; batch_id: string };
 }
 
+export async function duplicateWorkspaceBatch(
+  idToken: string,
+  batchId: string,
+  label?: string,
+  signal?: AbortSignal,
+): Promise<BatchStatusResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/duplicate`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(label ? { label } : {}),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to duplicate group (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as BatchStatusResponse;
+}
+
 export async function appendPlotsToBatch(
   idToken: string,
   batchId: string,

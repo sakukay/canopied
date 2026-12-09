@@ -11,6 +11,7 @@ import {
   computePaddedPixelOffset,
   estimatePolygonAreaHa,
 } from "@/lib/geo";
+import { renderDeclutteredReserveLabels } from "@/lib/reserveMapLayer";
 import type { WatchPlotRecord } from "@/lib/sampleWatchData";
 
 export type WatchDraftMode = "idle" | "pin" | "draw" | "preview";
@@ -28,6 +29,7 @@ export interface WatchMapHandle {
 interface WatchForestMapProps {
   plots: WatchPlotRecord[];
   reserves: ReserveFeatureCollection;
+  showReserves?: boolean;
   selectedPlotId: string | null;
   draftMode: WatchDraftMode;
   draftGeometry: GeoJsonGeometry | null;
@@ -170,6 +172,7 @@ function flyToPaddedWatchLatLon(
 export default function WatchForestMap({
   plots,
   reserves,
+  showReserves = true,
   selectedPlotId,
   draftMode,
   draftGeometry,
@@ -180,7 +183,10 @@ export default function WatchForestMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const reserveLayerRef = useRef<L.FeatureGroup | null>(null);
+  const reserveLabelLayerRef = useRef<L.LayerGroup | null>(null);
   const plotLayerRef = useRef<L.FeatureGroup | null>(null);
+  const showReservesRef = useRef(showReserves);
+  showReservesRef.current = showReserves;
   const draftLayerRef = useRef<L.FeatureGroup | null>(null);
   const hoverTooltipRef = useRef<L.Tooltip | null>(null);
   const plotBoundsMapRef = useRef<Map<string, L.LatLngBounds>>(new Map());
@@ -219,6 +225,7 @@ export default function WatchForestMap({
     }).addTo(map);
 
     const reserveGroup = L.featureGroup().addTo(map);
+    const reserveLabelGroup = L.layerGroup().addTo(map);
     const plotGroup = L.featureGroup().addTo(map);
     const draftGroup = L.featureGroup().addTo(map);
     const hoverTip = L.tooltip({
@@ -230,9 +237,21 @@ export default function WatchForestMap({
 
     mapRef.current = map;
     reserveLayerRef.current = reserveGroup;
+    reserveLabelLayerRef.current = reserveLabelGroup;
     plotLayerRef.current = plotGroup;
     draftLayerRef.current = draftGroup;
     hoverTooltipRef.current = hoverTip;
+
+    const refreshReserveLabels = () => {
+      renderDeclutteredReserveLabels(
+        L,
+        map,
+        reserveGroup,
+        reserveLabelGroup,
+        showReservesRef.current,
+      );
+    };
+    map.on("zoomend moveend", refreshReserveLabels);
 
     const renderDraftVertices = (verts: [number, number][]) => {
       draftGroup.clearLayers();
@@ -381,6 +400,7 @@ export default function WatchForestMap({
       map.remove();
       mapRef.current = null;
       reserveLayerRef.current = null;
+      reserveLabelLayerRef.current = null;
       plotLayerRef.current = null;
       draftLayerRef.current = null;
       hoverTooltipRef.current = null;
@@ -453,33 +473,51 @@ export default function WatchForestMap({
   }, [draftGeometry, draftMode]);
 
   useEffect(() => {
+    const map = mapRef.current;
     const reserveGroup = reserveLayerRef.current;
-    if (!reserveGroup) return;
-    reserveGroup.clearLayers();
+    const reserveLabelGroup = reserveLabelLayerRef.current;
+    if (!map || !reserveGroup || !reserveLabelGroup) return;
 
-    const overlay = L.geoJSON(reserves as unknown as GeoJSON.GeoJsonObject, {
-      style: {
-        color: "#FF7A66",
-        weight: 2,
-        dashArray: "6 6",
-        fillColor: "#FF5A4C",
-        fillOpacity: 0.08,
-        interactive: false,
-      },
-      onEachFeature: (feature, layer) => {
-        const props = (feature.properties || {}) as { name?: string };
-        const label = props.name || "Protected forest";
-        const span = document.createElement("span");
-        span.textContent = label;
-        layer.bindTooltip(span, {
-          permanent: true,
-          direction: "center",
-          className: "rlabel",
-        });
-      },
-    });
-    overlay.eachLayer((child) => reserveGroup.addLayer(child));
-  }, [reserves]);
+    reserveGroup.clearLayers();
+    reserveLabelGroup.clearLayers();
+
+    if (showReserves && reserves && reserves.features.length > 0) {
+      const overlay = L.geoJSON(reserves as unknown as GeoJSON.GeoJsonObject, {
+        style: {
+          color: "#FF7A66",
+          weight: 2,
+          dashArray: "6 6",
+          fillColor: "#FF5A4C",
+          fillOpacity: 0.1,
+        },
+        interactive: true,
+        onEachFeature: (feature, layer) => {
+          const props = (feature.properties || {}) as {
+            name?: string;
+            designation?: string | null;
+          };
+          const label = props.designation
+            ? `${props.name || "Protected forest"} (${props.designation})`
+            : props.name || "Protected forest";
+          const span = document.createElement("span");
+          span.textContent = label;
+          layer.bindTooltip(span, {
+            sticky: true,
+            className: "rlabel",
+          });
+        },
+      });
+      overlay.eachLayer((child) => reserveGroup.addLayer(child));
+      if (!map.hasLayer(reserveGroup)) reserveGroup.addTo(map);
+      if (!map.hasLayer(reserveLabelGroup)) reserveLabelGroup.addTo(map);
+      plotLayerRef.current?.bringToFront();
+      draftLayerRef.current?.bringToFront();
+      renderDeclutteredReserveLabels(L, map, reserveGroup, reserveLabelGroup, true);
+    } else {
+      if (map.hasLayer(reserveGroup)) map.removeLayer(reserveGroup);
+      if (map.hasLayer(reserveLabelGroup)) map.removeLayer(reserveLabelGroup);
+    }
+  }, [reserves, showReserves]);
 
   useEffect(() => {
     const map = mapRef.current;

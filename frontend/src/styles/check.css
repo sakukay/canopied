@@ -124,6 +124,11 @@
   .mtools .grp button{width:44px;height:44px;border:0;background:transparent;font-size:20px;display:grid;place-items:center;color:var(--ink);transition:background var(--t-fast)}
   .mtools .grp button:hover{background:var(--surface-2)}
   .mtools .grp button[aria-pressed=true]{background:var(--lime)}
+  .layer-pill{position:fixed;z-index:20;top:16px;right:16px;display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 14px;border:0;border-radius:var(--pill);background:rgba(255,255,255,.94);color:var(--ink);font-size:13.5px;font-weight:550;box-shadow:var(--sh-soft);transition:background var(--t-fast),transform var(--t-fast) var(--ease-out)}
+  .layer-pill:hover{background:#fff;transform:translateY(-1px)}
+  .layer-pill[aria-pressed=true]{background:var(--forest);color:#fff}
+  .layer-pill .lp-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+  .layer-pill[aria-pressed=true] .lp-dot{background:#FF7A66}
   .drawhint{position:fixed;z-index:21;top:16px;left:50%;transform:translate(-50%,-80px);display:flex;gap:10px;align-items:center;padding:8px 8px 8px 16px;border-radius:var(--pill);opacity:0;pointer-events:none;transition:transform var(--t-norm) var(--ease-spring),opacity var(--t-fast);margin-left:240px}
   .drawhint.on{transform:translate(-50%,0);opacity:1;pointer-events:auto}
   body.rail-wide .drawhint{margin-left:300px}
@@ -155,6 +160,7 @@
     .mtools .grp:last-child{display:none}
     .mtools .grp{grid-auto-flow:column}
     .mtools .grp button{width:42px;height:42px;font-size:19px}
+    .layer-pill{top:calc(62px + env(safe-area-inset-top));right:12px;height:36px;padding:0 12px;font-size:12.5px}
     .drawhint{margin-left:0;top:64px;max-width:calc(100vw - 24px)}
     .saved{left:0;right:0;top:auto;bottom:0;width:100%;height:80dvh;border-radius:26px 26px 0 0;transform:translateY(105%)}
     .saved.on{transform:none}
@@ -162,9 +168,12 @@
     .leaflet-bottom{bottom:calc(var(--sheet,58dvh) + 6px)!important;left:12px!important;right:auto!important;max-width:calc(100vw - 200px);transition:bottom .36s cubic-bezier(.22,1,.36,1),opacity var(--t-fast)}
     .leaflet-control-attribution{border-radius:8px!important}
     body:has(.wz[data-snap=full]) .mtools,
+    body:has(.wz[data-snap=full]) .layer-pill,
     body:has(.wz[data-snap=full]) .leaflet-bottom,
     body:has(.saved.on) .mtools,
-    body:has(.saved.on) .leaflet-bottom{opacity:0;pointer-events:none}
+    body:has(.saved.on) .layer-pill,
+    body:has(.saved.on) .leaflet-bottom,
+    body:has(.drawhint.on) .layer-pill{opacity:0;pointer-events:none}
   }
 }
 

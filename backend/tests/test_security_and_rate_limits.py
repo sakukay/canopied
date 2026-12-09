@@ -945,3 +945,11 @@ def test_workspace_profile_get_patch_validation_pii_and_tenant_isolation() -> No
         get_a_after_b = client.get("/api/v1/workspace/profile", headers=tenant_a)
         assert get_a_after_b.json()["workspace"]["org_name"] == patched_ws["org_name"]
         assert get_a_after_b.json()["workspace"]["org_type"] == "auditor"
+
+        # Cross-tenant duplicate must return 404 and never leak Tenant A's batch
+        cross_dup = client.post(
+            f"/api/v1/workspace/batch/{b_approved['batch_id']}/duplicate",
+            headers=tenant_b,
+            json={},
+        )
+        assert cross_dup.status_code == 404
