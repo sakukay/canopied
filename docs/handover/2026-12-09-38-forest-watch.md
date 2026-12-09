@@ -21,13 +21,13 @@ Target: `develop` (Closes #38)
   - Deleted superseded legacy components: `SupplyWatchClient.tsx`, `AssistantInspectorRail.tsx`, and `PlotInspectionModal.tsx`.
   - Added `frontend/scripts/test-forest-watch.mjs` and updated `frontend/scripts/test-atlas-chat.mjs`.
 
-## Autonomous Decisions (Auto-decided, pending review)
-- Auto-decided, pending review: Kept backend group CRUD and append routes strictly additive under `/api/v1/workspace/*` so existing Plot Check and batch export contracts remain untouched.
-- Auto-decided, pending review: Preserved full `owner_name` in private tenant workspace responses while masking Sri Lankan 9/12-digit NICs and phone numbers, and kept `owner_name` and `permit_code` stripped from Watchdog Sweep responses, TRACES GeoJSON exports, and Forest Dept / RDD Watchdog summaries.
-- Auto-decided, pending review: Applied client-side `maskOfflineOwnerPii` on local offline fallback plots created when backend sync is unavailable.
-- Auto-decided, pending review: Added a dedicated `"preview"` `WatchDraftMode` so farmer GeoJSON/KML uploads render on the map during `AddPlotPanel` without turning the cursor into an active crosshair pin-drop mode.
-- Auto-decided, pending review: Kept the pre-existing backend Atlas topic-guard behavior seen on `"Why is RT-KAL-011 not ready?"` deferred to Issue #35 per `docs/ui-redesign-plan.md` rather than altering the Atlas agent outside this slice.
-- Auto-decided, pending review: Logged Round 2 advisory `should_fix` polish items for follow-up hardening before launch freeze (removing duplicate `PROCESSING` guard and tailoring 409 detail text in `workspace.py`, transactional `transaction=` read on plot deletion in `CloudFirestoreRepository.delete_batch`, showing `.lockmsg` in `ExportSignOffView.tsx` for volume/NAR blockers, adding `mountedRef` guards inside `loadBatchById`, forcing `"new"` upload target when offline in `UploadPlotsModal.tsx`, and adding `MultiPolygon` support to `WatchForestMap.tsx` draft preview).
+## Autonomous Decisions (Approved 2026-12-09: 1A-6A)
+- Approved (1A - Issue #38): Kept backend group CRUD and append routes strictly additive under `/api/v1/workspace/*` so existing Plot Check and batch export contracts remain untouched.
+- Approved (2A - Issue #38): Preserved full `owner_name` in private tenant workspace responses while masking Sri Lankan 9/12-digit NICs and phone numbers, and kept `owner_name` and `permit_code` stripped from Watchdog Sweep responses, TRACES GeoJSON exports, and Forest Dept / RDD Watchdog summaries.
+- Approved (3A - Issue #38): Applied client-side `maskOfflineOwnerPii` on local offline fallback plots created when backend sync is unavailable.
+- Approved (4A - Issue #38): Added a dedicated `"preview"` `WatchDraftMode` so farmer GeoJSON/KML uploads render on the map during `AddPlotPanel` without turning the cursor into an active crosshair pin-drop mode.
+- Approved (5A - Issue #38): Kept the pre-existing backend Atlas topic-guard behavior seen on `"Why is RT-KAL-011 not ready?"` deferred to Issue #35 per `docs/ui-redesign-plan.md` rather than altering the Atlas agent outside this slice.
+- Approved (6A - Issue #38): Routed Round 2 advisory `should_fix` polish items cleanly to `#35` (backend: remove duplicate `PROCESSING` guard + tailor 409 detail text in `workspace.py`, transactional `transaction=` read on plot deletion in `CloudFirestoreRepository.delete_batch`) and `#40` (frontend: show `.lockmsg` in `ExportSignOffView.tsx` for volume/NAR blockers, add `mountedRef` guards inside `loadBatchById`, force `"new"` upload target when offline in `UploadPlotsModal.tsx`, and add `MultiPolygon` support to `WatchForestMap.tsx` draft preview).
 
 ## Verification
 
