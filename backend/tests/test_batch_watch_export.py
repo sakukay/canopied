@@ -542,10 +542,76 @@ def test_group_crud_append_plots_and_owner_name_preservation() -> None:
         )
         assert empty_sign.status_code == 400
 
-        # Cannot delete a group while PROCESSING
+        # Cannot mutate or delete a group while PROCESSING, with tailored 409 messages
         repo.update_batch("tenant_crud_a", batch_id, {"status": "PROCESSING"})
-        assert client.delete(f"/api/v1/workspace/batch/{batch_id}", headers=headers_a).status_code == 409
+        repo.upsert_plot(
+            "tenant_crud_a",
+            batch_id,
+            "processing-plot-1",
+            {"plot_id": "processing-plot-1", "plot_ref": "PROC-1", "verdict": "AMBER"},
+        )
+        proc_rename = client.patch(
+            f"/api/v1/workspace/batch/{batch_id}",
+            headers=headers_a,
+            json={"label": "Blocked Rename"},
+        )
+        assert proc_rename.status_code == 409
+        assert "before renaming" in proc_rename.json()["detail"]
+
+        proc_delete = client.delete(f"/api/v1/workspace/batch/{batch_id}", headers=headers_a)
+        assert proc_delete.status_code == 409
+        assert "before deleting" in proc_delete.json()["detail"]
+
+        proc_append = client.post(
+            f"/api/v1/workspace/batch/{batch_id}/plots",
+            headers=headers_a,
+            json={
+                "plots_geojson": {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {"plot_ref": "TMP-1", "declared_area_ha": 1.0},
+                            "geometry": {"type": "Point", "coordinates": [80.12, 6.58]},
+                        }
+                    ],
+                }
+            },
+        )
+        assert proc_append.status_code == 409
+        assert "before adding plots" in proc_append.json()["detail"]
+
+        proc_customs = client.patch(
+            f"/api/v1/workspace/batch/{batch_id}/customs",
+            headers=headers_a,
+            json={"net_mass_kg": 1200.0},
+        )
+        assert proc_customs.status_code == 409
+        assert "before updating customs details" in proc_customs.json()["detail"]
+
+        proc_resolve = client.patch(
+            f"/api/v1/workspace/batch/{batch_id}/plots/processing-plot-1/resolution",
+            headers=headers_a,
+            json={"resolution": "CONFIRMED_REPLANTING"},
+        )
+        assert proc_resolve.status_code == 409
+        assert "before updating plot resolution" in proc_resolve.json()["detail"]
+
+        proc_sign = client.post(
+            f"/api/v1/workspace/batch/{batch_id}/sign-off",
+            headers=headers_a,
+            json={
+                "officer_name": "A. Officer",
+                "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
+            },
+        )
+        assert proc_sign.status_code == 409
+        assert "before signing off" in proc_sign.json()["detail"]
+
         repo.update_batch("tenant_crud_a", batch_id, {"status": "READY"})
+        repo._plots["tenant_crud_a"].pop(batch_id, None)
 
         # 2. Rename draft group
         renamed = client.patch(

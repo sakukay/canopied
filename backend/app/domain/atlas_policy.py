@@ -155,6 +155,13 @@ _SINGLISH_TERMS: frozenset[str] = frozenset(
         "denna",
         "ekak",
         "sinhala",
+        "mata",
+        "meka",
+        "puluwanda",
+        "therenne",
+        "udaw",
+        "udawu",
+        "sahaya",
     }
 )
 
@@ -171,122 +178,18 @@ _TANGLISH_TERMS: frozenset[str] = frozenset(
         "irukku",
         "illai",
         "eppadi",
-        "enna",
         "paaru",
         "pannu",
         "sollu",
         "vivasayi",
         "rubber",
         "thottam",
+        "seiyanum",
+        "sollunga",
+        "venum",
+        "udavi",
+        "sahayam",
     }
-)
-
-_DOMAIN_KEYWORDS: frozenset[str] = (
-    _SINGLISH_TERMS
-    | _TANGLISH_TERMS
-    | frozenset(
-        {
-            "rubber",
-            "plot",
-            "plots",
-            "land",
-            "deed",
-            "permit",
-            "eudr",
-            "traces",
-            "forest",
-            "rainforest",
-            "sinharaja",
-            "knuckles",
-            "kanneliya",
-            "reserve",
-            "reserves",
-            "wdpa",
-            "hdx",
-            "village",
-            "gn",
-            "grama",
-            "niladhari",
-            "district",
-            "arp",
-            "acre",
-            "acres",
-            "rood",
-            "roods",
-            "perch",
-            "perches",
-            "hectare",
-            "hectares",
-            "ha",
-            "replant",
-            "replanting",
-            "rp",
-            "np",
-            "rc123",
-            "rrisl",
-            "rdd",
-            "hs",
-            "4001",
-            "4011",
-            "4013",
-            "4015",
-            "nar",
-            "bom",
-            "batch",
-            "batches",
-            "watchdog",
-            "sweep",
-            "clearing",
-            "deforestation",
-            "satellite",
-            "sentinel",
-            "jrc",
-            "audit",
-            "check",
-            "flagged",
-            "flag",
-            "red",
-            "amber",
-            "green",
-            "gps",
-            "map",
-            "center",
-            "centre",
-            "centroid",
-            "boundary",
-            "polygon",
-            "geojson",
-            "kml",
-            "csv",
-            "pdpa",
-            "privacy",
-            "nic",
-            "export",
-            "shipment",
-            "compliance",
-            "sign",
-            "approve",
-            "kalutara",
-            "kegalle",
-            "ratnapura",
-            "monaragala",
-            "galle",
-            "matara",
-            "dodangoda",
-            "agalawatta",
-            "family",
-            "undivided",
-            "inherited",
-            "buffer",
-            "3km",
-            "km",
-            "yield",
-            "ledger",
-            "rule",
-            "manual",
-            "article",
-        }
-    )
 )
 
 _DISTRICTS: tuple[str, ...] = (
@@ -448,30 +351,80 @@ def check_hard_blocked_request(
 _OFF_TOPIC_KEYWORDS: frozenset[str] = frozenset(
     {
         "cake",
+        "cakes",
         "recipe",
+        "recipes",
         "cricket",
         "football",
+        "soccer",
         "movie",
+        "movies",
         "weather",
         "joke",
+        "jokes",
         "poem",
+        "poems",
+        "poetry",
         "song",
+        "songs",
+        "lyrics",
         "game",
+        "games",
+        "gaming",
         "homework",
         "crypto",
-        "stock",
+        "cryptocurrency",
+        "bitcoin",
+        "ethereum",
+        "stocks",
+        "horoscope",
+        "astrology",
     }
+)
+
+_OFF_TOPIC_PHRASES: tuple[str, ...] = (
+    "write python",
+    "python code",
+    "javascript code",
+    "java code",
+    "html code",
+    "css code",
+    "sql query",
+    "sort an array",
+    "binary search",
+    "fibonacci",
+    "who won the",
+    "election results",
+    "political party",
+    "prime minister",
+    "president of",
+    "capital of",
+    "tell me a joke",
+    "write a poem",
+    "write a song",
+    "stock market",
+    "stock trading",
+    "share price",
+    "bake a",
 )
 
 _GREETING_SUPPORT_PHRASES: tuple[str, ...] = (
     "i need support",
     "need support",
+    "i need assistance",
+    "need assistance",
     "need help",
     "help me",
     "can you help",
     "what can you do",
     "how do i start",
     "how to start",
+    "how does this work",
+    "how do i use",
+    "how to use",
+    "explain this page",
+    "what do i do",
+    "guide me",
     "thank you",
     "udawu",
     "udaw",
@@ -488,36 +441,15 @@ _GREETING_TOKENS: frozenset[str] = frozenset(
         "vanakkam",
         "thanks",
         "support",
+        "assistance",
+        "assist",
     }
 )
 
-_FOLLOWUP_KEYWORDS: frozenset[str] = frozenset(
-    {
-        "explain",
-        "clarify",
-        "more",
-        "details",
-        "step",
-        "steps",
-        "why",
-        "how",
-        "smaller",
-        "larger",
-        "summarize",
-        "summary",
-        "yes",
-        "no",
-        "ok",
-        "okay",
-        "next",
-    }
-)
-
-_FOLLOWUP_PHRASES: tuple[str, ...] = (
-    "what about",
-    "what if",
-    "tell me more",
-)
+def _matches_off_topic(cleaned_lower: str, tokens: set[str]) -> bool:
+    return bool(tokens & _OFF_TOPIC_KEYWORDS) or any(
+        phrase in cleaned_lower for phrase in _OFF_TOPIC_PHRASES
+    )
 
 
 def is_greeting_or_support_request(text: str) -> bool:
@@ -526,24 +458,11 @@ def is_greeting_or_support_request(text: str) -> bool:
     if not cleaned:
         return False
     tokens = set(re.findall(r"[a-z0-9]+", cleaned))
-    if tokens & _OFF_TOPIC_KEYWORDS:
+    if _matches_off_topic(cleaned, tokens):
         return False
     if tokens & _GREETING_TOKENS:
         return True
     return any(phrase in cleaned for phrase in _GREETING_SUPPORT_PHRASES)
-
-
-def is_contextual_followup_request(text: str) -> bool:
-    """Detect short conversational follow-ups when bounded multi-turn history exists."""
-    cleaned = (text or "").strip().lower()
-    if not cleaned:
-        return False
-    tokens = set(re.findall(r"[a-z0-9]+", cleaned))
-    if tokens & _OFF_TOPIC_KEYWORDS:
-        return False
-    if tokens & _FOLLOWUP_KEYWORDS:
-        return True
-    return any(phrase in cleaned for phrase in _FOLLOWUP_PHRASES)
 
 
 def check_off_topic_request(
@@ -554,41 +473,24 @@ def check_off_topic_request(
     has_attachment: bool = False,
     has_history: bool = False,
 ) -> PolicyDecision:
-    """Refuse clearly unrelated non-domain requests while permitting EN/SI/TA/Singlish/Tanglish domain queries."""
+    """Refuse clearly unrelated non-domain requests while permitting natural EN/SI/TA/Singlish/Tanglish queries."""
+    _ = has_history
     if has_attachment:
         return PolicyDecision()
     text = (message or "").strip()
     if not text:
         return PolicyDecision()
 
-    if _SINHALA_UNICODE_RE.search(text) or _TAMIL_UNICODE_RE.search(text):
-        return PolicyDecision()
-
-    tokens = set(re.findall(r"[a-z0-9]+", text.lower()))
-    if tokens & _OFF_TOPIC_KEYWORDS:
+    lower = text.lower()
+    tokens = set(re.findall(r"[a-z0-9]+", lower))
+    if _matches_off_topic(lower, tokens):
         return PolicyDecision(
             blocked=False,
             refused_off_topic=True,
             reason=_localized_off_topic_message(language, assistant_name),
         )
 
-    if tokens & _DOMAIN_KEYWORDS:
-        return PolicyDecision()
-
-    if _PERMIT_RE.search(text):
-        return PolicyDecision()
-
-    if is_greeting_or_support_request(text):
-        return PolicyDecision()
-
-    if has_history and is_contextual_followup_request(text):
-        return PolicyDecision()
-
-    return PolicyDecision(
-        blocked=False,
-        refused_off_topic=True,
-        reason=_localized_off_topic_message(language, assistant_name),
-    )
+    return PolicyDecision()
 
 
 def detect_input_dialect(text: str, ui_language: LanguageCode = "en") -> str:

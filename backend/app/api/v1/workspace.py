@@ -474,7 +474,7 @@ async def rename_workspace_batch(
     if batch.get("status") == "PROCESSING":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+            detail="Batch is currently processing an audit. Wait until it finishes before renaming.",
         )
 
     safe_label = redact_pii_in_text(" ".join(payload.label.split())).strip()
@@ -567,12 +567,7 @@ async def append_workspace_batch_plots(
     if batch.get("status") == "PROCESSING":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
-        )
-    if batch.get("status") == "PROCESSING":
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Batch is currently processing another audit. Wait until it finishes.",
+            detail="Batch is currently processing an audit. Wait until it finishes before adding plots.",
         )
 
     existing_plots = repo.list_plots(current_user.uid, batch_id)
@@ -811,7 +806,7 @@ async def update_workspace_batch_customs(
     if batch.get("status") == "PROCESSING":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+            detail="Batch is currently processing an audit. Wait until it finishes before updating customs details.",
         )
 
     rule_pack = getattr(request.app.state, "rule_pack", None)
@@ -871,7 +866,7 @@ async def resolve_workspace_batch_plot(
     if batch.get("status") == "PROCESSING":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+            detail="Batch is currently processing an audit. Wait until it finishes before updating plot resolution.",
         )
 
     plot = repo.get_plot(current_user.uid, batch_id, plot_id)
@@ -1244,9 +1239,9 @@ async def sign_off_workspace_batch(
     if batch.get("status") == "PROCESSING":
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+            detail="Batch is currently processing an audit. Wait until it finishes before signing off.",
         )
-    if batch.get("status") in {"PROCESSING", "FAILED"}:
+    if batch.get("status") == "FAILED":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Batch cannot be signed off while status is {batch.get('status')}.",
