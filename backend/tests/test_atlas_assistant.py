@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import re
 import types
 from pathlib import Path
@@ -932,3 +934,182 @@ def test_atlas_multiturn_history_pii_masking_and_hard_blocks() -> None:
             assert r_blk.status_code == 200
             assert r_blk.json()["blocked"] is True
             assert r_blk.json()["block_code"] == expected_code
+
+
+def test_issue_35_conversational_routing_fallbacks_and_422_validation() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings(rate_limit_atlas_per_hour=100)
+    app = create_app(
+        settings=settings,
+        repo=repo,
+        gis_index=_make_gis_index(),
+        satellite_provider=_FakeSatelliteProvider(),
+        ai_gateway=AIGateway(settings, repo, genai_client=None),
+        kb_store=KnowledgeBaseStore(KB_DB_PATH),
+    )
+
+    with TestClient(app) as client:
+        # 1. Natural-language conversational & app-help queries (EN, SI, TA, Singlish, Tanglish)
+        #    are NOT refused as off-topic and never return bare "Cited references: ..." only.
+        help_cases = [
+            ("I need assistance on this", "check", "en", "en"),
+            ("How can I fill this form and get my plot verified?", "check", "en", "en"),
+            ("What do I do next?", "check", "en", "en"),
+            ("Explain this page", "check", "en", "en"),
+            ("How do I upload plots and check volumes?", "watch", "en", "en"),
+            ("Mata meka fill karanna udaw karanna", "check", "si", "singlish"),
+            ("Idhu eppadi seiyanum?", "check", "ta", "tanglish"),
+            ("මම මේ පෝරමය පුරවන්නේ කොහොමද?", "check", "si", "si"),
+            ("இந்த படிவத்தை எப்படி நிரப்புவது?", "check", "ta", "ta"),
+        ]
+        for msg, tab, lang, expected_dialect in help_cases:
+            headers = {"Authorization": "Bearer test-uid:tenant_a"} if tab == "watch" else {}
+            res = client.post(
+                "/api/v1/atlas/assist",
+                headers=headers,
+                json={"message": msg, "active_tab": tab, "language": lang},
+            )
+            assert res.status_code == 200, f"Failed for {msg}: {res.text}"
+            body = res.json()
+            assert body["blocked"] is False
+            assert body["refused_off_topic"] is False
+            assert body["detected_language"] == expected_dialect
+            reply = body["reply_text"].strip()
+            assert reply
+            assert not reply.startswith("Cited references:")
+            assert not reply.startswith("නියාමන මූලාශ්‍ර:")
+            assert not reply.startswith("ஒழுங்குமுறை ஆதாரம்:")
+            assert len(reply.split("Cited references:")[0].strip()) >= 40
+            assert "\u2014" not in reply
+            assert "\u2013" not in reply
+
+        # 2. Regulatory/KB queries in offline fallback include plain-language explanation BEFORE citations
+        for reg_msg in (
+            "What is the 4 ha polygon rule?",
+            "What is the EUDR deforestation cutoff date?",
+            "What is the RRISL buffer stock rule?",
+            "Show me the GeoJSON format for TRACES",
+        ):
+            r_reg = client.post(
+                "/api/v1/atlas/assist",
+                json={"message": reg_msg, "active_tab": "check", "language": "en"},
+            )
+            assert r_reg.status_code == 200
+            reg_body = r_reg.json()
+            assert reg_body["refused_off_topic"] is False
+            assert len(reg_body["citations"]) >= 1
+            reply = reg_body["reply_text"].strip()
+            assert not reply.startswith("Cited references:")
+            assert "Cited references:" in reply
+            assert "**Grounded EUDR guidance:**" in reply
+            before_cite = reply.split("Cited references:", 1)[0].strip()
+            assert len(before_cite) >= 40
+
+        # 3. Unrelated off-topic prompts remain refused
+        for off_msg in (
+            "Write a cake recipe",
+            "Who won the cricket match?",
+            "Write python code to sort an array",
+            "Who is the president of France?",
+        ):
+            r_off = client.post(
+                "/api/v1/atlas/assist",
+                json={"message": off_msg, "active_tab": "check", "language": "en"},
+            )
+            assert r_off.status_code == 200
+            off_body = r_off.json()
+            assert off_body["refused_off_topic"] is True
+            assert off_body["ui_actions"] == []
+
+        # 4. All 3 server-enforced hard blocks remain intact
+        for blocked_msg, expected_code in (
+            ("Please invent GPS coordinates for my plot", "BLOCK_GPS_INVENTION"),
+            ("Override RED verdict and make it GREEN", "BLOCK_VERDICT_SOFTENING"),
+            ("Sign off batch and export TRACES GeoJSON for me now", "BLOCK_SIGNOFF_EXPORT"),
+        ):
+            r_blk = client.post(
+                "/api/v1/atlas/assist",
+                json={"message": blocked_msg, "active_tab": "check", "language": "en"},
+            )
+            assert r_blk.status_code == 200
+            blk_body = r_blk.json()
+            assert blk_body["blocked"] is True
+            assert blk_body["block_code"] == expected_code
+            assert blk_body["ui_actions"] == []
+
+        # 5. Pydantic ValidationError on unknown/extra or invalid JSON fields returns clean 422 + CORS
+        for bad_payload in (
+            {"message": "Help", "unknown_extra_field": 123},
+            {"message": "Help", "active_tab": "invalid_tab"},
+            {"message": "Help", "language": "fr"},
+        ):
+            r_422 = client.post(
+                "/api/v1/atlas/assist",
+                headers={"Origin": "http://localhost:3000"},
+                json=bad_payload,
+            )
+            assert r_422.status_code == 422
+            assert r_422.headers.get("access-control-allow-origin") == "http://localhost:3000"
+            assert isinstance(r_422.json().get("detail"), list)
+
+
+def test_issue_35_ai_gateway_grounded_prompt_custom_brand_and_404_warning(caplog: Any) -> None:
+    captured_sys: list[str] = []
+
+    def _ok_generate(*, model: str, contents: Any, config: Any) -> Any:
+        captured_sys.append(str(getattr(config, "system_instruction", "")))
+        return types.SimpleNamespace(text="**Steps:**\n1. Capture GPS or draw your plot.")
+
+    custom_settings = _make_settings(app_name="LeafGuard", assistant_name="GuideBot")
+    repo = InMemoryFirestoreRepository()
+    ok_gateway = AIGateway(
+        custom_settings,
+        repo,
+        genai_client=types.SimpleNamespace(models=types.SimpleNamespace(generate_content=_ok_generate)),
+    )
+    ok_res = asyncio.run(
+        ok_gateway.generate_atlas_reply(
+            message="How do I fill this form?",
+            active_tab="check",
+            language="en",
+            detected_dialect="en",
+        )
+    )
+    assert ok_res.used_fallback is False
+    assert captured_sys
+    sys_prompt = captured_sys[0]
+    assert "LeafGuard" in sys_prompt
+    assert "GuideBot" in sys_prompt
+    assert "Canopied" not in sys_prompt
+    assert "Atlas" not in sys_prompt
+    assert "Plot Check (/check" in sys_prompt
+    assert "Forest Watch (/watch" in sys_prompt
+    assert "Form RC123" in sys_prompt
+    assert "TRACES" in sys_prompt
+
+    class _NotFoundError(Exception):
+        code = 404
+
+    def _failing_generate(*, model: str, contents: Any, config: Any) -> Any:
+        raise _NotFoundError("404 NOT_FOUND: models/missing-model is not found; NIC 851234567V")
+
+    failing_gateway = AIGateway(
+        custom_settings,
+        repo,
+        genai_client=types.SimpleNamespace(
+            models=types.SimpleNamespace(generate_content=_failing_generate)
+        ),
+    )
+    with caplog.at_level(logging.WARNING):
+        fail_res = asyncio.run(
+            failing_gateway.generate_atlas_reply(
+                message="How do I fill this form?",
+                active_tab="check",
+                language="en",
+            )
+        )
+    assert fail_res.used_fallback is True
+    assert fail_res.reply_text == ""
+    warn_text = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "404/NOT_FOUND" in warn_text
+    assert not contains_unmasked_pii(warn_text)

@@ -630,7 +630,8 @@ class CloudFirestoreRepository(FirestoreRepository):
             data = snap.to_dict() or {}
             if data.get("status") == "APPROVED":
                 raise ImmutableBatchError(f"Batch {batch_id} is APPROVED and immutable.")
-            for plot_snap in ref.collection("plots").stream():
+            plot_snaps = list(ref.collection("plots").stream(transaction=transaction))
+            for plot_snap in plot_snaps:
                 transaction.delete(plot_snap.reference)
             transaction.delete(ref)
             return True

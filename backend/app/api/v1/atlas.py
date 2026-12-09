@@ -9,7 +9,7 @@ from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
@@ -28,6 +28,7 @@ from app.core.rate_limit import (
     extract_client_ip,
     raise_rate_limit_http_error,
 )
+from app.domain.pii import redact_pii_in_text
 from app.domain.remediation import LanguageCode
 from app.services.ai_gateway import (
     ALLOWED_AUDIO_MIMES,
@@ -264,7 +265,21 @@ async def atlas_assist(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="Invalid JSON payload.",
                 ) from exc
-            parsed_body = AtlasAssistJsonRequest.model_validate(body_raw)
+            try:
+                parsed_body = AtlasAssistJsonRequest.model_validate(body_raw)
+            except ValidationError as exc:
+                safe_errors = [
+                    {
+                        "loc": list(err.get("loc", ())),
+                        "msg": redact_pii_in_text(str(err.get("msg", "Invalid value"))),
+                        "type": str(err.get("type", "value_error")),
+                    }
+                    for err in exc.errors(include_url=False)
+                ]
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=safe_errors,
+                ) from exc
             message = parsed_body.message.strip() if parsed_body.message else None
             active_tab = parsed_body.active_tab
             language = parsed_body.language

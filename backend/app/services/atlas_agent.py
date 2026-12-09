@@ -222,7 +222,22 @@ def _extract_search_query_for_kb(
 
     if not terms:
         ascii_tokens = re.findall(r"[A-Za-z0-9]{3,}", message or "")
-        dialect_skip = {"mage", "idama", "ekak", "thiyenawa", "nilam"}
+        dialect_skip = {
+            "mage",
+            "idama",
+            "ekak",
+            "thiyenawa",
+            "nilam",
+            "mata",
+            "meka",
+            "karanna",
+            "udaw",
+            "udawu",
+            "idhu",
+            "eppadi",
+            "seiyanum",
+            "sollunga",
+        }
         if ascii_tokens and not any(tok.lower() in dialect_skip for tok in ascii_tokens):
             terms.append(" ".join(ascii_tokens[:8]))
         elif active_tab == "watch":
@@ -417,10 +432,184 @@ def _localized_voice_degraded_reply(language: LanguageCode, reason: str | None) 
     )
 
 
+_WORKFLOW_HELP_PHRASES: tuple[str, ...] = (
+    "assistance on this",
+    "need assistance",
+    "help with this",
+    "how can i fill",
+    "how do i fill",
+    "fill this form",
+    "how do i use",
+    "how to use",
+    "how does this work",
+    "what do i do",
+    "what next",
+    "next step",
+    "next steps",
+    "explain this page",
+    "explain this screen",
+    "how do i upload",
+    "upload plots",
+    "check volumes",
+    "volume check",
+    "plot verified",
+    "verify my",
+    "udaw karanna",
+    "fill karanna",
+    "kohomada karanne",
+    "eppadi seiyanum",
+    "epdi seiyanum",
+    "පුරවන්නේ කොහොමද",
+    "උදව් කරන්න",
+    "எப்படி நிரப்புவது",
+    "உதவி செய்யுங்கள்",
+)
+
+
+def _is_workflow_or_help_question(text: str) -> bool:
+    """Detect natural app-usage, form-filling, upload, volume, or verification help questions."""
+    cleaned = (text or "").strip().lower()
+    if not cleaned:
+        return False
+    if any(phrase in cleaned for phrase in _WORKFLOW_HELP_PHRASES):
+        return True
+    tokens = set(re.findall(r"[a-z0-9]+", cleaned))
+    has_action = bool(
+        tokens
+        & {
+            "fill",
+            "form",
+            "upload",
+            "group",
+            "batch",
+            "export",
+            "volume",
+            "volumes",
+            "verify",
+            "page",
+            "screen",
+        }
+    )
+    has_question_cue = bool(
+        tokens & {"how", "what", "where", "guide", "explain", "help", "assist", "assistance"}
+    )
+    return has_action and has_question_cue
+
+
+def _build_workflow_guidance_reply(
+    *,
+    active_tab: Literal["check", "watch"],
+    language: LanguageCode,
+    assistant_name: str,
+    app_name: str,
+) -> str:
+    """Return concise localized step-by-step app workflow guidance without hardcoded brand strings."""
+    if language == "si":
+        if active_tab == "watch":
+            return (
+                f"**{app_name} සැපයුම් සහ වනාන්තර නිරීක්ෂණ මගපෙන්වීම ({assistant_name})**\n"
+                "1. **කණ්ඩායමක් සාදන්න හෝ තෝරන්න:** නව කණ්ඩායමක් සාදන්න, "
+                "නැතහොත් GeoJSON/KML/CSV ඉඩම් එක් කරන්න.\n"
+                "2. **සිතියම සහ Watchdog පරීක්ෂා කරන්න:** RED/AMBER ඉඩම්, "
+                "3 km රක්ෂිත සීමා, සහ වන විනාශ අනතුරු ඇඟවීම් බලන්න.\n"
+                "3. **පරිමා සහ අපනයන පරීක්ෂාව:** RRISL අස්වැන්න, BOM %, HS `NAR` "
+                "සහ වාර්ෂික ලෙජරය සමාලෝචනය කර, මානව නිලධාරී අත්සනින් පසු "
+                "EU TRACES අපනයනය කරන්න."
+            )
+        return (
+            f"**{app_name} ඉඩම් පරීක්ෂණ පියවර ({assistant_name})**\n"
+            "1. **ඉඩම ස්ථානගත කරන්න:** GPS ලබාගන්න, ගම/ග්‍රාම නිලධාරී වසම සොයන්න, "
+            "නැතහොත් සිතියමේ මායිම් අඳින්න "
+            "(හෙක්ටයාර 4.00 ට වැඩි නම් සම්පූර්ණ බහුඅස්‍රයක් අවශ්‍ය වේ).\n"
+            "2. **ලේඛන තත්ත්වය තෝරන්න:** Tier 1 (ඔප්පුව + බලපත්‍රය), "
+            "Tier 2 (RDD බලපත්‍රය පමණි), හෝ Tier 3 (පවුලේ ඉඩම, RC123 පෝරමය).\n"
+            "3. **පරීක්ෂාව ක්‍රියාත්මක කරන්න:** අවශ්‍ය නම් ඔප්පු ඡායාරූපයක් "
+            "RAM තුළ අමුණා පෝරමය පුරවා **Check my land** ඔබන්න."
+        )
+    if language == "ta":
+        if active_tab == "watch":
+            return (
+                f"**{app_name} விநியோகம் மற்றும் காடு கண்காணிப்பு வழிகாட்டி ({assistant_name})**\n"
+                "1. **தொகுப்பை உருவாக்கவும் அல்லது தேர்ந்தெடுக்கவும்:** "
+                "புதிய தொகுப்பை உருவாக்கி GeoJSON/KML/CSV நிலங்களைப் பதிவேற்றவும்.\n"
+                "2. **வரைபடம் மற்றும் Watchdog:** RED/AMBER நிலங்கள், "
+                "3 km காடு எல்லைகள் மற்றும் காடு அழிப்பு எச்சரிக்கைகளைச் சரிபார்க்கவும்.\n"
+                "3. **அளவு மற்றும் ஏற்றுமதி:** RRISL மகசூல், BOM %, HS `NAR` மற்றும் "
+                "வருடாந்திர பதிவேட்டைச் சரிபார்த்து, மனித அதிகாரி கையொப்பத்திற்குப் பின் "
+                "EU TRACES ஏற்றுமதி செய்யவும்."
+            )
+        return (
+            f"**{app_name} நில சோதனை படிகள் ({assistant_name})**\n"
+            "1. **நிலத்தைக் குறிக்கவும்:** GPS எடுக்கவும், கிராமம்/GN தேடவும், "
+            "அல்லது வரைபடத்தில் எல்லை வரையவும் "
+            "(4.00 ஹெக்டேருக்கு மேல் மூடிய பல்கோணம் தேவை).\n"
+            "2. **ஆவண நிலையைத் தேர்ந்தெடுக்கவும்:** Tier 1 (பத்திரம் + அனுமதி), "
+            "Tier 2 (RDD அனுமதி மட்டும்), அல்லது Tier 3 (குடும்ப நிலம், படிவம் RC123).\n"
+            "3. **சோதனையை இயக்கவும்:** விருப்பமானால் பத்திரப் புகைப்படத்தை RAM-இல் "
+            "இணைத்து படிவத்தை நிரப்பி **Check my land** அழுத்தவும்."
+        )
+    if active_tab == "watch":
+        return (
+            f"**How to use Forest Watch in {app_name} ({assistant_name})**\n"
+            "1. **Create or select a group:** Start a new group, load a sample group, "
+            "or upload GeoJSON/KML/CSV plots.\n"
+            "2. **Inspect map and Watchdog:** Review RED/AMBER plots, 3 km reserve buffers, "
+            "and run a forest clearing sweep.\n"
+            "3. **Check volumes and sign off:** Verify RRISL yield caps, BOM %, HS `NAR`, "
+            "and the annual ledger, then resolve AMBER plots and complete human officer "
+            "sign-off to unlock EU TRACES export."
+        )
+    return (
+        f"**How to fill Plot Check and verify your land in {app_name} ({assistant_name})**\n"
+        "1. **Locate your plot:** Tap GPS, search your village or GN division, draw corners "
+        "on the map, or upload KML/GeoJSON (plots up to **4.00 ha** can use a pin with "
+        "declared area; plots over **4.00 ha** require a closed polygon).\n"
+        "2. **Choose Land Paper Status:** Select **Tier 1** (Deed + RDD Permit), "
+        "**Tier 2** (RDD Permit only), or **Tier 3** (Family/undivided land with no deed, "
+        "which prepares Form RC123).\n"
+        "3. **Optional deed scan and audit:** Attach a deed or permit photo/PDF in RAM "
+        "(NICs and phone numbers are masked) to pre-fill fields, review them, and tap "
+        "**Check my land**."
+    )
+
+
+def _build_kb_summary_reply(
+    *,
+    citations: list[dict[str, Any]],
+    language: LanguageCode,
+) -> str:
+    """Build a plain-language summary from retrieved KB citations so fallback replies are never bare refs."""
+    snippets: list[str] = []
+    for item in citations[:2]:
+        if not isinstance(item, dict):
+            continue
+        raw_text = str(item.get("content") or item.get("snippet") or "").strip()
+        if not raw_text:
+            continue
+        cleaned = sanitize_reply_text(re.sub(r"\s+", " ", raw_text))
+        if len(cleaned) > 260:
+            cleaned = cleaned[:257].rsplit(" ", 1)[0].rstrip(".,;:") + "..."
+        sec = sanitize_reply_text(str(item.get("section_ref") or "").strip())
+        if sec:
+            snippets.append(f"- **{sec}:** {cleaned}")
+        else:
+            snippets.append(f"- {cleaned}")
+    if not snippets:
+        return ""
+    if language == "si":
+        header = "**EUDR සහ ශ්‍රී ලංකා රබර් නියාමන පැහැදිලි කිරීම:**"
+    elif language == "ta":
+        header = "**EUDR மற்றும் இலங்கை இறப்பர் ஒழுங்குமுறை விளக்கம்:**"
+    else:
+        header = "**Grounded EUDR guidance:**"
+    return f"{header}\n" + "\n".join(snippets)
+
+
 def _build_deterministic_reply(
     *,
     run_ctx: _AtlasRunContext,
     assistant_name: str,
+    app_name: str,
 ) -> str:
     """Build a grounded trilingual (EN/SI/TA) reply strictly from deterministic tool outputs."""
     lang = run_ctx.language
@@ -548,14 +737,36 @@ def _build_deterministic_reply(
     elif run_ctx.fix_card is not None and not audit_res:
         parts.append(f"{run_ctx.fix_card.headline}. {run_ctx.fix_card.summary}")
 
-    if not parts and is_greeting_or_support_request(run_ctx.message):
-        parts.append(
-            _build_support_greeting_reply(
-                active_tab=run_ctx.active_tab,
-                language=lang,
-                assistant_name=assistant_name,
+    if not parts:
+        if _is_workflow_or_help_question(run_ctx.message):
+            parts.append(
+                _build_workflow_guidance_reply(
+                    active_tab=run_ctx.active_tab,
+                    language=lang,
+                    assistant_name=assistant_name,
+                    app_name=app_name,
+                )
             )
-        )
+        elif is_greeting_or_support_request(run_ctx.message):
+            parts.append(
+                _build_support_greeting_reply(
+                    active_tab=run_ctx.active_tab,
+                    language=lang,
+                    assistant_name=assistant_name,
+                )
+            )
+        else:
+            kb_summary = _build_kb_summary_reply(citations=run_ctx.citations, language=lang)
+            if kb_summary:
+                parts.append(kb_summary)
+            else:
+                parts.append(
+                    _build_support_greeting_reply(
+                        active_tab=run_ctx.active_tab,
+                        language=lang,
+                        assistant_name=assistant_name,
+                    )
+                )
 
     if run_ctx.citations:
         refs = ", ".join(str(c.get("section_ref")) for c in run_ctx.citations[:2] if c.get("section_ref"))
@@ -567,14 +778,7 @@ def _build_deterministic_reply(
             else:
                 parts.append(f"Cited references: {refs}.")
 
-    if not parts:
-        return _build_support_greeting_reply(
-            active_tab=run_ctx.active_tab,
-            language=lang,
-            assistant_name=assistant_name,
-        )
-
-    return "\n\n".join(parts) if len(parts) > 1 and "\n" in parts[0] else " ".join(parts)
+    return "\n\n".join(parts) if len(parts) > 1 and any("\n" in p for p in parts) else " ".join(parts)
 
 
 class _AtlasActionAgent(BaseAgent):
@@ -1423,6 +1627,7 @@ class AtlasAgentService:
             run_ctx.reply_text = _build_deterministic_reply(
                 run_ctx=run_ctx,
                 assistant_name=self._settings.assistant_name,
+                app_name=self._settings.app_name,
             )
             run_ctx.used_fallback = True
 
