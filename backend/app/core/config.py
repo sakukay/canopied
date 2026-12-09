@@ -46,11 +46,13 @@ class Settings(BaseSettings):
     # AI model config (strictly read from .env; never hardcoded)
     atlas_mode: Literal["agent", "legacy"] = "agent"
     atlas_max_tool_calls: int = 5
+    atlas_max_attachments: int = 6
     gemini_api_key: SecretStr | None = None
     gemini_billed_tier: bool = True
     gemini_vision_model: str = ""
     gemini_explainer_model: str = ""
     gemini_atlas_model: str = ""
+    gemini_atlas_vision_model: str = ""
     gemini_timeout_seconds: float = 20.0
     max_upload_bytes: int = 5 * 1024 * 1024
 
@@ -75,6 +77,15 @@ class Settings(BaseSettings):
     gis_data_gcs_prefix: str = ""
     load_gis_on_startup: bool = True
     kb_fts_db_path: str = "./app/data/kb_fts.db"
+
+    @property
+    def resolved_atlas_vision_model(self) -> str:
+        """Resolve multimodal attachment model strictly from external env config."""
+        return (
+            self.gemini_atlas_vision_model.strip()
+            or self.gemini_vision_model.strip()
+            or self.gemini_atlas_model.strip()
+        )
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -18,16 +18,22 @@ import { SegmentedControl } from "@/components/kit/SegmentedControl";
 import { useToast } from "@/components/kit/ToastProvider";
 import {
   buildSamplePlotsCsv,
+  createIdempotencyKey,
   mergeSupplierBatchFiles,
   parseFileToFeatures,
   SAMPLE_CSV_COLUMNS,
 } from "@/lib/batchUpload";
+import { buildPointGeometry } from "@/lib/geo";
 import { downloadBlobFile } from "@/lib/landReport";
 import {
   SAMPLE_WATCH_SCENARIOS,
   type SampleScenarioId,
-} from "@/lib/sampleWatchData";
-import type { BatchAuditRequestPayload } from "@/lib/api";
+  } from "@/lib/sampleWatchData";
+import type {
+  AtlasDraftPlotRow,
+  AtlasDraftPlotsReview,
+  BatchAuditRequestPayload,
+} from "@/lib/api";
 
 interface PendingUploadFile {
   file: File;
@@ -46,6 +52,8 @@ interface UploadPlotsModalProps {
   isProcessing: boolean;
   completedPlots: number;
   totalPlots: number;
+  draftReview?: AtlasDraftPlotsReview | null;
+  onClearDraftReview?: () => void;
   onClose: () => void;
   onStartNewGroupAudit: (payload: BatchAuditRequestPayload) => Promise<void>;
   onAppendToCurrentGroup: (
@@ -74,6 +82,8 @@ export default function UploadPlotsModal({
   isProcessing,
   completedPlots,
   totalPlots,
+  draftReview = null,
+  onClearDraftReview,
   onClose,
   onStartNewGroupAudit,
   onAppendToCurrentGroup,
@@ -103,6 +113,7 @@ export default function UploadPlotsModal({
   const [newGroupName, setNewGroupName] = useState("");
   const [newNameBad, setNewNameBad] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingUploadFile[]>([]);
+  const [draftRows, setDraftRows] = useState<AtlasDraftPlotRow[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -116,7 +127,8 @@ export default function UploadPlotsModal({
     );
     setNewNameBad(false);
     setErrorMsg(null);
-  }, [open, firstVisit, isOffline, hasActiveGroup, isCurrentGroupLocked]);
+    setDraftRows(draftReview?.plots ? draftReview.plots.map((r) => ({ ...r })) : []);
+  }, [open, firstVisit, isOffline, hasActiveGroup, isCurrentGroupLocked, draftReview]);
 
   useEffect(() => {
     if (!open) return;
@@ -155,6 +167,58 @@ export default function UploadPlotsModal({
     }
     if (additions.length > 0) {
       setPendingFiles((prev) => [...prev, ...additions]);
+    }
+  }
+
+  async function handleConfirmDraftRows() {
+    if (draftRows.length === 0) return;
+    setErrorMsg(null);
+    const useNewGroup =
+      target === "new" || isOffline || !hasActiveGroup || isCurrentGroupLocked;
+    if (useNewGroup && !newGroupName.trim()) {
+      setNewNameBad(true);
+      return;
+    }
+    setNewNameBad(false);
+    setSubmitting(true);
+    try {
+      const features = draftRows.map((row, idx) => ({
+        type: "Feature" as const,
+        properties: {
+          plot_id: `draft-${idx + 1}`,
+          plot_ref: row.plot_ref || `LIST-${String(idx + 1).padStart(3, "0")}`,
+          owner_name: row.owner_name || "Unnamed grower",
+          declared_area_ha: Math.max(0.1, Number(row.area_ha) || 1.0),
+          deed_district: row.district || null,
+          deed_gn: row.gn_division || null,
+          permit_code: row.permit_code || null,
+          legality_tier: row.legality_tier || 2,
+          country_iso: "LK",
+        },
+        geometry: buildPointGeometry(Number(row.lon), Number(row.lat)),
+      }));
+      const fc = { type: "FeatureCollection" as const, features };
+      if (useNewGroup) {
+        await onStartNewGroupAudit({
+          idempotency_key: createIdempotencyKey("draft-list"),
+          label: newGroupName.trim(),
+          is_sample: false,
+          plots_geojson: fc,
+          hs_code: currentGroupHsCode || "4001",
+          net_mass_kg: Math.max(1000, features.length * 1000),
+          commodity_content_ratio: Math.min(1, Math.max(0.01, (currentGroupPct || 100) / 100)),
+          harvest_days: 365,
+          supplementary_unit_value: null,
+        });
+      } else {
+        await onAppendToCurrentGroup(fc);
+      }
+      setDraftRows([]);
+      onClearDraftReview?.();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Could not import drafted plots.");
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -237,7 +301,94 @@ export default function UploadPlotsModal({
           ) : null}
         </div>
 
-        {!showProgress ? (
+        {!showProgress && draftReview && draftRows.length > 0 ? (
+          <div className="grid gap-3.5">
+            <div className="rounded-[12px] bg-[var(--review-bg)] px-3 py-2 text-xs text-[var(--review)]">
+              <b>Review extracted plots ({draftRows.length})</b>. Nothing is saved until you review and confirm.
+            </div>
+            <div className="flist max-h-[260px] overflow-auto">
+              {draftRows.map((row, idx) => (
+                <div key={`${row.plot_ref}-${idx}`} className="fi flex-wrap gap-2">
+                  <span className="font-semibold">{row.plot_ref}</span>
+                  <span className="small">{row.owner_name}</span>
+                  <span className="small num">
+                    {row.lat.toFixed(4)}, {row.lon.toFixed(4)} | {Number(row.area_ha).toFixed(2)} ha
+                  </span>
+                  <span className="grow" />
+                  <IconButton
+                    flat
+                    sm
+                    aria-label={`Remove ${row.plot_ref}`}
+                    onClick={() =>
+                      setDraftRows((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                  >
+                    <X size={15} weight="light" aria-hidden="true" />
+                  </IconButton>
+                </div>
+              ))}
+            </div>
+            {errorMsg ? (
+              <p role="alert" className="text-xs font-medium text-[var(--block)]">
+                {errorMsg}
+              </p>
+            ) : null}
+            <div className="upfoot">
+              <span className="label">Add to</span>
+              <SegmentedControl
+                ariaLabel="Draft review destination"
+                value={target}
+                onChange={(val) => {
+                  if (val === "this" && (isOffline || !hasActiveGroup || isCurrentGroupLocked)) {
+                    return;
+                  }
+                  setTarget(val);
+                  setNewNameBad(false);
+                }}
+                options={[
+                  { value: "this", label: "This group" },
+                  { value: "new", label: "A new group" },
+                ]}
+              />
+              {target === "new" ? (
+                <label
+                  className={`input h-[42px] min-w-[200px] flex-1 ${newNameBad ? "bad" : ""}`}
+                >
+                  <input
+                    value={newGroupName}
+                    onChange={(e) => {
+                      setNewGroupName(e.target.value);
+                      setNewNameBad(false);
+                    }}
+                    placeholder="Name it, e.g. Supplier List Dec 2026"
+                    aria-label="New group name"
+                  />
+                </label>
+              ) : null}
+              <span className="flex-1" />
+              <button
+                type="button"
+                className="btn btn-line"
+                disabled={submitting}
+                onClick={() => {
+                  setDraftRows([]);
+                  onClearDraftReview?.();
+                  onClose();
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-lime"
+                disabled={draftRows.length === 0 || submitting}
+                onClick={() => void handleConfirmDraftRows()}
+              >
+                Confirm & check {draftRows.length} plots
+              </button>
+            </div>
+          </div>
+        ) : !showProgress ? (
           <div className="grid gap-3.5">
             <label
               className={`drop ${dragOver ? "over" : ""}`}

@@ -33,11 +33,19 @@ from app.domain.atlas_policy import (
     extract_deterministic_form_hints,
     extract_plot_ref,
     is_greeting_or_support_request,
+    parse_confirmation_decision,
     resolve_reply_language,
     sanitize_reply_text,
     sanitize_ui_actions,
 )
-from app.domain.batch import build_watchdog_sweep, effective_plot_verdict
+from app.domain.batch import (
+    build_watchdog_sweep,
+    compute_batch_kpis,
+    detect_batch_integrity_issues,
+    effective_plot_verdict,
+    parse_feature_collection_plots,
+)
+from app.domain.exif_gps import extract_exif_gps
 from app.domain.gis_index import GISIndex
 from app.domain.pii import redact_pii, redact_pii_in_text
 from app.domain.remediation import (
@@ -49,7 +57,11 @@ from app.domain.remediation import (
 )
 from app.domain.verdict import VerdictResult
 from app.services.adk_pipeline import PlotAuditPipeline, PlotPipelineRequest, PlotPipelineResult, TraceStep
-from app.services.ai_gateway import AIGateway, DocumentIntakeResult
+from app.services.ai_gateway import (
+    AIGateway,
+    DocumentIntakeResult,
+    MultimodalIntakeResult,
+)
 from app.services.atlas_tools import (
     build_agent_system_instruction,
     build_compact_group_snapshot,
@@ -57,6 +69,7 @@ from app.services.atlas_tools import (
     fuzzy_find_plot,
     parse_suggestions_from_reply,
 )
+from app.services.batch_audit_service import BatchAuditService, _build_error_plot_record, _build_plot_record
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +110,12 @@ class AtlasUiAction(BaseModel):
         "CLEAR_MAP",
         "RESET_PAPERS",
         "CHECK_ANOTHER_PLOT",
+        "PROPOSE_PIN",
+        "START_GPS_WALK",
+        "OPEN_DRAFT_PLOTS_REVIEW",
+        "REFRESH_GROUP",
+        "GROUP_DELETED",
+        "WORKSPACE_RESET",
     ]
     payload: dict[str, Any] = {}
 
@@ -109,6 +128,87 @@ class AtlasPendingClientAction(BaseModel):
     action_id: str
     type: str
     payload: dict[str, Any] = {}
+
+
+class AtlasConfirmationCard(BaseModel):
+    """Inline Yes/No confirmation card required before any data mutation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    confirmation_id: str
+    action_type: Literal[
+        "create_group",
+        "rename_group",
+        "add_plot",
+        "remove_plot",
+        "delete_group",
+        "reset_workspace",
+        "import_plots_from_files",
+    ]
+    title: str
+    summary: str
+    details: list[str] = []
+    confirm_label: str = "Yes"
+    cancel_label: str = "No"
+    destructive: bool = False
+    status: Literal["pending", "confirmed", "cancelled"] = "pending"
+    batch_id: str | None = None
+    payload: dict[str, Any] = {}
+
+
+class AtlasImportPreview(BaseModel):
+    """Deterministic preview card for attached CSV/GeoJSON/KML plot files."""
+
+    model_config = ConfigDict(frozen=True)
+
+    target: Literal["current", "new"] = "current"
+    group_name: str
+    valid_count: int
+    rejected_count: int
+    rejected_rows: list[dict[str, Any]] = []
+    file_summaries: list[dict[str, Any]] = []
+    sample_plots: list[dict[str, Any]] = []
+    bounds: dict[str, float] | None = None
+    truncated_to_max: bool = False
+
+
+class AtlasImportSummary(BaseModel):
+    """Summary card posted in chat after confirmed deterministic plot import."""
+
+    model_config = ConfigDict(frozen=True)
+
+    batch_id: str
+    group_name: str
+    imported_count: int
+    rejected_count: int = 0
+    green_count: int = 0
+    amber_count: int = 0
+    red_count: int = 0
+    plots: list[dict[str, Any]] = []
+
+
+class AtlasDraftPlotsReview(BaseModel):
+    """Pre-filled supplier list draft awaiting explicit human review (never auto-saved)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    saved: bool = False
+    source_note: str = ""
+    plot_count: int = 0
+    plots: list[dict[str, Any]] = []
+
+
+class AtlasProposedPin(BaseModel):
+    """Coordinate pin extracted from photo EXIF or explicit document/map coords awaiting confirmation."""
+
+    model_config = ConfigDict(frozen=True)
+
+    lat: float
+    lon: float
+    source: str
+    source_file: str | None = None
+    label: str = "From your photo, please confirm"
+    confirmed: bool = False
 
 
 class AtlasAssistResponse(BaseModel):
@@ -135,8 +235,29 @@ class AtlasAssistResponse(BaseModel):
     fix_card: FixCard | None = None
     rc123_checklist: RC123Checklist | None = None
     watchdog_result: dict[str, Any] | None = None
+    confirmation_card: AtlasConfirmationCard | None = None
+    import_preview: AtlasImportPreview | None = None
+    import_summary: AtlasImportSummary | None = None
+    draft_plots_review: AtlasDraftPlotsReview | None = None
+    proposed_pin: AtlasProposedPin | None = None
+    attachment_readings: MultimodalIntakeResult | None = None
     degraded: bool = False
     used_fallback: bool = False
+
+
+@dataclass
+class AtlasAttachment:
+    """In-memory attachment payload kept strictly in RAM and wiped in finally:."""
+
+    index: int
+    filename: str
+    content_type: str
+    kind: Literal["document", "audio", "structured"]
+    data_bytes: bytes | None = None
+    exif_gps: dict[str, Any] | None = None
+
+    def wipe(self) -> None:
+        self.data_bytes = None
 
 
 @dataclass
@@ -155,6 +276,7 @@ class _AtlasRunContext:
     attachment_bytes: bytes | None = None
     attachment_mime: str | None = None
     attachment_kind: Literal["document", "audio"] | None = None
+    attachments: list[AtlasAttachment] = field(default_factory=list)
     tools_called: list[str] = field(default_factory=list)
     tool_trace: list[TraceStep] = field(default_factory=list)
     tool_results: dict[str, Any] = field(default_factory=dict)
@@ -164,10 +286,16 @@ class _AtlasRunContext:
     citations: list[dict[str, Any]] = field(default_factory=list)
     matched_plots: list[dict[str, Any]] = field(default_factory=list)
     intake: DocumentIntakeResult | None = None
+    attachment_readings: MultimodalIntakeResult | None = None
     audit_result: PlotPipelineResult | None = None
     fix_card: FixCard | None = None
     rc123_checklist: RC123Checklist | None = None
     watchdog_result: dict[str, Any] | None = None
+    confirmation_card: AtlasConfirmationCard | None = None
+    import_preview: AtlasImportPreview | None = None
+    import_summary: AtlasImportSummary | None = None
+    draft_plots_review: AtlasDraftPlotsReview | None = None
+    proposed_pin: AtlasProposedPin | None = None
     degraded: bool = False
     reply_text: str = ""
     used_fallback: bool = False
@@ -878,6 +1006,7 @@ class AtlasAgentService:
         ai_gateway: AIGateway,
         kb_store: KnowledgeBaseStore,
         plot_pipeline: PlotAuditPipeline,
+        batch_audit_service: BatchAuditService | None = None,
         rule_pack: dict[str, Any] | None = None,
         adk_llm: Any = None,
     ) -> None:
@@ -887,10 +1016,577 @@ class AtlasAgentService:
         self._ai_gateway = ai_gateway
         self._kb_store = kb_store
         self._plot_pipeline = plot_pipeline
+        self._batch_audit_service = batch_audit_service
         self._rule_pack = rule_pack or {}
         self._adk_llm = adk_llm
+        self._staged_confirmations: dict[tuple[str, str], dict[str, Any]] = {}
         self.allowed_tool_names: tuple[str, ...] = ALLOWED_ATLAS_TOOLS
         self.adk_tools: dict[str, FunctionTool] = self._build_adk_tools()
+
+    def stage_confirmation(
+        self,
+        *,
+        tenant_uid: str,
+        card: AtlasConfirmationCard,
+        staged_data: dict[str, Any] | None = None,
+    ) -> AtlasConfirmationCard:
+        """Store a bounded, tenant-scoped staged mutation awaiting explicit Yes/No confirmation."""
+        now = time.time()
+        expired = [
+            k
+            for k, v in self._staged_confirmations.items()
+            if now - float(v.get("created_at") or 0.0) > 900.0
+        ]
+        for k in expired:
+            self._staged_confirmations.pop(k, None)
+        if len(self._staged_confirmations) >= 50:
+            oldest = min(
+                self._staged_confirmations.items(),
+                key=lambda item: float(item[1].get("created_at") or 0.0),
+            )[0]
+            self._staged_confirmations.pop(oldest, None)
+
+        self._staged_confirmations[(tenant_uid, card.confirmation_id)] = {
+            "created_at": now,
+            "card": card.model_dump(mode="json"),
+            "staged_data": dict(staged_data or {}),
+        }
+        return card
+
+    def _pop_staged_confirmation(
+        self,
+        tenant_uid: str,
+        confirmation_id: str,
+    ) -> dict[str, Any] | None:
+        entry = self._staged_confirmations.pop((tenant_uid, confirmation_id), None)
+        if entry is None:
+            return None
+        if time.time() - float(entry.get("created_at") or 0.0) > 900.0:
+            return None
+        return entry
+
+    async def _execute_confirmed_mutation(
+        self,
+        *,
+        tenant_uid: str,
+        decision: Literal["yes", "no"],
+        confirmation_id: str,
+        fallback_card: dict[str, Any] | None,
+        language: LanguageCode,
+        pre_steps: list[TraceStep],
+        detected_dialect: str,
+        transcript: str | None,
+    ) -> AtlasAssistResponse:
+        """Execute or cancel a confirmed tenant-scoped Forest Watch mutation with APPROVED lock checks."""
+        started = time.perf_counter()
+        staged = self._pop_staged_confirmation(tenant_uid, confirmation_id)
+        if decision == "yes" and staged is None:
+            msg = {
+                "en": "That confirmation request has expired. Please ask again.",
+                "si": "එම තහවුරු කිරීම කල් ඉකුත් වී ඇත. කරුණාකර නැවත ඉල්ලන්න.",
+                "ta": "அந்த உறுதிப்படுத்தல் காலாவதியாகிவிட்டது. தயவுசெய்து மீண்டும் கேளுங்கள்.",
+            }[language]
+            return AtlasAssistResponse(
+                reply_text=sanitize_reply_text(msg),
+                transcript=transcript,
+                language=language,
+                detected_language=detected_dialect,
+                tool_trace=pre_steps,
+            )
+
+        card_data = staged.get("card") if staged else fallback_card
+        staged_data = staged.get("staged_data") if staged else {}
+
+        allowed_mutation_actions = {
+            "create_group",
+            "rename_group",
+            "add_plot",
+            "remove_plot",
+            "delete_group",
+            "reset_workspace",
+            "import_plots_from_files",
+        }
+        action_type = str(card_data.get("action_type") or "") if isinstance(card_data, dict) else ""
+        if not isinstance(card_data, dict) or action_type not in allowed_mutation_actions:
+            msg = {
+                "en": "That confirmation request is invalid or has expired. Please ask again.",
+                "si": "එම තහවුරු කිරීම වලංගු නොවේ හෝ කල් ඉකුත් වී ඇත. කරුණාකර නැවත ඉල්ලන්න.",
+                "ta": "அந்த உறுதிப்படுத்தல் செல்லுபடியாகாது அல்லது காலாவதியாகிவிட்டது. தயவுசெய்து மீண்டும் கேளுங்கள்.",
+            }[language]
+            return AtlasAssistResponse(
+                reply_text=sanitize_reply_text(msg),
+                transcript=transcript,
+                language=language,
+                detected_language=detected_dialect,
+                tool_trace=pre_steps,
+            )
+
+        raw_payload = card_data.get("payload")
+        payload = dict(raw_payload) if isinstance(raw_payload, dict) else {}
+        raw_bid = card_data.get("batch_id") or payload.get("batch_id")
+        batch_id = redact_pii_in_text(raw_bid.strip()) if isinstance(raw_bid, str) and raw_bid.strip() else None
+
+        if decision == "no":
+            raw_details = card_data.get("details")
+            safe_details = (
+                [redact_pii_in_text(str(d)) for d in raw_details[:10] if isinstance(d, (str, int, float))]
+                if isinstance(raw_details, (list, tuple))
+                else []
+            )
+            cancelled_card = AtlasConfirmationCard(
+                confirmation_id=confirmation_id,
+                action_type=action_type,  # type: ignore[arg-type]
+                title=redact_pii_in_text(str(card_data.get("title") or "Action cancelled")),
+                summary=redact_pii_in_text(str(card_data.get("summary") or "")),
+                details=safe_details,
+                destructive=bool(card_data.get("destructive")),
+                status="cancelled",
+                batch_id=batch_id,
+                payload=redact_pii(payload),
+            )
+            msg = {
+                "en": "Cancelled. No changes were saved.",
+                "si": "අවලංගු කරන ලදී. කිසිදු වෙනසක් සුරැකුණේ නැත.",
+                "ta": "ரத்து செய்யப்பட்டது. எந்த மாற்றமும் சேமிக்கப்படவில்லை.",
+            }[language]
+            return AtlasAssistResponse(
+                reply_text=sanitize_reply_text(msg),
+                transcript=transcript,
+                language=language,
+                detected_language=detected_dialect,
+                confirmation_card=cancelled_card,
+                tool_trace=pre_steps,
+            )
+
+        def _refuse(reason_en: str, reason_si: str, reason_ta: str) -> AtlasAssistResponse:
+            msg = {"en": reason_en, "si": reason_si, "ta": reason_ta}[language]
+            return AtlasAssistResponse(
+                reply_text=sanitize_reply_text(msg),
+                transcript=transcript,
+                language=language,
+                detected_language=detected_dialect,
+                confirmation_card=AtlasConfirmationCard(
+                    confirmation_id=confirmation_id,
+                    action_type=action_type,  # type: ignore[arg-type]
+                    title=str(card_data.get("title") or "Action refused"),
+                    summary=msg,
+                    details=list(card_data.get("details") or []),
+                    destructive=bool(card_data.get("destructive")),
+                    status="cancelled",
+                    batch_id=batch_id,
+                    payload=redact_pii(payload),
+                ),
+                tool_trace=pre_steps,
+            )
+
+        ui_actions: list[dict[str, Any]] = []
+        matched_plots: list[dict[str, Any]] = []
+        import_summary: AtlasImportSummary | None = None
+        suggestions: list[str] = []
+        reply_text = ""
+
+        # Re-check tenant ownership and APPROVED immutability directly against repo
+        if action_type in {"rename_group", "add_plot", "remove_plot", "delete_group"} or (
+            action_type == "import_plots_from_files" and str(payload.get("target") or "current") == "current"
+        ):
+            if not isinstance(batch_id, str) or not batch_id.strip():
+                return _refuse(
+                    "No active group found for this action.",
+                    "මෙම ක්‍රියාව සඳහා සක්‍රීය කණ්ඩායමක් හමු නොවීය.",
+                    "இந்தச் செயலுக்கு செயலில் உள்ள குழு இல்லை.",
+                )
+            target_batch = self._repo.get_batch(tenant_uid, batch_id)
+            if target_batch is None:
+                raise BatchNotFoundError("Batch not found.")
+            if target_batch.get("status") == "APPROVED":
+                return _refuse(
+                    "Refused: this group is APPROVED and locked, so it cannot be changed or deleted.",
+                    "ප්‍රතික්ෂේප විය: මෙම කණ්ඩායම අනුමත කර අගුළු දමා ඇති බැවින් වෙනස් කළ නොහැක.",
+                    "மறுக்கப்பட்டது: இந்தக் குழு அங்கீகரிக்கப்பட்டு பூட்டப்பட்டுள்ளது, மாற்ற முடியாது.",
+                )
+            if target_batch.get("status") == "PROCESSING":
+                return _refuse(
+                    "This group is still checking plots. Please wait a moment and try again.",
+                    "මෙම කණ්ඩායම තවමත් පරීක්ෂා කරමින් පවතී. මොහොතක් රැඳී නැවත උත්සාහ කරන්න.",
+                    "இந்தக் குழு இன்னும் சோதனையில் உள்ளது. சற்றுப் பொறுத்து மீண்டும் முயற்சிக்கவும்.",
+                )
+
+        if action_type == "create_group":
+            label = redact_pii_in_text(" ".join(str(payload.get("name") or "").split())).strip()
+            if not label:
+                return _refuse(
+                    "Group name cannot be blank.",
+                    "කණ්ඩායම් නම හිස් විය නොහැක.",
+                    "குழுவின் பெயர் காலியாக இருக்க முடியாது.",
+                )
+            created = self._repo.create_batch(
+                tenant_uid,
+                {
+                    "rule_pack_id": self._settings.active_rule_pack,
+                    "label": label[:140],
+                    "is_sample": False,
+                    "hs_code": "4001",
+                    "net_mass_kg": 1000.0,
+                    "commodity_content_ratio": 1.0,
+                    "harvest_days": 365,
+                    "supplementary_unit_code": None,
+                    "supplementary_unit_value": None,
+                    "status": "READY",
+                    "completed_plots": 0,
+                    "total_plots": 0,
+                    "integrity_issues": [],
+                    "kpis": compute_batch_kpis([]),
+                },
+            )
+            ui_actions.append(
+                {
+                    "type": "SWITCH_GROUP",
+                    "payload": {
+                        "batch_id": created["batch_id"],
+                        "label": created["label"],
+                        "refresh_list": True,
+                    },
+                }
+            )
+            suggestions = ["Add a plot", "Upload CSV/GeoJSON", "Show all groups"]
+            reply_text = {
+                "en": f"Created group **{created['label']}** and switched to it.",
+                "si": f"**{created['label']}** කණ්ඩායම සාදා එයට මාරු විය.",
+                "ta": f"**{created['label']}** குழு உருவாக்கப்பட்டு அதற்கு மாற்றப்பட்டது.",
+            }[language]
+
+        elif action_type == "rename_group":
+            new_name = redact_pii_in_text(" ".join(str(payload.get("name") or "").split())).strip()[:140]
+            if not new_name:
+                return _refuse(
+                    "Group name cannot be blank.",
+                    "කණ්ඩායම් නම හිස් විය නොහැක.",
+                    "குழுவின் பெயர் காலியாக இருக்க முடியாது.",
+                )
+            self._repo.update_batch(tenant_uid, str(batch_id), {"label": new_name})
+            ui_actions.append(
+                {"type": "REFRESH_GROUP", "payload": {"batch_id": str(batch_id), "label": new_name}}
+            )
+            reply_text = {
+                "en": f"Renamed this group to **{new_name}**.",
+                "si": f"මෙම කණ්ඩායම **{new_name}** ලෙස නැවත නම් කරන ලදී.",
+                "ta": f"இந்தக் குழுவின் பெயர் **{new_name}** என மாற்றப்பட்டது.",
+            }[language]
+
+        elif action_type == "add_plot":
+            existing_plots = self._repo.list_plots(tenant_uid, str(batch_id))
+            if len(existing_plots) >= 50:
+                return _refuse(
+                    "This group already has 50 plots, the Phase 1 maximum.",
+                    "මෙම කණ්ඩායමේ දැනටමත් උපරිම ඉඩම් 50 ක් ඇත.",
+                    "இந்தக் குழுவில் ஏற்கனவே அதிகபட்சம் 50 நிலங்கள் உள்ளன.",
+                )
+            feature = payload.get("feature")
+            if not isinstance(feature, dict):
+                return _refuse(
+                    "Missing validated plot geometry.",
+                    "වලංගු ඉඩම් මායිමක් හමු නොවීය.",
+                    "செல்லுபடியாகும் நில எல்லை இல்லை.",
+                )
+            existing_ids = {str(p.get("plot_id") or "") for p in existing_plots if p.get("plot_id")}
+            max_index = max((int(p.get("plot_index", -1)) for p in existing_plots), default=-1)
+            specs = parse_feature_collection_plots(
+                {"type": "FeatureCollection", "features": [feature]},
+                max_plots=50,
+                existing_plot_ids=existing_ids,
+                index_offset=max(len(existing_plots), max_index + 1),
+            )
+            spec = specs[0]
+            req = PlotPipelineRequest(
+                geometry=spec["geometry"],
+                declared_area_ha=spec.get("declared_area_ha"),
+                auto_repair_geometry=False,
+                deed_arp=spec.get("deed_arp"),
+                acres=spec.get("acres"),
+                roods=spec.get("roods"),
+                perches=spec.get("perches"),
+                deed_district=spec.get("deed_district"),
+                deed_gn=spec.get("deed_gn"),
+                owner_name=spec.get("owner_name"),
+                permit_code=spec.get("permit_code"),
+                rdd_reference_id=spec.get("rdd_reference_id"),
+                legality_tier=int(spec.get("legality_tier") or 2),  # type: ignore[arg-type]
+                language="en",
+                include_ai_explanation=False,
+            )
+            audit_res = await self._plot_pipeline.run_audit(req)
+            record = _build_plot_record(spec, audit_res, self._rule_pack)
+            self._repo.upsert_plot(tenant_uid, str(batch_id), str(spec["plot_id"]), record)
+            all_plots = self._repo.list_plots(tenant_uid, str(batch_id))
+            self._repo.update_batch(
+                tenant_uid,
+                str(batch_id),
+                {
+                    "status": "READY",
+                    "completed_plots": len(all_plots),
+                    "total_plots": len(all_plots),
+                    "kpis": compute_batch_kpis(all_plots),
+                    "integrity_issues": detect_batch_integrity_issues(all_plots),
+                },
+            )
+            snap = _summarize_plot_for_response(record)
+            matched_plots = [snap]
+            ui_actions.extend(
+                [
+                    {"type": "REFRESH_GROUP", "payload": {"batch_id": str(batch_id)}},
+                    {
+                        "type": "OPEN_PLOT",
+                        "payload": {"plot_id": record["plot_id"], "plot_ref": record["plot_ref"]},
+                    },
+                ]
+            )
+            suggestions = ["Add another plot", f"Open {record['plot_ref']}", "Show all plots"]
+            reply_text = {
+                "en": (
+                    f"Added **{record['plot_ref']}** ({record['area_ha']:.2f} ha, {record['verdict']}): "
+                    f"{record['ui_label']}. Would you like to add another plot?"
+                ),
+                "si": (
+                    f"**{record['plot_ref']}** ({record['area_ha']:.2f} ha, {record['verdict']}) එක් කරන ලදී. "
+                    "තවත් ඉඩමක් එක් කිරීමට අවශ්‍යද?"
+                ),
+                "ta": (
+                    f"**{record['plot_ref']}** ({record['area_ha']:.2f} ha, {record['verdict']}) சேர்க்கப்பட்டது. "
+                    "மற்றொரு நிலத்தைச் சேர்க்க வேண்டுமா?"
+                ),
+            }[language]
+
+        elif action_type == "remove_plot":
+            plot_id = str(payload.get("plot_id") or "")
+            plot = self._repo.get_plot(tenant_uid, str(batch_id), plot_id)
+            if plot is None:
+                return _refuse(
+                    "Plot not found in this group.",
+                    "මෙම කණ්ඩායමේ එම ඉඩම හමු නොවීය.",
+                    "இந்தக் குழுவில் அந்த நிலம் காணப்படவில்லை.",
+                )
+            updated_plot = dict(plot)
+            updated_plot["removed_from_shipment"] = True
+            updated_plot["officer_override"] = "REMOVED"
+            reason = redact_pii_in_text(str(payload.get("reason") or "Removed via assistant"))
+            updated_plot["officer_note"] = reason[:500]
+            self._repo.upsert_plot(tenant_uid, str(batch_id), plot_id, updated_plot)
+            all_plots = self._repo.list_plots(tenant_uid, str(batch_id))
+            self._repo.update_batch(
+                tenant_uid,
+                str(batch_id),
+                {
+                    "kpis": compute_batch_kpis(all_plots),
+                    "integrity_issues": detect_batch_integrity_issues(all_plots),
+                },
+            )
+            ui_actions.append({"type": "REFRESH_GROUP", "payload": {"batch_id": str(batch_id)}})
+            pref = str(updated_plot.get("plot_ref") or plot_id)
+            suggestions = ["Show remaining plots", "Check yield headroom"]
+            reply_text = {
+                "en": f"Removed **{pref}** from this shipment.",
+                "si": f"**{pref}** මෙම නැව්ගත කිරීමෙන් ඉවත් කරන ලදී.",
+                "ta": f"**{pref}** இந்த ஏற்றுமதியிலிருந்து நீக்கப்பட்டது.",
+            }[language]
+
+        elif action_type == "delete_group":
+            label = str(payload.get("group_label") or "draft group")
+            self._repo.delete_batch(tenant_uid, str(batch_id))
+            ui_actions.append({"type": "GROUP_DELETED", "payload": {"batch_id": str(batch_id)}})
+            reply_text = {
+                "en": f"Deleted draft group **{label}**.",
+                "si": f"**{label}** කෙටුම්පත් කණ්ඩායම මකා දමන ලදී.",
+                "ta": f"**{label}** வரைவு குழு நீக்கப்பட்டது.",
+            }[language]
+
+        elif action_type == "reset_workspace":
+            res = self._repo.reset_workspace_drafts(tenant_uid)
+            ui_actions.append({"type": "WORKSPACE_RESET", "payload": res})
+            deleted_c = int(res.get("deleted_draft_batches", 0))
+            preserved_c = int(res.get("preserved_approved_batches", 0))
+            reply_text = {
+                "en": f"Cleared {deleted_c} draft group(s). {preserved_c} approved group(s) stay locked.",
+                "si": f"කෙටුම්පත් කණ්ඩායම් {deleted_c} ක් මකා දැමීය. අනුමත කණ්ඩායම් {preserved_c} ක් සුරැකී පවතී.",
+                "ta": f"{deleted_c} வரைவு குழு(க்கள்) அழிக்கப்பட்டன. {preserved_c} அங்கீகரிக்கப்பட்ட குழு(க்கள்) பாதுகாப்பாக உள்ளன.",
+            }[language]
+
+        elif action_type == "import_plots_from_files":
+            plots_geojson = staged_data.get("plots_geojson")
+            if not isinstance(plots_geojson, dict) or not plots_geojson.get("features"):
+                return _refuse(
+                    "No valid plots were staged for import. Please attach the file again.",
+                    "ආයාත කිරීමට වලංගු ඉඩම් හමු නොවීය. කරුණාකර ගොනුව නැවත අමුණන්න.",
+                    "இறக்குமதி செய்ய செல்லுபடியாகும் நிலங்கள் இல்லை. கோப்பை மீண்டும் இணைக்கவும்.",
+                )
+            target_mode = str(payload.get("target") or "current")
+            rejected_count = int(payload.get("rejected_count") or 0)
+            target_bid = str(batch_id or "")
+
+            if target_mode == "new":
+                raw_grp = " ".join(str(payload.get("group_name") or "Imported Group").split())
+                grp_name = redact_pii_in_text(raw_grp)[:140]
+                created = self._repo.create_batch(
+                    tenant_uid,
+                    {
+                        "rule_pack_id": self._settings.active_rule_pack,
+                        "label": grp_name or "Imported Group",
+                        "is_sample": False,
+                        "hs_code": "4001",
+                        "net_mass_kg": 1000.0,
+                        "commodity_content_ratio": 1.0,
+                        "harvest_days": 365,
+                        "status": "READY",
+                        "completed_plots": 0,
+                        "total_plots": 0,
+                        "integrity_issues": [],
+                        "kpis": compute_batch_kpis([]),
+                    },
+                )
+                target_bid = str(created["batch_id"])
+                target_label = str(created["label"])
+                existing_plots = []
+            else:
+                target_batch = self._repo.get_batch(tenant_uid, target_bid)
+                if target_batch is None:
+                    raise BatchNotFoundError("Batch not found.")
+                target_label = str(target_batch.get("label") or "Current group")
+                existing_plots = self._repo.list_plots(tenant_uid, target_bid)
+
+            existing_ids = {str(p.get("plot_id") or "") for p in existing_plots if p.get("plot_id")}
+            max_index = max((int(p.get("plot_index", -1)) for p in existing_plots), default=-1)
+            specs = parse_feature_collection_plots(
+                plots_geojson,
+                max_plots=50,
+                existing_plot_ids=existing_ids,
+                index_offset=max(len(existing_plots), max_index + 1),
+            )
+            if len(existing_plots) + len(specs) > 50:
+                return _refuse(
+                    "Adding these plots would exceed the 50-plot limit per group. Import into a new group instead.",
+                    "මෙම ඉඩම් එක් කිරීමෙන් කණ්ඩායමකට ඉඩම් 50 සීමාව ඉක්මවයි. නව කණ්ඩායමකට ආයාත කරන්න.",
+                    "இந்த நிலங்களைச் சேர்த்தால் ஒரு குழுவிற்கு 50 நிலங்கள் என்ற வரம்பு மீறப்படும். புதிய குழுவில் சேர்க்கவும்.",
+                )
+
+            sem = asyncio.Semaphore(max(1, min(5, int(self._settings.gee_max_concurrency))))
+
+            async def _audit_one(spec: dict[str, Any]) -> dict[str, Any]:
+                async with sem:
+                    try:
+                        req = PlotPipelineRequest(
+                            geometry=spec["geometry"],
+                            declared_area_ha=spec.get("declared_area_ha"),
+                            auto_repair_geometry=False,
+                            deed_arp=spec.get("deed_arp"),
+                            acres=spec.get("acres"),
+                            roods=spec.get("roods"),
+                            perches=spec.get("perches"),
+                            deed_district=spec.get("deed_district"),
+                            deed_gn=spec.get("deed_gn"),
+                            owner_name=spec.get("owner_name"),
+                            permit_code=spec.get("permit_code"),
+                            rdd_reference_id=spec.get("rdd_reference_id"),
+                            legality_tier=int(spec.get("legality_tier") or 2),  # type: ignore[arg-type]
+                            language="en",
+                            include_ai_explanation=False,
+                        )
+                        res = await self._plot_pipeline.run_audit(req)
+                        rec = _build_plot_record(spec, res, self._rule_pack)
+                    except Exception as exc:
+                        rec = _build_error_plot_record(spec, f"Plot check error: {type(exc).__name__}")
+                    self._repo.upsert_plot(tenant_uid, target_bid, str(spec["plot_id"]), rec)
+                    return rec
+
+            imported_records = list(await asyncio.gather(*[_audit_one(s) for s in specs]))
+            all_plots = self._repo.list_plots(tenant_uid, target_bid)
+            self._repo.update_batch(
+                tenant_uid,
+                target_bid,
+                {
+                    "status": "READY",
+                    "completed_plots": len(all_plots),
+                    "total_plots": len(all_plots),
+                    "kpis": compute_batch_kpis(all_plots),
+                    "integrity_issues": detect_batch_integrity_issues(all_plots),
+                    "completed_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                },
+            )
+            green_c = sum(1 for p in imported_records if effective_plot_verdict(p) == "GREEN")
+            amber_c = sum(1 for p in imported_records if effective_plot_verdict(p) == "AMBER")
+            red_c = sum(1 for p in imported_records if effective_plot_verdict(p) == "RED")
+            matched_plots = [_summarize_plot_for_response(p) for p in imported_records[:10]]
+            import_summary = AtlasImportSummary(
+                batch_id=target_bid,
+                group_name=target_label,
+                imported_count=len(imported_records),
+                rejected_count=rejected_count,
+                green_count=green_c,
+                amber_count=amber_c,
+                red_count=red_c,
+                plots=matched_plots,
+            )
+            ui_actions.extend(
+                [
+                    {
+                        "type": "SWITCH_GROUP",
+                        "payload": {"batch_id": target_bid, "label": target_label, "refresh_list": True},
+                    },
+                    {"type": "SWITCH_VIEW", "payload": {"view": "map"}},
+                ]
+            )
+            suggestions = ["Filter flagged plots", "Check yield headroom", "Run forest sweep"]
+            reply_text = {
+                "en": (
+                    f"Imported **{len(imported_records)}** plot(s) into **{target_label}** "
+                    f"({green_c} Ready, {amber_c} Review, {red_c} Not ready"
+                    + (f", {rejected_count} rejected" if rejected_count else "")
+                    + ")."
+                ),
+                "si": (
+                    f"**{target_label}** වෙත ඉඩම් **{len(imported_records)}** ක් ආයාත කරන ලදී "
+                    f"({green_c} සූදානම්, {amber_c} සමාලෝචනය, {red_c} සූදානම් නැත)."
+                ),
+                "ta": (
+                    f"**{target_label}** குழுவில் **{len(imported_records)}** நிலங்கள் இறக்குமதி செய்யப்பட்டன "
+                    f"({green_c} தயார், {amber_c} மதிப்பாய்வு, {red_c} தயாரில்லை)."
+                ),
+            }[language]
+
+        confirmed_card = AtlasConfirmationCard(
+            confirmation_id=confirmation_id,
+            action_type=action_type,  # type: ignore[arg-type]
+            title=str(card_data.get("title") or "Confirmed"),
+            summary=str(card_data.get("summary") or ""),
+            details=list(card_data.get("details") or []),
+            destructive=bool(card_data.get("destructive")),
+            status="confirmed",
+            batch_id=str(batch_id) if batch_id else None,
+            payload=redact_pii(payload),
+        )
+        step = TraceStep(
+            step_id=f"ATLAS_CONFIRMED_{action_type.upper()}",
+            level=2,
+            agent="atlas_action_agent",
+            tool=action_type,
+            status="ok",
+            title="Execute Confirmed Action",
+            summary=redact_pii_in_text(reply_text),
+            latency_ms=_elapsed_ms(started),
+            details={"confirmation_id": confirmation_id},
+        )
+        safe_actions = [AtlasUiAction(**item) for item in sanitize_ui_actions(ui_actions)]
+        return AtlasAssistResponse(
+            reply_text=sanitize_reply_text(reply_text),
+            transcript=transcript,
+            language=language,
+            detected_language=detected_dialect,
+            suggestions=[s for s in (sanitize_reply_text(x) for x in suggestions[:3]) if s],
+            ui_actions=safe_actions,
+            tools_called=[action_type],
+            tool_trace=pre_steps + [step],
+            matched_plots=redact_pii(matched_plots),
+            confirmation_card=confirmed_card,
+            import_summary=import_summary,
+        )
 
     def _build_adk_tools(self) -> dict[str, FunctionTool]:
         """Register the exact 8 allowed tools as Google ADK FunctionTools."""
@@ -1795,6 +2491,23 @@ class AtlasAgentService:
                 "Attached document extraction (RAM-only, PII-masked): "
                 + json.dumps(run_ctx.intake.model_dump(mode="json"), ensure_ascii=False)
             )
+        if run_ctx.attachments:
+            manifest = [
+                {
+                    "index": att.index,
+                    "filename": att.filename,
+                    "kind": att.kind,
+                    "content_type": att.content_type,
+                    "size_kb": round(len(att.data_bytes or b"") / 1024.0, 1),
+                    "has_exif_gps": att.exif_gps is not None,
+                }
+                for att in run_ctx.attachments
+            ]
+            prompt_sections.append(
+                "Attached files in RAM (call read_attachments() for photos/PDFs, "
+                "or import_plots_from_files(target, name) for CSV/GeoJSON/KML): "
+                + json.dumps(redact_pii(manifest), ensure_ascii=False)
+            )
         if run_ctx.action_results:
             prompt_sections.append(
                 "Browser client action results: "
@@ -1904,8 +2617,10 @@ class AtlasAgentService:
         attachment_bytes: bytes | None = None,
         attachment_mime: str | None = None,
         attachment_kind: Literal["document", "audio"] | None = None,
+        attachments: list[AtlasAttachment] | None = None,
+        confirmation_action: dict[str, Any] | None = None,
     ) -> AtlasAssistResponse:
-        """Execute embedded assistant request through audio transcription, hard-block gates, and ADK session."""
+        """Run assistant turn with audio transcription, confirmations, hard blocks, and ADK session."""
         safe_lang: LanguageCode = language if language in ("en", "si", "ta") else "en"
         clean_msg = redact_pii_in_text((message or "").strip())
         safe_history = _sanitize_history(history)
@@ -1914,226 +2629,279 @@ class AtlasAgentService:
         pre_steps: list[TraceStep] = []
         audio_detected_lang: str | None = None
 
-        # 0. Dedicated RAM-only audio transcription (kept separate from deed OCR)
-        if attachment_kind == "audio" and attachment_bytes is not None and attachment_mime:
-            audio_started = time.perf_counter()
-            audio_payload = attachment_bytes
-            audio_mime = attachment_mime
-            attachment_bytes = None
-            attachment_mime = None
-            try:
-                transcription = await self._ai_gateway.transcribe_audio(
-                    audio_payload,
-                    audio_mime,
-                    language=safe_lang,
+        normalized_attachments: list[AtlasAttachment] = list(attachments or [])
+        if attachment_bytes is not None and attachment_mime and attachment_kind:
+            normalized_attachments.append(
+                AtlasAttachment(
+                    index=len(normalized_attachments),
+                    filename="voice-note" if attachment_kind == "audio" else "attachment",
+                    content_type=attachment_mime,
+                    kind=attachment_kind,
+                    data_bytes=attachment_bytes,
                 )
-            finally:
-                del audio_payload
+            )
+        attachment_bytes = None
+        attachment_mime = None
 
-            if transcription.degraded:
-                pre_steps.append(
-                    TraceStep(
-                        step_id="ATLAS_TRANSCRIBE_AUDIO",
-                        level=1,
-                        agent="atlas_action_agent",
-                        tool="transcribe_audio",
-                        status="degraded",
-                        title="RAM-Only Voice Transcription",
-                        summary=redact_pii_in_text(
-                            transcription.degraded_reason or "Voice transcription unavailable."
-                        ),
-                        latency_ms=_elapsed_ms(audio_started),
-                        details={"mime_type": audio_mime},
-                    )
-                )
-                if not clean_msg:
-                    return AtlasAssistResponse(
-                        reply_text=sanitize_reply_text(
-                            _localized_voice_degraded_reply(safe_lang, transcription.degraded_reason)
-                        ),
-                        transcript=None,
+        try:
+            # Populate EXIF GPS deterministically in RAM for image attachments
+            for att in normalized_attachments:
+                if att.kind == "document" and att.data_bytes and att.content_type.startswith("image/"):
+                    att.exif_gps = extract_exif_gps(att.data_bytes)
+
+            # 0. Dedicated RAM-only audio transcription (kept separate from deed/multimodal OCR)
+            audio_attachments = [a for a in normalized_attachments if a.kind == "audio" and a.data_bytes]
+            non_audio_attachments = [a for a in normalized_attachments if a.kind != "audio"]
+            for audio_att in audio_attachments:
+                audio_started = time.perf_counter()
+                audio_payload = audio_att.data_bytes or b""
+                audio_mime = audio_att.content_type
+                audio_att.wipe()
+                try:
+                    transcription = await self._ai_gateway.transcribe_audio(
+                        audio_payload,
+                        audio_mime,
                         language=safe_lang,
-                        detected_language=safe_lang,
-                        blocked=False,
-                        refused_off_topic=False,
-                        citations=[],
-                        ui_actions=[],
-                        tools_called=[],
-                        tool_trace=pre_steps,
-                        degraded=True,
-                        used_fallback=True,
                     )
-            else:
-                transcript = sanitize_reply_text(transcription.transcript)
-                audio_detected_lang = transcription.detected_language
-                clean_msg = f"{clean_msg}\n{transcript}".strip() if clean_msg else transcript
-                pre_steps.append(
-                    TraceStep(
-                        step_id="ATLAS_TRANSCRIBE_AUDIO",
-                        level=1,
-                        agent="atlas_action_agent",
-                        tool="transcribe_audio",
-                        status="ok",
-                        title="RAM-Only Voice Transcription",
-                        summary=f"Transcribed speech in RAM (language={audio_detected_lang}).",
-                        latency_ms=_elapsed_ms(audio_started),
-                        details={"detected_language": audio_detected_lang},
+                finally:
+                    del audio_payload
+
+                if transcription.degraded:
+                    pre_steps.append(
+                        TraceStep(
+                            step_id="ATLAS_TRANSCRIBE_AUDIO",
+                            level=1,
+                            agent="atlas_action_agent",
+                            tool="transcribe_audio",
+                            status="degraded",
+                            title="RAM-Only Voice Transcription",
+                            summary=redact_pii_in_text(
+                                transcription.degraded_reason or "Voice transcription unavailable."
+                            ),
+                            latency_ms=_elapsed_ms(audio_started),
+                            details={"mime_type": audio_mime},
+                        )
                     )
+                    if not clean_msg and not non_audio_attachments:
+                        return AtlasAssistResponse(
+                            reply_text=sanitize_reply_text(
+                                _localized_voice_degraded_reply(safe_lang, transcription.degraded_reason)
+                            ),
+                            transcript=None,
+                            language=safe_lang,
+                            detected_language=safe_lang,
+                            blocked=False,
+                            refused_off_topic=False,
+                            citations=[],
+                            ui_actions=[],
+                            tools_called=[],
+                            tool_trace=pre_steps,
+                            degraded=True,
+                            used_fallback=True,
+                        )
+                else:
+                    piece = sanitize_reply_text(transcription.transcript)
+                    transcript = f"{transcript} {piece}".strip() if transcript else piece
+                    audio_detected_lang = transcription.detected_language
+                    clean_msg = f"{clean_msg}\n{piece}".strip() if clean_msg else piece
+                    pre_steps.append(
+                        TraceStep(
+                            step_id="ATLAS_TRANSCRIBE_AUDIO",
+                            level=1,
+                            agent="atlas_action_agent",
+                            tool="transcribe_audio",
+                            status="ok",
+                            title="RAM-Only Voice Transcription",
+                            summary=f"Transcribed speech in RAM (language={audio_detected_lang}).",
+                            latency_ms=_elapsed_ms(audio_started),
+                            details={"detected_language": audio_detected_lang},
+                        )
+                    )
+
+            detected = detect_input_dialect(clean_msg, safe_lang)
+            if audio_detected_lang in {"si", "ta", "singlish", "tanglish"} and detected == safe_lang:
+                detected = audio_detected_lang
+            reply_lang: LanguageCode = resolve_reply_language(detected, safe_lang)
+
+            has_attachments = len(non_audio_attachments) > 0
+            safe_screen_ctx = redact_pii(dict(screen_context or {}))
+
+            # Apply returned GPS action_results into ephemeral screen_context so audit tools see them
+            for res_item in safe_action_results:
+                if not isinstance(res_item, dict):
+                    continue
+                if str(res_item.get("type") or "").upper() == "CAPTURE_GPS" and res_item.get("ok"):
+                    data = res_item.get("data")
+                    if isinstance(data, dict):
+                        lat_val = data.get("lat")
+                        lon_val = data.get("lon")
+                        if (
+                            isinstance(lat_val, (int, float))
+                            and not isinstance(lat_val, bool)
+                            and isinstance(lon_val, (int, float))
+                            and not isinstance(lon_val, bool)
+                        ):
+                            safe_screen_ctx["geometry"] = {
+                                "type": "Point",
+                                "coordinates": [round(float(lon_val), 6), round(float(lat_val), 6)],
+                            }
+                            safe_screen_ctx["geometry_type"] = "Point"
+                            safe_screen_ctx["center"] = {
+                                "lat": round(float(lat_val), 6),
+                                "lon": round(float(lon_val), 6),
+                            }
+                            acc_val = data.get("accuracy_m")
+                            if isinstance(acc_val, (int, float)) and not isinstance(acc_val, bool):
+                                safe_screen_ctx["gps_accuracy_m"] = float(acc_val)
+
+            # 0b. Handle explicit Yes/No confirmation card click or spoken/typed confirmation
+            if active_tab == "watch" and tenant_uid:
+                conf_id: str | None = None
+                conf_decision: Literal["yes", "no"] | None = None
+                fallback_card: dict[str, Any] | None = None
+                if isinstance(confirmation_action, dict) and confirmation_action.get("confirmation_id"):
+                    raw_dec = str(confirmation_action.get("decision") or "").strip().lower()
+                    if raw_dec in ("yes", "no"):
+                        conf_id = str(confirmation_action.get("confirmation_id"))
+                        conf_decision = raw_dec  # type: ignore[assignment]
+                        if isinstance(confirmation_action.get("card"), dict):
+                            fallback_card = confirmation_action["card"]
+                elif not has_attachments:
+                    pending_conf = safe_screen_ctx.get("pending_confirmation")
+                    if isinstance(pending_conf, dict) and pending_conf.get("confirmation_id"):
+                        spoken_dec = parse_confirmation_decision(clean_msg)
+                        if spoken_dec is not None:
+                            conf_id = str(pending_conf.get("confirmation_id"))
+                            conf_decision = spoken_dec
+                            fallback_card = pending_conf
+
+                if conf_id and conf_decision:
+                    return await self._execute_confirmed_mutation(
+                        tenant_uid=tenant_uid,
+                        decision=conf_decision,
+                        confirmation_id=conf_id,
+                        fallback_card=fallback_card,
+                        language=reply_lang,
+                        pre_steps=pre_steps,
+                        detected_dialect=detected,
+                        transcript=transcript,
+                    )
+
+            # 1. Server-enforced hard blocks (never invent GPS, never soften verdict, never sign-off/export)
+            hard_block = check_hard_blocked_request(
+                clean_msg,
+                language=reply_lang,
+                assistant_name=self._settings.assistant_name,
+            )
+            if hard_block.blocked:
+                block_reply = hard_block.reason or ""
+                block_suggestions: list[str] = []
+                if hard_block.block_code == "BLOCK_SIGNOFF_EXPORT":
+                    if reply_lang == "si":
+                        block_suggestions = ["Export for EU (TRACES) විවෘත කරන්න"]
+                    elif reply_lang == "ta":
+                        block_suggestions = ["Export for EU (TRACES) திறக்கவும்"]
+                    else:
+                        block_suggestions = ["Open Export for EU (TRACES)"]
+                elif (
+                    hard_block.block_code == "BLOCK_VERDICT_SOFTENING"
+                    and active_tab == "watch"
+                    and tenant_uid
+                ):
+                    ref = extract_plot_ref(clean_msg)
+                    if ref:
+                        bid_raw = safe_screen_ctx.get("batch_id")
+                        bid = str(bid_raw).strip() if isinstance(bid_raw, str) and bid_raw.strip() else None
+                        try:
+                            _, plots, _ = build_compact_group_snapshot(self._repo, tenant_uid, bid)
+                            found = fuzzy_find_plot(plots, ref)
+                            if found is not None:
+                                verdict_str = effective_plot_verdict(found)
+                                exp = str(found.get("explanation") or found.get("ui_label") or "").strip()
+                                block_reply = (
+                                    f"{block_reply} {found.get('plot_ref')} is {verdict_str}"
+                                    + (f": {exp}" if exp else ".")
+                                )
+                        except BatchNotFoundError:
+                            pass
+
+                return AtlasAssistResponse(
+                    reply_text=sanitize_reply_text(block_reply),
+                    transcript=transcript,
+                    language=reply_lang,
+                    detected_language=detected,
+                    blocked=True,
+                    block_code=hard_block.block_code,
+                    refused_off_topic=False,
+                    suggestions=block_suggestions,
+                    citations=[],
+                    ui_actions=[],
+                    pending_client_actions=[],
+                    tools_called=[],
+                    tool_trace=pre_steps,
                 )
 
-        detected = detect_input_dialect(clean_msg, safe_lang)
-        if audio_detected_lang in {"si", "ta", "singlish", "tanglish"} and detected == safe_lang:
-            detected = audio_detected_lang
-        reply_lang: LanguageCode = resolve_reply_language(detected, safe_lang)
-
-        has_document = bool(attachment_kind == "document" and attachment_bytes and attachment_mime)
-        safe_screen_ctx = redact_pii(dict(screen_context or {}))
-
-        # Apply returned GPS action_results into ephemeral screen_context so audit tools see them
-        for res_item in safe_action_results:
-            if not isinstance(res_item, dict):
-                continue
-            if str(res_item.get("type") or "").upper() == "CAPTURE_GPS" and res_item.get("ok"):
-                data = res_item.get("data")
-                if isinstance(data, dict):
-                    lat_val = data.get("lat")
-                    lon_val = data.get("lon")
-                    if (
-                        isinstance(lat_val, (int, float))
-                        and not isinstance(lat_val, bool)
-                        and isinstance(lon_val, (int, float))
-                        and not isinstance(lon_val, bool)
-                    ):
-                        safe_screen_ctx["geometry"] = {
-                            "type": "Point",
-                            "coordinates": [round(float(lon_val), 6), round(float(lat_val), 6)],
-                        }
-                        safe_screen_ctx["geometry_type"] = "Point"
-                        safe_screen_ctx["center"] = {"lat": round(float(lat_val), 6), "lon": round(float(lon_val), 6)}
-                        if isinstance(data.get("accuracy_m"), (int, float)):
-                            safe_screen_ctx["gps_accuracy_m"] = float(data["accuracy_m"])
-
-        # 1. Server-enforced hard blocks (never invent GPS, never soften verdict, never sign-off/export)
-        hard_block = check_hard_blocked_request(
-            clean_msg,
-            language=reply_lang,
-            assistant_name=self._settings.assistant_name,
-        )
-        if hard_block.blocked:
-            attachment_bytes = None
-            attachment_mime = None
-            block_reply = hard_block.reason or ""
-            block_suggestions: list[str] = []
-            if hard_block.block_code == "BLOCK_SIGNOFF_EXPORT":
-                if reply_lang == "si":
-                    block_suggestions = ["Export for EU (TRACES) විවෘත කරන්න"]
-                elif reply_lang == "ta":
-                    block_suggestions = ["Export for EU (TRACES) திறக்கவும்"]
-                else:
-                    block_suggestions = ["Open Export for EU (TRACES)"]
-            elif (
-                hard_block.block_code == "BLOCK_VERDICT_SOFTENING"
-                and active_tab == "watch"
-                and tenant_uid
-            ):
-                ref = extract_plot_ref(clean_msg)
-                if ref:
-                    bid_raw = safe_screen_ctx.get("batch_id")
-                    bid = str(bid_raw).strip() if isinstance(bid_raw, str) and bid_raw.strip() else None
-                    try:
-                        _, plots, _ = build_compact_group_snapshot(self._repo, tenant_uid, bid)
-                        found = fuzzy_find_plot(plots, ref)
-                        if found is not None:
-                            verdict_str = effective_plot_verdict(found)
-                            exp = str(found.get("explanation") or found.get("ui_label") or "").strip()
-                            block_reply = (
-                                f"{block_reply} {found.get('plot_ref')} is {verdict_str}"
-                                + (f": {exp}" if exp else ".")
-                            )
-                    except BatchNotFoundError:
-                        pass
-
-            return AtlasAssistResponse(
-                reply_text=sanitize_reply_text(block_reply),
-                transcript=transcript,
+            # 2. Off-topic guardrail
+            off_topic = check_off_topic_request(
+                clean_msg,
                 language=reply_lang,
-                detected_language=detected,
-                blocked=True,
-                block_code=hard_block.block_code,
-                refused_off_topic=False,
-                suggestions=block_suggestions,
-                citations=[],
-                ui_actions=[],
-                pending_client_actions=[],
-                tools_called=[],
-                tool_trace=pre_steps,
+                assistant_name=self._settings.assistant_name,
+                has_attachment=has_attachments,
+                has_history=bool(safe_history),
             )
+            if off_topic.refused_off_topic:
+                return AtlasAssistResponse(
+                    reply_text=sanitize_reply_text(off_topic.reason or ""),
+                    transcript=transcript,
+                    language=reply_lang,
+                    detected_language=detected,
+                    blocked=False,
+                    refused_off_topic=True,
+                    suggestions=[],
+                    citations=[],
+                    ui_actions=[],
+                    pending_client_actions=[],
+                    tools_called=[],
+                    tool_trace=pre_steps,
+                )
 
-        # 2. Off-topic guardrail
-        off_topic = check_off_topic_request(
-            clean_msg,
-            language=reply_lang,
-            assistant_name=self._settings.assistant_name,
-            has_attachment=has_document,
-            has_history=bool(safe_history),
-        )
-        if off_topic.refused_off_topic:
-            attachment_bytes = None
-            attachment_mime = None
-            return AtlasAssistResponse(
-                reply_text=sanitize_reply_text(off_topic.reason or ""),
-                transcript=transcript,
+            legacy_doc = (
+                non_audio_attachments[0]
+                if len(non_audio_attachments) == 1 and non_audio_attachments[0].kind == "document"
+                else None
+            )
+            run_ctx = _AtlasRunContext(
+                message=clean_msg,
+                active_tab=active_tab,
                 language=reply_lang,
-                detected_language=detected,
-                blocked=False,
-                refused_off_topic=True,
-                suggestions=[],
-                citations=[],
-                ui_actions=[],
-                pending_client_actions=[],
-                tools_called=[],
-                tool_trace=pre_steps,
+                detected_dialect=detected,
+                screen_context=safe_screen_ctx,
+                tenant_uid=tenant_uid,
+                history=safe_history,
+                action_results=safe_action_results,
+                transcript=transcript,
+                attachment_bytes=legacy_doc.data_bytes if legacy_doc else None,
+                attachment_mime=legacy_doc.content_type if legacy_doc else None,
+                attachment_kind="document" if legacy_doc else None,
+                attachments=non_audio_attachments,
             )
 
-        run_ctx = _AtlasRunContext(
-            message=clean_msg,
-            active_tab=active_tab,
-            language=reply_lang,
-            detected_dialect=detected,
-            screen_context=safe_screen_ctx,
-            tenant_uid=tenant_uid,
-            history=safe_history,
-            action_results=safe_action_results,
-            transcript=transcript,
-            attachment_bytes=attachment_bytes if has_document else None,
-            attachment_mime=attachment_mime if has_document else None,
-            attachment_kind="document" if has_document else None,
-        )
+            # Tenant-scoped batch validation & compact group snapshot for Watch tab
+            active_batch: dict[str, Any] | None = None
+            active_plots: list[dict[str, Any]] = []
+            group_snapshot = ""
+            if active_tab == "watch":
+                batch_id_raw = safe_screen_ctx.get("batch_id")
+                batch_id = str(batch_id_raw).strip() if isinstance(batch_id_raw, str) and batch_id_raw.strip() else None
+                active_batch, active_plots, group_snapshot = build_compact_group_snapshot(
+                    self._repo,
+                    tenant_uid,
+                    batch_id,
+                )
 
-        # Tenant-scoped batch validation & compact group snapshot for Watch tab
-        active_batch: dict[str, Any] | None = None
-        active_plots: list[dict[str, Any]] = []
-        group_snapshot = ""
-        if active_tab == "watch":
-            batch_id_raw = safe_screen_ctx.get("batch_id")
-            batch_id = str(batch_id_raw).strip() if isinstance(batch_id_raw, str) and batch_id_raw.strip() else None
-            active_batch, active_plots, group_snapshot = build_compact_group_snapshot(
-                self._repo,
-                tenant_uid,
-                batch_id,
-            )
+            adk_model, is_injected_double = self._resolve_adk_llm()
 
-        adk_model, is_injected_double = self._resolve_adk_llm()
-
-        if adk_model is not None:
-            try:
-                if (
-                    run_ctx.attachment_kind == "document"
-                    and run_ctx.attachment_bytes is not None
-                    and run_ctx.attachment_mime
-                ):
-                    await self._tool_parse_attached_document(run_ctx)
-
+            if adk_model is not None:
                 await self._run_adk_llm_agent(
                     run_ctx=run_ctx,
                     adk_model=adk_model,
@@ -2142,26 +2910,21 @@ class AtlasAgentService:
                     active_plots=active_plots,
                     group_snapshot=group_snapshot,
                 )
-            finally:
-                run_ctx.attachment_bytes = None
-                run_ctx.attachment_mime = None
-        else:
-            agent = _AtlasActionAgent(
-                name="atlas_action_agent",
-                description="Embedded compliance action agent with 8 ADK FunctionTools.",
-                service=self,
-                run_ctx=run_ctx,
-            )
-            session_service = InMemorySessionService()
-            runner = Runner(
-                app_name=self._settings.app_name,
-                node=agent,
-                session_service=session_service,
-                auto_create_session=True,
-            )
-            session_id = f"atlas_{uuid4().hex[:12]}"
-
-            try:
+            else:
+                agent = _AtlasActionAgent(
+                    name="atlas_action_agent",
+                    description="Embedded compliance action agent with 8 ADK FunctionTools.",
+                    service=self,
+                    run_ctx=run_ctx,
+                )
+                session_service = InMemorySessionService()
+                runner = Runner(
+                    app_name=self._settings.app_name,
+                    agent=agent,
+                    session_service=session_service,
+                    auto_create_session=True,
+                )
+                session_id = f"atlas_{uuid4().hex[:12]}"
                 async for _event in runner.run_async(
                     user_id=tenant_uid or "tab1_user",
                     session_id=session_id,
@@ -2171,48 +2934,57 @@ class AtlasAgentService:
                     ),
                 ):
                     pass
-            finally:
-                run_ctx.attachment_bytes = None
-                run_ctx.attachment_mime = None
 
-        safe_actions = [
-            AtlasUiAction(**item)
-            for item in sanitize_ui_actions(run_ctx.raw_actions)
-        ]
-        safe_pending = [
-            AtlasPendingClientAction(
-                action_id=str(item.get("action_id") or f"act_{idx}"),
-                type=item["type"],
-                payload=item["payload"],
+            safe_actions = [
+                AtlasUiAction(**item)
+                for item in sanitize_ui_actions(run_ctx.raw_actions)
+            ]
+            safe_pending = [
+                AtlasPendingClientAction(
+                    action_id=str(item.get("action_id") or f"act_{idx}"),
+                    type=item["type"],
+                    payload=item["payload"],
+                )
+                for idx, item in enumerate(sanitize_ui_actions(run_ctx.pending_client_actions))
+            ]
+            safe_suggestions = [
+                s for s in (sanitize_reply_text(raw) for raw in run_ctx.suggestions[:3]) if s
+            ]
+
+            return AtlasAssistResponse(
+                reply_text=sanitize_reply_text(run_ctx.reply_text),
+                transcript=transcript,
+                language=reply_lang,
+                detected_language=(
+                    run_ctx.attachment_readings.detected_language
+                    if run_ctx.attachment_readings
+                    else (run_ctx.intake.detected_language if run_ctx.intake else run_ctx.detected_dialect)
+                ),
+                blocked=False,
+                block_code=None,
+                refused_off_topic=False,
+                suggestions=safe_suggestions,
+                citations=redact_pii(run_ctx.citations),
+                ui_actions=safe_actions,
+                pending_client_actions=safe_pending,
+                tools_called=list(run_ctx.tools_called),
+                tool_trace=pre_steps + list(run_ctx.tool_trace),
+                matched_plots=redact_pii(run_ctx.matched_plots),
+                intake=run_ctx.intake,
+                audit_result=run_ctx.audit_result,
+                fix_card=run_ctx.fix_card,
+                rc123_checklist=run_ctx.rc123_checklist,
+                watchdog_result=redact_pii(run_ctx.watchdog_result) if run_ctx.watchdog_result else None,
+                confirmation_card=run_ctx.confirmation_card,
+                import_preview=run_ctx.import_preview,
+                import_summary=run_ctx.import_summary,
+                draft_plots_review=run_ctx.draft_plots_review,
+                proposed_pin=run_ctx.proposed_pin,
+                attachment_readings=run_ctx.attachment_readings,
+                degraded=run_ctx.degraded or any(step.status == "degraded" for step in pre_steps),
+                used_fallback=run_ctx.used_fallback,
             )
-            for idx, item in enumerate(sanitize_ui_actions(run_ctx.pending_client_actions))
-        ]
-        safe_suggestions = [
-            s for s in (sanitize_reply_text(raw) for raw in run_ctx.suggestions[:3]) if s
-        ]
-
-        return AtlasAssistResponse(
-            reply_text=sanitize_reply_text(run_ctx.reply_text),
-            transcript=transcript,
-            language=reply_lang,
-            detected_language=(
-                run_ctx.intake.detected_language if run_ctx.intake else run_ctx.detected_dialect
-            ),
-            blocked=False,
-            block_code=None,
-            refused_off_topic=False,
-            suggestions=safe_suggestions,
-            citations=redact_pii(run_ctx.citations),
-            ui_actions=safe_actions,
-            pending_client_actions=safe_pending,
-            tools_called=list(run_ctx.tools_called),
-            tool_trace=pre_steps + list(run_ctx.tool_trace),
-            matched_plots=redact_pii(run_ctx.matched_plots),
-            intake=run_ctx.intake,
-            audit_result=run_ctx.audit_result,
-            fix_card=run_ctx.fix_card,
-            rc123_checklist=run_ctx.rc123_checklist,
-            watchdog_result=redact_pii(run_ctx.watchdog_result) if run_ctx.watchdog_result else None,
-            degraded=run_ctx.degraded or any(step.status == "degraded" for step in pre_steps),
-            used_fallback=run_ctx.used_fallback,
-        )
+        finally:
+            for att in normalized_attachments:
+                att.wipe()
+            normalized_attachments.clear()

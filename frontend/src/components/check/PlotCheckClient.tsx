@@ -72,6 +72,7 @@ import { BRAND } from "@/config/brand";
 import {
   ApiError,
   auditPlotStream,
+  type AtlasProposedPin,
   type AtlasUiAction,
   type DocumentIntakeResult,
   fetchNearbyReserves,
@@ -82,15 +83,18 @@ import {
   type ReserveFeatureCollection,
   searchGnDivisions,
   type TraceStep,
+  validatePlotGeometry,
 } from "@/lib/api";
 import {
   buildPointGeometry,
+  buildPolygonGeometry,
   estimatePolygonAreaHa,
   getGeometryCenter,
   parseUploadedMapFile,
   roundCoord6,
   searchOfflineVillages,
 } from "@/lib/geo";
+import { getSpeechRecognitionLang } from "@/lib/atlasFormatting";
 import {
   captureBestGpsReading,
   type ClientActionRegistry,
@@ -189,6 +193,11 @@ export default function PlotCheckClient() {
   const [checkCompletedCount, setCheckCompletedCount] = useState(0);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [auditResult, setAuditResult] = useState<PlotAuditResult | null>(null);
+  const [proposedPin, setProposedPin] = useState<AtlasProposedPin | null>(null);
+  const [walkMode, setWalkMode] = useState(false);
+  const [walkCorners, setWalkCorners] = useState<[number, number][]>([]);
+  const [walkBusy, setWalkBusy] = useState(false);
+  const [walkVoiceActive, setWalkVoiceActive] = useState(false);
 
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [assistantOrbState, setAssistantOrbState] =
@@ -206,6 +215,7 @@ export default function PlotCheckClient() {
   const isSyncingRef = useRef(false);
   const glowTimerRef = useRef<number | null>(null);
   const screenContextRef = useRef<Record<string, unknown>>({});
+  const walkRecRef = useRef<{ stop: () => void; abort: () => void } | null>(null);
 
   const wzSheet = useBottomSheet({
     panelRef: wzPanelRef,
@@ -294,6 +304,16 @@ export default function PlotCheckClient() {
 
   useEffect(() => {
     void loadReservesForCoord(6.58, 80.12);
+    return () => {
+      if (walkRecRef.current) {
+        try {
+          walkRecRef.current.abort();
+        } catch {
+          // Ignore stop errors on unmount.
+        }
+        walkRecRef.current = null;
+      }
+    };
   }, [loadReservesForCoord]);
 
   function triggerMapFocus(lat: number, lon: number, zoom = 15) {
@@ -509,6 +529,181 @@ export default function PlotCheckClient() {
     if (typeof window !== "undefined" && window.innerWidth <= 760) {
       wzSheet.set(0);
     }
+  }
+
+  function handleConfirmProposedPin(pin: AtlasProposedPin) {
+    const geom = buildPointGeometry(pin.lon, pin.lat);
+    setGeometry(geom);
+    setActiveWay("pin");
+    setGpsAccuracyMeters(null);
+    setPlotHowText("Confirmed from photo");
+    setLatInput(pin.lat.toFixed(6));
+    setLonInput(pin.lon.toFixed(6));
+    setProposedPin(null);
+    triggerMapFocus(pin.lat, pin.lon, 15);
+    void loadReservesForCoord(pin.lat, pin.lon);
+    showToast("Photo location confirmed", "check-circle");
+  }
+
+  function stopWalkVoiceListener() {
+    if (walkRecRef.current) {
+      try {
+        walkRecRef.current.abort();
+      } catch {
+        // Ignore stop errors.
+      }
+      walkRecRef.current = null;
+    }
+    setWalkVoiceActive(false);
+  }
+
+  async function handleAddWalkCorner() {
+    if (walkBusy) return;
+    setWalkBusy(true);
+    setMapError(null);
+    try {
+      const reading = await captureBestGpsReading(20, 5500);
+      setWalkCorners((prev) => [...prev, [reading.lat, reading.lon]]);
+      triggerMapFocus(reading.lat, reading.lon, 17);
+      showToast(
+        `Corner recorded (about ${reading.accuracy_m} m)`,
+        "check-circle",
+      );
+    } catch (err) {
+      setMapError(err instanceof Error ? err.message : messages.check.gpsDenied);
+    } finally {
+      setWalkBusy(false);
+    }
+  }
+
+  function toggleWalkVoiceListener() {
+    if (walkVoiceActive) {
+      stopWalkVoiceListener();
+      return;
+    }
+    if (typeof window === "undefined") return;
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript?: string }>> }) => void) | null;
+        onerror: (() => void) | null;
+        onend: (() => void) | null;
+        start: () => void;
+        stop: () => void;
+        abort: () => void;
+      };
+    };
+    const Ctor = win.SpeechRecognition ?? win.webkitSpeechRecognition;
+    if (!Ctor) {
+      showToast("Voice corner trigger is not supported in this browser.", "info");
+      return;
+    }
+    try {
+      const rec = new Ctor();
+      rec.lang = getSpeechRecognitionLang(lang);
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.onresult = (ev) => {
+        const last = ev.results[ev.results.length - 1];
+        const spoken = String(last?.[0]?.transcript || "").toLowerCase();
+        if (
+          spoken.includes("next") ||
+          spoken.includes("corner") ||
+          spoken.includes("add") ||
+          spoken.includes("ඊළඟ") ||
+          spoken.includes("அடுத்த")
+        ) {
+          void handleAddWalkCorner();
+        }
+      };
+      rec.onerror = () => {
+        setWalkVoiceActive(false);
+      };
+      rec.onend = () => {
+        setWalkVoiceActive(false);
+      };
+      walkRecRef.current = rec;
+      rec.start();
+      setWalkVoiceActive(true);
+    } catch {
+      setWalkVoiceActive(false);
+    }
+  }
+
+  async function handleFinishBoundaryWalk() {
+    if (walkCorners.length < 3 || walkBusy) return;
+    setWalkBusy(true);
+    stopWalkVoiceListener();
+    const ringLonLat = walkCorners.map(([lat, lon]) => [lon, lat]);
+    const rawPoly = buildPolygonGeometry([ringLonLat]);
+    try {
+      let finalGeom: GeoJsonGeometry = rawPoly;
+      let areaHa = estimatePolygonAreaHa(rawPoly);
+      if (!isOffline) {
+        try {
+          const validated = await validatePlotGeometry(rawPoly);
+          if (!validated.valid) {
+            const errMsg =
+              validated.errors?.map((e) => e.message).join(" ").trim() ||
+              messages.check.mapParseError;
+            setMapError(errMsg);
+            return;
+          }
+          if (validated.normalized_geometry) {
+            finalGeom = validated.normalized_geometry;
+          }
+          if (validated.area_ha !== null && validated.area_ha > 0) {
+            areaHa = validated.area_ha;
+          }
+        } catch (err) {
+          if (err instanceof ApiError) {
+            setMapError(err.detail);
+            return;
+          }
+          // Fallback to client geodesic estimate only when unreachable/offline.
+        }
+      }
+      setGeometry(finalGeom);
+      setActiveWay("draw");
+      setGpsAccuracyMeters(null);
+      if (areaHa !== null) {
+        setAreaInput(areaHa.toFixed(2));
+      }
+      setPlotHowText(`GPS boundary walk (${walkCorners.length} corners)`);
+      const center = getGeometryCenter(finalGeom);
+      setLatInput(center.lat.toFixed(6));
+      setLonInput(center.lon.toFixed(6));
+      void loadReservesForCoord(center.lat, center.lon);
+      setWalkMode(false);
+      setWalkCorners([]);
+      showToast(
+        areaHa !== null
+          ? `Polygon closed: ${areaHa.toFixed(2)} ha`
+          : "Polygon closed",
+        "check-circle",
+      );
+    } finally {
+      setWalkBusy(false);
+    }
+  }
+
+  function handleCancelBoundaryWalk() {
+    stopWalkVoiceListener();
+    setWalkMode(false);
+    setWalkCorners([]);
   }
 
   function handleClearMap() {
@@ -838,6 +1033,32 @@ export default function PlotCheckClient() {
         handleResetPaperFields();
       } else if (action.type === "CHECK_ANOTHER_PLOT") {
         handleCheckAnother();
+      } else if (action.type === "PROPOSE_PIN") {
+        const pLat = Number(action.payload.lat);
+        const pLon = Number(action.payload.lon);
+        if (Number.isFinite(pLat) && Number.isFinite(pLon)) {
+          setProposedPin({
+            lat: roundCoord6(pLat),
+            lon: roundCoord6(pLon),
+            source: String(action.payload.source || "exif"),
+            source_file:
+              typeof action.payload.source_file === "string"
+                ? action.payload.source_file
+                : null,
+            label: String(action.payload.label || "From your photo, please confirm"),
+            confirmed: false,
+          });
+          triggerMapFocus(pLat, pLon, 15);
+          void loadReservesForCoord(pLat, pLon);
+        }
+      } else if (action.type === "START_GPS_WALK") {
+        goStep(1);
+        setWalkCorners([]);
+        setWalkMode(true);
+        setAssistantOpen(false);
+        if (typeof window !== "undefined" && window.innerWidth <= 760) {
+          wzSheet.set(0);
+        }
       }
     }
 
@@ -1307,6 +1528,7 @@ export default function PlotCheckClient() {
         geometry={geometry}
         declaredAreaHa={parsedArea}
         gpsAccuracyMeters={gpsAccuracyMeters}
+        walkCorners={walkMode ? walkCorners : []}
         reserves={reserves}
         focusTarget={focusTarget}
         allowClickPin={wizardStep === 1}
@@ -1731,6 +1953,41 @@ export default function PlotCheckClient() {
                   />
                 </label>
               </div>
+
+              {proposedPin ? (
+                <div className="confirm-card" role="region" aria-label={proposedPin.label}>
+                  <div className="flex items-start gap-2">
+                    <MapPin
+                      size={18}
+                      weight="fill"
+                      className="mt-0.5 shrink-0 text-[var(--forest-3)]"
+                      aria-hidden="true"
+                    />
+                    <div className="grid gap-1 text-xs">
+                      <b>{proposedPin.label}</b>
+                      <span className="num text-[var(--ink-2)]">
+                        {proposedPin.lat.toFixed(6)}, {proposedPin.lon.toFixed(6)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="confirm-actions">
+                    <button
+                      type="button"
+                      className="sug-chip font-semibold"
+                      onClick={() => handleConfirmProposedPin(proposedPin)}
+                    >
+                      {messages.atlas.proposedPinConfirmBtn}
+                    </button>
+                    <button
+                      type="button"
+                      className="sug-chip"
+                      onClick={() => setProposedPin(null)}
+                    >
+                      {messages.atlas.proposedPinDismissBtn}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
 
               {geometry ? (
                 <div className="plot-sum">
@@ -2274,6 +2531,56 @@ export default function PlotCheckClient() {
         onViewResult={handleViewDraftResult}
       />
 
+      {walkMode ? (
+        <div className="walk-bar" role="region" aria-label={messages.atlas.walkModeTitle}>
+          <b className="text-xs">{messages.atlas.walkModeTitle}</b>
+          <span className="num text-xs text-[var(--ink-2)]">
+            {walkCorners.length} {messages.atlas.walkCornersLabel}
+          </span>
+          <button
+            type="button"
+            className="sug-chip font-semibold"
+            disabled={walkBusy}
+            onClick={() => void handleAddWalkCorner()}
+          >
+            {messages.atlas.walkAddCornerBtn}
+          </button>
+          <button
+            type="button"
+            className={`sug-chip ${walkVoiceActive ? "bg-[var(--lime-soft)]" : ""}`.trim()}
+            disabled={walkBusy}
+            onClick={toggleWalkVoiceListener}
+          >
+            <Microphone size={13} weight={walkVoiceActive ? "fill" : "light"} aria-hidden="true" />
+            <span>{messages.atlas.walkVoiceNextHint}</span>
+          </button>
+          <button
+            type="button"
+            className="sug-chip"
+            disabled={walkCorners.length === 0 || walkBusy}
+            onClick={() => setWalkCorners((prev) => prev.slice(0, -1))}
+          >
+            {messages.atlas.walkUndoBtn}
+          </button>
+          <button
+            type="button"
+            className="sug-chip font-semibold"
+            disabled={walkCorners.length < 3 || walkBusy}
+            onClick={() => void handleFinishBoundaryWalk()}
+          >
+            {messages.atlas.walkClosePolygonBtn}
+          </button>
+          <button
+            type="button"
+            className="sug-chip"
+            disabled={walkBusy}
+            onClick={handleCancelBoundaryWalk}
+          >
+            {messages.atlas.walkCancelBtn}
+          </button>
+        </div>
+      ) : null}
+
       {/* Shared right-side assistant panel */}
       <AssistantPanel
         open={assistantOpen}
@@ -2294,6 +2601,8 @@ export default function PlotCheckClient() {
           setAuditResult(res);
           goStep(3);
         }}
+        onConfirmProposedPin={handleConfirmProposedPin}
+        onDismissProposedPin={() => setProposedPin(null)}
         onFocusMap={() => {
           setAssistantOpen(false);
           mapHandleRef.current?.flyToPlot();

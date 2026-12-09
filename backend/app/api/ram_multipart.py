@@ -34,16 +34,22 @@ class RamOnlyMultiPartParser(MultiPartParser):
         stream: AsyncGenerator[bytes, None],
         *,
         max_file_bytes: int,
+        max_files: int = 1,
+        max_total_bytes: int | None = None,
     ) -> None:
         self.spool_max_size = max_file_bytes + 1
         self._max_file_bytes = max_file_bytes
-        self._file_bytes = 0
+        self._max_total_bytes = (
+            max_total_bytes if max_total_bytes is not None else max_file_bytes * max(1, max_files)
+        )
+        self._current_file_bytes = 0
+        self._total_file_bytes = 0
         self.ram_buffers: list[RamBytesIO] = []
         super().__init__(
             headers,
             stream,
-            max_files=1,
-            max_fields=16,
+            max_files=max(1, max_files),
+            max_fields=24,
             max_part_size=MULTIPART_FIELD_OVERHEAD_BYTES,
         )
 
@@ -60,6 +66,7 @@ class RamOnlyMultiPartParser(MultiPartParser):
             self._current_files += 1
             if self._current_files > self.max_files:
                 raise MultiPartException(f"Too many files. Maximum number of files is {self.max_files}.")
+            self._current_file_bytes = 0
             filename = _user_safe_decode(options[b"filename"], self._charset)
             ram_buf = RamBytesIO()
             ram_buf._max_size = self._max_file_bytes + 1  # type: ignore[attr-defined]
@@ -79,10 +86,16 @@ class RamOnlyMultiPartParser(MultiPartParser):
 
     def on_part_data(self, data: bytes, start: int, end: int) -> None:
         if self._current_part.file is not None:
-            self._file_bytes += end - start
-            if self._file_bytes > self._max_file_bytes:
+            chunk_len = end - start
+            self._current_file_bytes += chunk_len
+            self._total_file_bytes += chunk_len
+            if self._current_file_bytes > self._max_file_bytes:
                 raise UploadTooLargeError(
                     f"Uploaded file exceeds maximum allowed size of {self._max_file_bytes} bytes."
+                )
+            if self._total_file_bytes > self._max_total_bytes:
+                raise UploadTooLargeError(
+                    f"Total uploaded attachments exceed maximum allowed size of {self._max_total_bytes} bytes."
                 )
         super().on_part_data(data, start, end)
 

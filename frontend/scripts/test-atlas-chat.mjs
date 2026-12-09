@@ -238,3 +238,57 @@ test("atlasActionExecutor executes client actions, dedupes pending actions, and 
   assert.equal(deduped.length, 1);
   assert.equal(deduped[0].type, "FILL_FORM");
 });
+
+test("Phase 1B: 6-attachment limit, structured CSV/GeoJSON/KML composer validation, speech sanitization, and tool labels", () => {
+  const { MAX_COMPOSER_ATTACHMENTS, validateComposerAttachment, stripMarkdownForSpeech } =
+    loadAtlasFormattingModule();
+
+  assert.equal(MAX_COMPOSER_ATTACHMENTS, 6);
+  assert.deepEqual(
+    validateComposerAttachment({ name: "plots.csv", size: 512, type: "text/csv" }, { allowStructured: false }),
+    { ok: false, code: "unsupported_type" },
+  );
+  assert.deepEqual(
+    validateComposerAttachment({ name: "plots.csv", size: 512, type: "text/csv" }, { allowStructured: true }),
+    { ok: true },
+  );
+  assert.deepEqual(
+    validateComposerAttachment(
+      { name: "plots.geojson", size: 512, type: "application/geo+json" },
+      { allowStructured: true },
+    ),
+    { ok: true },
+  );
+  assert.deepEqual(
+    validateComposerAttachment(
+      { name: "plots.kml", size: 512, type: "application/vnd.google-earth.kml+xml" },
+      { allowStructured: true },
+    ),
+    { ok: true },
+  );
+
+  const spoken = stripMarkdownForSpeech(
+    "**Ready**: Check `KL-DOD-101` ([EU Doc](https://example.com)).\n- Tap corner",
+  );
+  assert.equal(spoken.includes("**"), false);
+  assert.equal(spoken.includes("`"), false);
+  assert.equal(spoken.includes("https://"), false);
+  assert.ok(spoken.includes("KL-DOD-101"));
+
+  const labelsPath = path.join(FRONTEND_DIR, "src", "lib", "humanLabels.ts");
+  const labelsSource = fs.readFileSync(labelsPath, "utf8");
+  for (const toolName of [
+    "read_attachments",
+    "start_boundary_walk",
+    "create_group",
+    "rename_group",
+    "add_plot",
+    "remove_plot",
+    "delete_group",
+    "reset_workspace",
+    "import_plots_from_files",
+    "draft_plots_from_list",
+  ]) {
+    assert.ok(labelsSource.includes(toolName), `humanLabels.ts missing Phase 1B tool ${toolName}`);
+  }
+});

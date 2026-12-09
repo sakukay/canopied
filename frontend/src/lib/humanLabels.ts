@@ -301,6 +301,56 @@ const TOOL_LABELS: Record<string, LocalizedLabels> = {
     si: "නව ඉඩම් පරීක්ෂාවක් ඇරඹීම",
     ta: "புதிய நிலச் சரிபார்ப்பைத் தொடங்குதல்",
   },
+  create_group: {
+    en: "Preparing new supplier group",
+    si: "නව සැපයුම් කණ්ඩායම සැකසීම",
+    ta: "புதிய விநியோகக் குழுவைத் தயாரித்தல்",
+  },
+  rename_group: {
+    en: "Preparing group rename",
+    si: "කණ්ඩායම් නම වෙනස් කිරීම සැකසීම",
+    ta: "குழுப் பெயர் மாற்றத்தைத் தயாரித்தல்",
+  },
+  add_plot: {
+    en: "Preparing plot addition",
+    si: "ඉඩම එක් කිරීම සැකසීම",
+    ta: "நிலம் சேர்த்தலைத் தயாரித்தல்",
+  },
+  remove_plot: {
+    en: "Preparing plot removal",
+    si: "ඉඩම ඉවත් කිරීම සැකසීම",
+    ta: "நிலம் நீக்கத்தைத் தயாரித்தல்",
+  },
+  delete_group: {
+    en: "Preparing draft group deletion",
+    si: "කෙටුම්පත් කණ්ඩායම මැකීම සැකසීම",
+    ta: "வரைவுக் குழு நீக்கத்தைத் தயாரித்தல்",
+  },
+  reset_workspace: {
+    en: "Preparing workspace draft reset",
+    si: "කෙටුම්පත් කවුළුව යළි සැකසීම",
+    ta: "பணியிட வரைவு மீட்டமைப்பைத் தயாரித்தல்",
+  },
+  import_plots_from_files: {
+    en: "Parsing attached plot files",
+    si: "අමුණා ඇති ඉඩම් ගොනු කියවීම",
+    ta: "இணைக்கப்பட்ட நிலக் கோப்புகளைப் படித்தல்",
+  },
+  read_attachments: {
+    en: "Reading attached photos and documents",
+    si: "අමුණා ඇති ඡායාරූප සහ ලේඛන කියවීම",
+    ta: "இணைக்கப்பட்ட படங்கள் மற்றும் ஆவணங்களைப் படித்தல்",
+  },
+  draft_plots_from_list: {
+    en: "Preparing extracted plots for review",
+    si: "උපුටා ගත් ඉඩම් සමාලෝචනය සඳහා සැකසීම",
+    ta: "பிரித்தெடுக்கப்பட்ட நிலங்களை மதிப்பாய்வுக்குத் தயாரித்தல்",
+  },
+  start_boundary_walk: {
+    en: "Starting GPS boundary walk",
+    si: "GPS මායිම් ඇවිදීමේ මාදිලිය ඇරඹීම",
+    ta: "GPS எல்லை நடை முறையைத் தொடங்குதல்",
+  },
 };
 
 const BLOCK_CODE_LABELS: Record<string, LocalizedLabels> = {
