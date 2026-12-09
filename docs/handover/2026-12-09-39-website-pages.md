@@ -25,9 +25,9 @@ Target: `develop` (Closes #39)
 - Updated `frontend/messages/{en,si,ta}.json` nav labels (`Forest Watch`, `How it works`), created `docs/TEXT-CHANGES.md` (Section A 19 items + Section B string-by-string audit), and added `frontend/scripts/test-website-pages.mjs`.
 
 ## Auto-decided, pending review
-- Auto-decided, pending review (1A - Issue #39): Used `"Supplier group"` on the `/` hero preview card and `"sample group"` on `/how-it-works` (instead of `"Supplier batch"` / `"sample batch"` in the raw prototype HTML) to stay consistent with `TEXT-CHANGES.md` #3 (`Batch -> Group`) and recorded this in `docs/TEXT-CHANGES.md` Section B.
-- Auto-decided, pending review (2A - Issue #39): Retained `"Signs in or creates a new isolated workspace automatically."` below `Continue with Google` on `WatchAuthGate.tsx` to satisfy `docs/ui-redesign-plan.md` Section 2.2 and `test-camera-capture.mjs`.
-- Auto-decided, pending review (3A - Issue #39): Updated `nav.supplyWatch` and `nav.howItWorks` in `frontend/messages/si.json` and `frontend/messages/ta.json` to match `en.json` (`Forest Watch` / `How it works`); marked for native-speaker review during Slice 5 (`#40`) locale migration.
+- Approved (1A - Issue #39): Used `"Supplier group"` on the `/` hero preview card and `"sample group"` on `/how-it-works` (instead of `"Supplier batch"` / `"sample batch"` in the raw prototype HTML) to stay consistent with `TEXT-CHANGES.md` #3 (`Batch -> Group`) and recorded this in `docs/TEXT-CHANGES.md` Section B.
+- Approved (2A - Issue #39): Retained `"Signs in or creates a new isolated workspace automatically."` below `Continue with Google` on `WatchAuthGate.tsx` to satisfy `docs/ui-redesign-plan.md` Section 2.2 and `test-camera-capture.mjs`.
+- Approved (3A - Issue #39): Updated `nav.supplyWatch` and `nav.howItWorks` in `frontend/messages/si.json` and `frontend/messages/ta.json` to match `en.json` (`Forest Watch` / `How it works`); marked for native-speaker review during Slice 5 (`#40`) locale migration.
 
 ## Proposed Spec / FRD Changes
 - None.
