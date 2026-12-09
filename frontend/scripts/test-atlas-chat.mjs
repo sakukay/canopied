@@ -161,7 +161,8 @@ test("trilingual atlas dictionary keys match and chat UI uses zero dangerouslySe
     "src/components/ui/FormattedReplyText.tsx",
     "src/components/ui/AtlasMessageThread.tsx",
     "src/components/ui/AtlasComposer.tsx",
-    "src/components/check/AtlasSpeakSnapBar.tsx",
+    "src/components/shell/AssistantPanel.tsx",
+    "src/components/check/PlotCheckClient.tsx",
     "src/components/watch/AssistantInspectorRail.tsx",
   ]) {
     const content = fs.readFileSync(path.join(FRONTEND_DIR, rel), "utf8");

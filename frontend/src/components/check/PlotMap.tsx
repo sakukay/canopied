@@ -1,11 +1,9 @@
 "use client";
 
 import "leaflet/dist/leaflet.css";
-import "@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css";
 
 import { useEffect, useRef } from "react";
 import L from "leaflet";
-import "@geoman-io/leaflet-geoman-free";
 import type { GeoJsonGeometry, ReserveFeatureCollection } from "@/lib/api";
 import {
   buildPointGeometry,
@@ -21,90 +19,133 @@ export interface MapFocusTarget {
   seq: number;
 }
 
+export interface PlotMapDrawState {
+  active: boolean;
+  vertexCount: number;
+  pinMode: boolean;
+}
+
+export interface PlotMapHandle {
+  zoomIn: () => void;
+  zoomOut: () => void;
+  startDraw: () => void;
+  finishDraw: () => boolean;
+  cancelDraw: () => void;
+  startPinMode: () => void;
+  clearPlot: () => void;
+  flyToPlot: () => void;
+}
+
 interface PlotMapProps {
   geometry: GeoJsonGeometry | null;
+  declaredAreaHa?: number | null;
+  gpsAccuracyMeters?: number | null;
   reserves: ReserveFeatureCollection | null;
   focusTarget: MapFocusTarget | null;
-  drawPolygonTrigger?: number;
-  onGeometryChange: (geometry: GeoJsonGeometry | null, estimatedAreaHa?: number | null) => void;
+  allowClickPin?: boolean;
+  onMapReady?: (handle: PlotMapHandle | null) => void;
+  onDrawStateChange?: (state: PlotMapDrawState) => void;
+  onGeometryChange: (
+    geometry: GeoJsonGeometry | null,
+    estimatedAreaHa?: number | null,
+    source?: "pin" | "draw",
+    vertexCount?: number,
+  ) => void;
+  onDrawTooFewVertices?: () => void;
 }
 
 const ESRI_WORLD_IMAGERY_URL =
   "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}";
 
-function createPinIcon(): L.DivIcon {
-  const svg = [
-    '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="38" viewBox="0 0 32 38">',
-    '<path d="M16 1C8.82 1 3 6.82 3 14c0 9.75 13 23 13 23s13-13.25 13-23C29 6.82 23.18 1 16 1z" fill="#14532D" stroke="#FFFFFF" stroke-width="2.5"/>',
-    '<circle cx="16" cy="14" r="5" fill="#FFFFFF"/>',
-    "</svg>",
-  ].join("");
+const MAP_ATTRIBUTION =
+  "Map data: Esri, Maxar, Earthstar Geographics, OpenStreetMap, EU JRC, WDPA, HDX";
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === "undefined" || !window.matchMedia) return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function getSmartPadding(): {
+  paddingTopLeft: [number, number];
+  paddingBottomRight: [number, number];
+} {
+  if (typeof window === "undefined") {
+    return { paddingTopLeft: [540, 80], paddingBottomRight: [90, 80] };
+  }
+  if (window.innerWidth <= 760) {
+    return {
+      paddingTopLeft: [24, 72],
+      paddingBottomRight: [24, Math.round(window.innerHeight * 0.56)],
+    };
+  }
+  const railWide = document.body.classList.contains("rail-wide");
+  const wzWide = Boolean(document.querySelector(".wz.wide"));
+  const leftOffset = (railWide ? 268 : 96) + (wzWide ? 620 : 448);
+  return {
+    paddingTopLeft: [Math.min(leftOffset, Math.round(window.innerWidth * 0.58)), 80],
+    paddingBottomRight: [88, 80],
+  };
+}
+
+function createPrototypePinIcon(): L.DivIcon {
   return L.divIcon({
-    html: svg,
-    className: "plot-pin-marker",
-    iconSize: [32, 38],
-    iconAnchor: [16, 37],
+    html: '<div class="pinm"></div>',
+    className: "",
+    iconSize: [30, 30],
+    iconAnchor: [15, 30],
   });
 }
 
-function normalizeLayerGeometry(layer: L.Layer): {
-  geometry: GeoJsonGeometry | null;
-  estimatedAreaHa: number | null;
-} {
-  if (layer instanceof L.Marker) {
-    const pos = layer.getLatLng();
-    return {
-      geometry: buildPointGeometry(pos.lng, pos.lat),
-      estimatedAreaHa: null,
-    };
-  }
-
-  const featureCapable = layer as L.Layer & { toGeoJSON?: () => GeoJSON.GeoJSON };
-  if (typeof featureCapable.toGeoJSON !== "function") {
-    return { geometry: null, estimatedAreaHa: null };
-  }
-
-  const raw = featureCapable.toGeoJSON();
-  const geom = raw.type === "Feature" ? raw.geometry : raw;
-  if (!geom || typeof geom !== "object") {
-    return { geometry: null, estimatedAreaHa: null };
-  }
-
-  if (geom.type === "Point" && Array.isArray(geom.coordinates) && geom.coordinates.length >= 2) {
-    return {
-      geometry: buildPointGeometry(Number(geom.coordinates[0]), Number(geom.coordinates[1])),
-      estimatedAreaHa: null,
-    };
-  }
-
-  if (geom.type === "Polygon" && Array.isArray(geom.coordinates)) {
-    const polyGeom = buildPolygonGeometry(geom.coordinates as number[][][]);
-    return {
-      geometry: polyGeom,
-      estimatedAreaHa: estimatePolygonAreaHa(polyGeom),
-    };
-  }
-
-  return { geometry: null, estimatedAreaHa: null };
+function createVertexIcon(): L.DivIcon {
+  return L.divIcon({
+    html: '<div class="vert"></div>',
+    className: "",
+    iconSize: [12, 12],
+    iconAnchor: [6, 6],
+  });
 }
 
 export default function PlotMap({
   geometry,
+  declaredAreaHa = null,
+  gpsAccuracyMeters = null,
   reserves,
   focusTarget,
-  drawPolygonTrigger = 0,
+  allowClickPin = true,
+  onMapReady,
+  onDrawStateChange,
   onGeometryChange,
+  onDrawTooFewVertices,
 }: PlotMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const plotLayerGroupRef = useRef<L.FeatureGroup | null>(null);
+  const drawLayerGroupRef = useRef<L.FeatureGroup | null>(null);
   const reserveLayerGroupRef = useRef<L.FeatureGroup | null>(null);
+
   const onGeometryChangeRef = useRef(onGeometryChange);
+  const onDrawStateChangeRef = useRef(onDrawStateChange);
+  const onDrawTooFewVerticesRef = useRef(onDrawTooFewVertices);
+  const onMapReadyRef = useRef(onMapReady);
+  const allowClickPinRef = useRef(allowClickPin);
+
+  const modeRef = useRef<"idle" | "draw" | "pin">("idle");
+  const drawVertsRef = useRef<[number, number][]>([]);
   const lastSyncedJsonRef = useRef<string>("");
   const lastFocusSeqRef = useRef<number>(-1);
-  const lastDrawTriggerRef = useRef<number>(0);
+  const latestGeometryRef = useRef<{
+    geometry: GeoJsonGeometry | null;
+    declaredAreaHa: number | null;
+    gpsAccuracyMeters: number | null;
+  }>({ geometry, declaredAreaHa, gpsAccuracyMeters });
+
+  latestGeometryRef.current = { geometry, declaredAreaHa, gpsAccuracyMeters };
 
   onGeometryChangeRef.current = onGeometryChange;
+  onDrawStateChangeRef.current = onDrawStateChange;
+  onDrawTooFewVerticesRef.current = onDrawTooFewVertices;
+  onMapReadyRef.current = onMapReady;
+  allowClickPinRef.current = allowClickPin;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -117,10 +158,14 @@ export default function PlotMap({
 
     const map = L.map(container, {
       center: initialCenter,
-      zoom: 15,
-      attributionControl: false,
-      zoomControl: true,
+      zoom: 12,
+      attributionControl: true,
+      zoomControl: false,
+      doubleClickZoom: false,
     });
+
+    map.attributionControl.setPrefix(false);
+    map.attributionControl.addAttribution(MAP_ATTRIBUTION);
 
     L.tileLayer(ESRI_WORLD_IMAGERY_URL, {
       maxZoom: 19,
@@ -128,99 +173,211 @@ export default function PlotMap({
 
     const reserveGroup = L.featureGroup().addTo(map);
     const plotGroup = L.featureGroup().addTo(map);
+    const drawGroup = L.featureGroup().addTo(map);
 
     mapRef.current = map;
     reserveLayerGroupRef.current = reserveGroup;
     plotLayerGroupRef.current = plotGroup;
+    drawLayerGroupRef.current = drawGroup;
 
-    map.pm.setGlobalOptions({
-      layerGroup: plotGroup,
-      allowSelfIntersection: false,
-      snappable: true,
-    });
-
-    map.pm.addControls({
-      position: "topleft",
-      drawMarker: true,
-      drawPolygon: true,
-      editMode: true,
-      removalMode: true,
-      drawPolyline: false,
-      drawRectangle: false,
-      drawCircle: false,
-      drawCircleMarker: false,
-      drawText: false,
-      cutPolygon: false,
-      rotateMode: false,
-      dragMode: false,
-    });
-
-    const handleLayerCommitted = (layer: L.Layer) => {
-      const { geometry: nextGeom, estimatedAreaHa } = normalizeLayerGeometry(layer);
-      if (!nextGeom) return;
-      lastSyncedJsonRef.current = JSON.stringify(nextGeom);
-      onGeometryChangeRef.current(nextGeom, estimatedAreaHa);
+    const emitDrawState = () => {
+      onDrawStateChangeRef.current?.({
+        active: modeRef.current === "draw",
+        vertexCount: drawVertsRef.current.length,
+        pinMode: modeRef.current === "pin",
+      });
     };
 
-    map.on("pm:create", (event) => {
-      const created = event.layer;
-      plotGroup.eachLayer((existing) => {
-        if (existing !== created) {
-          plotGroup.removeLayer(existing);
+    const resetDrawArtifacts = () => {
+      drawVertsRef.current = [];
+      drawGroup.clearLayers();
+    };
+
+    const finishDraw = (): boolean => {
+      const verts = drawVertsRef.current;
+      if (verts.length < 3) {
+        onDrawTooFewVerticesRef.current?.();
+        return false;
+      }
+      const ringLonLat = verts.map(([lat, lon]) => [lon, lat]);
+      const polyGeom = buildPolygonGeometry([ringLonLat]);
+      const ha = estimatePolygonAreaHa(polyGeom);
+      const count = verts.length;
+
+      modeRef.current = "idle";
+      container.style.cursor = "";
+      resetDrawArtifacts();
+      emitDrawState();
+
+      lastSyncedJsonRef.current = "";
+      onGeometryChangeRef.current(polyGeom, ha, "draw", count);
+      return true;
+    };
+
+    const startDraw = () => {
+      modeRef.current = "draw";
+      resetDrawArtifacts();
+      plotGroup.clearLayers();
+      container.style.cursor = "crosshair";
+      emitDrawState();
+    };
+
+    const cancelDraw = () => {
+      modeRef.current = "idle";
+      container.style.cursor = "";
+      resetDrawArtifacts();
+      emitDrawState();
+      const { geometry: prevGeom, declaredAreaHa: prevArea, gpsAccuracyMeters: prevAcc } =
+        latestGeometryRef.current;
+      if (prevGeom && plotGroup.getLayers().length === 0) {
+        if (prevGeom.type === "Point") {
+          const [lon, lat] = prevGeom.coordinates;
+          plotGroup.addLayer(L.marker([lat, lon], { icon: createPrototypePinIcon() }));
+          if (prevAcc && prevAcc > 0) {
+            plotGroup.addLayer(
+              L.circle([lat, lon], {
+                radius: Math.min(80, Math.max(12, prevAcc)),
+                color: "#C9F24B",
+                weight: 1.5,
+                fillColor: "#C9F24B",
+                fillOpacity: 0.14,
+                interactive: false,
+              }),
+            );
+          }
+        } else {
+          const areaHa = estimatePolygonAreaHa(prevGeom) ?? prevArea ?? null;
+          L.geoJSON({ type: "Feature", properties: {}, geometry: prevGeom } as GeoJSON.Feature, {
+            style: { color: "#C9F24B", weight: 3, fillColor: "#C9F24B", fillOpacity: 0.22 },
+          }).eachLayer((child) => {
+            if (areaHa !== null && Number.isFinite(areaHa)) {
+              child.bindTooltip(`${areaHa.toFixed(2)} ha`, {
+                permanent: true,
+                direction: "center",
+                className: "parea",
+              });
+            }
+            plotGroup.addLayer(child);
+          });
         }
-      });
-      if (created instanceof L.Marker) {
-        created.setIcon(createPinIcon());
-      } else if (created instanceof L.Polygon) {
-        created.setStyle({
-          color: "#14532D",
-          weight: 2.5,
-          fillColor: "#14532D",
-          fillOpacity: 0.18,
+      }
+    };
+
+    const startPinMode = () => {
+      modeRef.current = "pin";
+      resetDrawArtifacts();
+      container.style.cursor = "crosshair";
+      emitDrawState();
+    };
+
+    const clearPlot = () => {
+      modeRef.current = "idle";
+      container.style.cursor = "";
+      resetDrawArtifacts();
+      plotGroup.clearLayers();
+      lastSyncedJsonRef.current = "";
+      emitDrawState();
+      onGeometryChangeRef.current(null, null);
+    };
+
+    const flyToPlot = () => {
+      const bounds = plotGroup.getBounds();
+      if (!bounds.isValid()) return;
+      const padding = getSmartPadding();
+      const dur = prefersReducedMotion() ? 0 : 0.7;
+      if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
+        map.flyTo(bounds.getCenter(), 15, { duration: dur });
+      } else {
+        map.flyToBounds(bounds.pad(0.8), {
+          duration: dur,
+          maxZoom: 17,
+          ...padding,
         });
       }
-      if (!plotGroup.hasLayer(created)) {
-        plotGroup.addLayer(created);
-      }
-      created.on("pm:edit", () => handleLayerCommitted(created));
-      handleLayerCommitted(created);
-    });
-
-    map.on("pm:remove", () => {
-      if (plotGroup.getLayers().length === 0) {
-        lastSyncedJsonRef.current = "";
-        onGeometryChangeRef.current(null, null);
-      }
-    });
+    };
 
     map.on("click", (event: L.LeafletMouseEvent) => {
-      if (
-        map.pm.globalDrawModeEnabled() ||
-        map.pm.globalEditModeEnabled() ||
-        map.pm.globalRemovalModeEnabled()
-      ) {
+      const lat = roundCoord6(event.latlng.lat);
+      const lon = roundCoord6(event.latlng.lng);
+
+      if (modeRef.current === "draw") {
+        const verts = drawVertsRef.current;
+        if (verts.length >= 3) {
+          const firstPt = map.latLngToContainerPoint(L.latLng(verts[0][0], verts[0][1]));
+          const clickPt = map.latLngToContainerPoint(event.latlng);
+          if (firstPt.distanceTo(clickPt) <= 18) {
+            finishDraw();
+            return;
+          }
+        }
+
+        verts.push([lat, lon]);
+        const marker = L.marker([lat, lon], {
+          icon: createVertexIcon(),
+          interactive: verts.length === 1,
+        }).addTo(drawGroup);
+        if (verts.length === 1) {
+          marker.on("click", (ev) => {
+            L.DomEvent.stopPropagation(ev);
+            if (drawVertsRef.current.length >= 3) {
+              finishDraw();
+            }
+          });
+        }
+        if (verts.length > 1) {
+          const prev = verts[verts.length - 2];
+          L.polyline(
+            [
+              [prev[0], prev[1]],
+              [lat, lon],
+            ],
+            {
+              color: "#C9F24B",
+              weight: 2.5,
+              dashArray: "5 5",
+              interactive: false,
+            },
+          ).addTo(drawGroup);
+        }
+        emitDrawState();
         return;
       }
-      const nextGeom = buildPointGeometry(
-        roundCoord6(event.latlng.lng),
-        roundCoord6(event.latlng.lat),
-      );
-      lastSyncedJsonRef.current = JSON.stringify(nextGeom);
 
-      plotGroup.clearLayers();
-      const marker = L.marker([nextGeom.coordinates[1], nextGeom.coordinates[0]], {
-        icon: createPinIcon(),
-      });
-      marker.on("pm:edit", () => handleLayerCommitted(marker));
-      plotGroup.addLayer(marker);
-      onGeometryChangeRef.current(nextGeom, null);
+      if (modeRef.current === "pin" || allowClickPinRef.current) {
+        modeRef.current = "idle";
+        container.style.cursor = "";
+        emitDrawState();
+        const nextGeom = buildPointGeometry(lon, lat);
+        onGeometryChangeRef.current(nextGeom, null, "pin");
+      }
     });
 
+    const handle: PlotMapHandle = {
+      zoomIn: () => map.zoomIn(),
+      zoomOut: () => map.zoomOut(),
+      startDraw,
+      finishDraw,
+      cancelDraw,
+      startPinMode,
+      clearPlot,
+      flyToPlot,
+    };
+
+    onMapReadyRef.current?.(handle);
+
+    const handleResize = () => {
+      map.invalidateSize();
+    };
+    window.addEventListener("resize", handleResize);
+
     return () => {
+      window.removeEventListener("resize", handleResize);
+      onMapReadyRef.current?.(null);
       map.off();
       map.remove();
       mapRef.current = null;
       plotLayerGroupRef.current = null;
+      drawLayerGroupRef.current = null;
       reserveLayerGroupRef.current = null;
       lastSyncedJsonRef.current = "";
     };
@@ -232,30 +389,38 @@ export default function PlotMap({
     const map = mapRef.current;
     if (!plotGroup || !map) return;
 
-    const nextJson = geometry ? JSON.stringify(geometry) : "";
-    if (nextJson === lastSyncedJsonRef.current) return;
-    lastSyncedJsonRef.current = nextJson;
+    const syncKey = JSON.stringify({
+      geometry,
+      declaredAreaHa,
+      gpsAccuracyMeters,
+    });
+    if (syncKey === lastSyncedJsonRef.current) return;
+    lastSyncedJsonRef.current = syncKey;
 
     plotGroup.clearLayers();
     if (!geometry) return;
 
-    const bindEditHandler = (layer: L.Layer) => {
-      layer.on("pm:edit", () => {
-        const { geometry: updated, estimatedAreaHa } = normalizeLayerGeometry(layer);
-        if (!updated) return;
-        lastSyncedJsonRef.current = JSON.stringify(updated);
-        onGeometryChangeRef.current(updated, estimatedAreaHa);
-      });
-    };
-
     if (geometry.type === "Point") {
       const [lon, lat] = geometry.coordinates;
-      const marker = L.marker([lat, lon], { icon: createPinIcon() });
-      bindEditHandler(marker);
+      const marker = L.marker([lat, lon], {
+        icon: createPrototypePinIcon(),
+      });
       plotGroup.addLayer(marker);
+      if (gpsAccuracyMeters && gpsAccuracyMeters > 0) {
+        const halo = L.circle([lat, lon], {
+          radius: Math.min(80, Math.max(12, gpsAccuracyMeters)),
+          color: "#C9F24B",
+          weight: 1.5,
+          fillColor: "#C9F24B",
+          fillOpacity: 0.14,
+          interactive: false,
+        });
+        plotGroup.addLayer(halo);
+      }
       return;
     }
 
+    const areaHa = estimatePolygonAreaHa(geometry) ?? declaredAreaHa ?? null;
     const geoLayer = L.geoJSON(
       {
         type: "Feature",
@@ -264,43 +429,43 @@ export default function PlotMap({
       } as GeoJSON.Feature,
       {
         style: {
-          color: "#14532D",
-          weight: 2.5,
-          fillColor: "#14532D",
-          fillOpacity: 0.18,
+          color: "#C9F24B",
+          weight: 3,
+          fillColor: "#C9F24B",
+          fillOpacity: 0.22,
         },
       },
     );
     geoLayer.eachLayer((child) => {
-      bindEditHandler(child);
+      if (areaHa !== null && Number.isFinite(areaHa)) {
+        child.bindTooltip(`${areaHa.toFixed(2)} ha`, {
+          permanent: true,
+          direction: "center",
+          className: "parea",
+        });
+      }
       plotGroup.addLayer(child);
     });
     const bounds = geoLayer.getBounds();
     if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [32, 32], maxZoom: 17 });
+      const padding = getSmartPadding();
+      map.flyToBounds(bounds.pad(0.8), {
+        duration: prefersReducedMotion() ? 0 : 0.7,
+        maxZoom: 17,
+        ...padding,
+      });
     }
-  }, [geometry]);
+  }, [geometry, declaredAreaHa, gpsAccuracyMeters]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !focusTarget) return;
     if (focusTarget.seq === lastFocusSeqRef.current) return;
     lastFocusSeqRef.current = focusTarget.seq;
-    map.setView([focusTarget.lat, focusTarget.lon], focusTarget.zoom ?? 15, {
-      animate: false,
+    map.flyTo([focusTarget.lat, focusTarget.lon], focusTarget.zoom ?? 15, {
+      duration: prefersReducedMotion() ? 0 : 0.7,
     });
   }, [focusTarget]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || drawPolygonTrigger <= 0) return;
-    if (drawPolygonTrigger === lastDrawTriggerRef.current) return;
-    lastDrawTriggerRef.current = drawPolygonTrigger;
-    map.pm.enableDraw("Polygon", {
-      snappable: true,
-      allowSelfIntersection: false,
-    });
-  }, [drawPolygonTrigger]);
 
   useEffect(() => {
     const reserveGroup = reserveLayerGroupRef.current;
@@ -309,39 +474,38 @@ export default function PlotMap({
     if (!reserves || reserves.features.length === 0) return;
 
     const overlay = L.geoJSON(reserves as unknown as GeoJSON.GeoJsonObject, {
-      pmIgnore: true,
       style: {
-        color: "#991B1B",
+        color: "#FF7A66",
         weight: 2,
-        fillColor: "#991B1B",
-        fillOpacity: 0.22,
+        dashArray: "6 6",
+        fillColor: "#FF5A4C",
+        fillOpacity: 0.14,
       },
+      interactive: true,
       onEachFeature: (feature, layer) => {
         const props = (feature.properties || {}) as {
           name?: string;
           designation?: string | null;
         };
         const label = props.designation
-          ? `${props.name || "Protected Reserve"} (${props.designation})`
-          : props.name || "Protected Reserve";
+          ? `${props.name || "Protected forest"} (${props.designation})`
+          : props.name || "Protected forest";
         const tooltipEl = document.createElement("span");
         tooltipEl.textContent = label;
-        layer.bindTooltip(tooltipEl, { sticky: true });
+        layer.bindTooltip(tooltipEl, { sticky: true, className: "rlabel" });
       },
     });
     overlay.eachLayer((child) => reserveGroup.addLayer(child));
   }, [reserves]);
 
   return (
-    <div className="overflow-hidden rounded-[8px] border border-border bg-surface">
+    <div className="stage">
       <div
+        id="map"
         ref={containerRef}
-        className="h-[320px] w-full sm:h-[380px]"
-        aria-label="Interactive satellite plot map"
+        aria-label="Satellite map to mark your plot"
       />
-      <div className="border-t border-border bg-surface-subtle px-3 py-2 text-[12px] leading-[18px] text-ink-secondary">
-        Map data: Esri, Maxar, Earthstar Geographics, OpenStreetMap, EU JRC, WDPA, HDX
-      </div>
+      <div className="map-shade" />
     </div>
   );
 }

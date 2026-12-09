@@ -2,50 +2,89 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
+  ArrowCounterClockwise,
   ArrowLeft,
-  BookmarkPlus,
-  CheckCircle2,
-  Compass,
-  FileUp,
-  Languages,
+  ArrowRight,
+  BookmarkSimple,
+  BookmarksSimple,
+  BookOpenText,
+  Buildings,
+  Camera,
+  CaretDown,
+  CaretRight,
+  CrosshairSimple,
+  Eraser,
+  FileArrowUp,
+  HandPointing,
+  Hash,
+  IdentificationCard,
+  MagnifyingGlass,
   MapPin,
-  Pencil,
-  RotateCcw,
-  Search,
-  ShieldCheck,
-} from "lucide-react";
+  MapPinArea,
+  Microphone,
+  Minus,
+  PencilSimple,
+  Plus,
+  Polygon,
+  Ruler,
+  Sparkle,
+  UsersThree,
+  WarningCircle,
+  X,
+} from "@phosphor-icons/react";
+import {
+  CheckingScanOverlay,
+  CheckingStepsPane,
+  mapTraceStepToCheckIndex,
+} from "@/components/check/CheckingScanOverlay";
+import DeedUploadCard, { type DeedUploadHandle } from "@/components/check/DeedUploadCard";
+import OfflineDraftQueueCard from "@/components/check/OfflineDraftQueueCard";
+import type {
+  MapFocusTarget,
+  PlotMapDrawState,
+  PlotMapHandle,
+} from "@/components/check/PlotMap";
+import VerdictResultPanel from "@/components/check/VerdictResultPanel";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
+import { Button, IconButton } from "@/components/kit/Button";
+import { LogoMark } from "@/components/kit/LogoMark";
+import { Panel } from "@/components/kit/Panel";
+import { useToast } from "@/components/kit/ToastProvider";
+import { IosInstallHint } from "@/components/pwa/PwaSupport";
+import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
+import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
+import {
+  AssistantPanel,
+  type AssistantSuggestion,
+} from "@/components/shell/AssistantPanel";
+import HowItWorksModal from "@/components/ui/HowItWorksModal";
 import { BRAND } from "@/config/brand";
 import {
   ApiError,
-  auditPlot,
-  type AtlasAssistResponse,
+  auditPlotStream,
+  type AtlasUiAction,
   type DocumentIntakeResult,
   fetchNearbyReserves,
   type GeoJsonGeometry,
   type GnCentroid,
-  type LanguageCode,
   type LegalityTier,
   type PlotAuditResult,
-  searchGnDivisions,
   type ReserveFeatureCollection,
+  searchGnDivisions,
+  type TraceStep,
 } from "@/lib/api";
 import {
   buildPointGeometry,
+  estimatePolygonAreaHa,
   getGeometryCenter,
   parseUploadedMapFile,
   roundCoord6,
   searchOfflineVillages,
 } from "@/lib/geo";
-import {
-  getMessages,
-  interpolate,
-  readStoredLanguage,
-  writeStoredLanguage,
-} from "@/lib/i18n";
+import { interpolate } from "@/lib/i18n";
 import type { CompressedPhotoResult } from "@/lib/imageCompress";
 import {
   clearAllOfflineDrafts,
@@ -55,28 +94,18 @@ import {
   saveOfflineDraft,
   syncOfflineDrafts,
 } from "@/lib/offlineQueue";
-import AtlasSpeakSnapBar from "@/components/check/AtlasSpeakSnapBar";
-import DeedUploadCard, { type DeedUploadHandle } from "@/components/check/DeedUploadCard";
-import OfflineDraftQueueCard from "@/components/check/OfflineDraftQueueCard";
-import type { MapFocusTarget } from "@/components/check/PlotMap";
-import VerdictResultPanel from "@/components/check/VerdictResultPanel";
-import { IosInstallHint } from "@/components/pwa/PwaSupport";
-import BottomSheet from "@/components/ui/BottomSheet";
 
 const PlotMap = dynamic(() => import("@/components/check/PlotMap"), {
   ssr: false,
   loading: () => (
-    <div className="flex h-[320px] items-center justify-center rounded-[8px] border border-border bg-surface-subtle text-sm text-ink-secondary sm:h-[380px]">
-      Loading satellite map...
+    <div className="stage">
+      <div className="h-full w-full bg-[#132219]" />
     </div>
   ),
 });
 
-const LANGUAGE_OPTIONS: { code: LanguageCode; label: string }[] = [
-  { code: "en", label: "EN" },
-  { code: "si", label: "සිංහල" },
-  { code: "ta", label: "தமிழ்" },
-];
+type WizardStep = 1 | 2 | "check" | 3;
+type LocationWay = "gps" | "draw" | "file" | "pin" | null;
 
 function parseOptionalNumber(raw: string): number | null {
   const trimmed = raw.trim();
@@ -86,40 +115,40 @@ function parseOptionalNumber(raw: string): number | null {
 }
 
 export default function PlotCheckClient() {
-  const router = useRouter();
-  const pathname = usePathname();
   const searchParams = useSearchParams();
+  const { lang, setLang, messages } = useLanguage();
+  const { showToast } = useToast();
 
-  const initialLangParam = searchParams.get("lang");
-  const initialLanguage: LanguageCode =
-    initialLangParam === "si" || initialLangParam === "ta" ? initialLangParam : "en";
-
-  const [language, setLanguage] = useState<LanguageCode>(initialLanguage);
+  const [wizardStep, setWizardStep] = useState<WizardStep>(1);
   const [isOffline, setIsOffline] = useState(false);
 
-  const [geometry, setGeometry] = useState<GeoJsonGeometry | null>(() =>
-    buildPointGeometry(80.12, 6.58),
-  );
-  const [latInput, setLatInput] = useState("6.580000");
-  const [lonInput, setLonInput] = useState("80.120000");
+  const [geometry, setGeometry] = useState<GeoJsonGeometry | null>(null);
+  const [activeWay, setActiveWay] = useState<LocationWay>(null);
+  const [plotHowText, setPlotHowText] = useState("Marked on the map");
+  const [gpsAccuracyMeters, setGpsAccuracyMeters] = useState<number | null>(null);
+  const [latInput, setLatInput] = useState("");
+  const [lonInput, setLonInput] = useState("");
   const [areaInput, setAreaInput] = useState("1.0");
   const [focusTarget, setFocusTarget] = useState<MapFocusTarget | null>({
     lat: 6.58,
     lon: 80.12,
-    zoom: 14,
+    zoom: 12,
     seq: 0,
   });
-  const [drawPolygonTrigger, setDrawPolygonTrigger] = useState(0);
+  const [drawState, setDrawState] = useState<PlotMapDrawState>({
+    active: false,
+    vertexCount: 0,
+    pinMode: false,
+  });
   const [reserves, setReserves] = useState<ReserveFeatureCollection | null>(null);
-  const [gpsMessage, setGpsMessage] = useState<string | null>(null);
+  const [mapNotice, setMapNotice] = useState<string | null>(null);
   const [mapError, setMapError] = useState<string | null>(null);
-  const [centroidNotice, setCentroidNotice] = useState<string | null>(null);
 
   const [villageQuery, setVillageQuery] = useState("");
   const [villageResults, setVillageResults] = useState<GnCentroid[]>([]);
   const [isSearchingVillage, setIsSearchingVillage] = useState(false);
   const [villageNote, setVillageNote] = useState<string | null>(null);
-  const [highlightVillageFallback, setHighlightVillageFallback] = useState(false);
+  const [villageOpen, setVillageOpen] = useState(false);
 
   const [legalityTier, setLegalityTier] = useState<LegalityTier>(1);
   const [ownerName, setOwnerName] = useState("");
@@ -133,47 +162,49 @@ export default function PlotCheckClient() {
 
   const [filledFields, setFilledFields] = useState<Set<string>>(new Set());
   const [lowConfFields, setLowConfFields] = useState<Set<string>>(new Set());
-  const [pendingOfflinePhoto, setPendingOfflinePhoto] = useState<CompressedPhotoResult | null>(
-    null,
-  );
+  const [glowFields, setGlowFields] = useState<Set<string>>(new Set());
+  const [pendingOfflinePhoto, setPendingOfflinePhoto] =
+    useState<CompressedPhotoResult | null>(null);
 
+  const [savedOpen, setSavedOpen] = useState(false);
   const [drafts, setDrafts] = useState<OfflineDraftRecord[]>([]);
   const [isSavingOffline, setIsSavingOffline] = useState(false);
   const [isSyncingOffline, setIsSyncingOffline] = useState(false);
   const [queueStatusMessage, setQueueStatusMessage] = useState<string | null>(null);
   const [queueStatusError, setQueueStatusError] = useState<string | null>(null);
 
-  const [isAuditing, setIsAuditing] = useState(false);
+  const [checkActiveStep, setCheckActiveStep] = useState(0);
+  const [checkCompletedCount, setCheckCompletedCount] = useState(0);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [auditResult, setAuditResult] = useState<PlotAuditResult | null>(null);
+
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantOrbState, setAssistantOrbState] =
+    useState<AssistantOrbState>("idle");
+  const [voiceTriggerSeq, setVoiceTriggerSeq] = useState(0);
   const [guideOpen, setGuideOpen] = useState(false);
 
-  const mapFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mapHandleRef = useRef<PlotMapHandle | null>(null);
   const deedUploadRef = useRef<DeedUploadHandle | null>(null);
-  const resultSectionRef = useRef<HTMLDivElement | null>(null);
+  const wizardBodyRef = useRef<HTMLDivElement | null>(null);
   const seqCounterRef = useRef(1);
   const isSyncingRef = useRef(false);
+  const glowTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const paramLang = searchParams.get("lang");
     if (paramLang === "en" || paramLang === "si" || paramLang === "ta") {
-      setLanguage(paramLang);
-      writeStoredLanguage(paramLang);
-      return;
+      setLang(paramLang);
     }
-    const stored = readStoredLanguage();
-    if (stored && stored !== "en") {
-      setLanguage(stored);
-    }
-  }, [searchParams]);
+  }, [searchParams, setLang]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    document.documentElement.lang = language;
+    document.body.classList.add("app");
     return () => {
-      document.documentElement.lang = "en";
+      document.body.classList.remove("app");
     };
-  }, [language]);
+  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -195,35 +226,20 @@ export default function PlotCheckClient() {
         if (active) setDrafts(records);
       })
       .catch(() => {
-        // Ignore IndexedDB unavailability on restricted contexts.
+        // Ignore IndexedDB unavailability.
       });
     return () => {
       active = false;
     };
   }, []);
 
-  const messages = useMemo(() => getMessages(language), [language]);
-
-  const tierOptions = useMemo(
-    () => [
-      {
-        tier: 1 as LegalityTier,
-        title: messages.check.tier1Title,
-        description: messages.check.tier1Desc,
-      },
-      {
-        tier: 2 as LegalityTier,
-        title: messages.check.tier2Title,
-        description: messages.check.tier2Desc,
-      },
-      {
-        tier: 3 as LegalityTier,
-        title: messages.check.tier3Title,
-        description: messages.check.tier3Desc,
-      },
-    ],
-    [messages],
-  );
+  useEffect(() => {
+    return () => {
+      if (glowTimerRef.current) {
+        window.clearTimeout(glowTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadReservesForCoord = useCallback(async (lat: number, lon: number) => {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
@@ -239,51 +255,157 @@ export default function PlotCheckClient() {
     void loadReservesForCoord(6.58, 80.12);
   }, [loadReservesForCoord]);
 
-  function handleLanguageSwitch(nextLang: LanguageCode) {
-    setLanguage(nextLang);
-    writeStoredLanguage(nextLang);
-    const params = new URLSearchParams(searchParams.toString());
-    params.set("lang", nextLang);
-    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
-  }
-
   function triggerMapFocus(lat: number, lon: number, zoom = 15) {
     seqCounterRef.current += 1;
     setFocusTarget({ lat, lon, zoom, seq: seqCounterRef.current });
   }
 
+  function triggerFieldGlow(keys: Iterable<string>) {
+    setGlowFields(new Set(keys));
+    if (glowTimerRef.current) {
+      window.clearTimeout(glowTimerRef.current);
+    }
+    glowTimerRef.current = window.setTimeout(() => {
+      setGlowFields(new Set());
+    }, 2300);
+  }
+
+  const runVillageLookup = useCallback(
+    async (rawQuery: string, signal?: AbortSignal) => {
+      const trimmed = rawQuery.trim();
+      if (trimmed.length < 2) {
+        setVillageResults([]);
+        setVillageNote(null);
+        return;
+      }
+
+      setVillageNote(null);
+      setIsSearchingVillage(true);
+      try {
+        if (isOffline) {
+          const offlineHits = searchOfflineVillages(trimmed, 8);
+          setVillageResults(offlineHits);
+          setVillageNote(
+            offlineHits.length > 0
+              ? messages.check.villageOfflineFallbackNote
+              : messages.check.villageNoMatch,
+          );
+          return;
+        }
+
+        const results = await searchGnDivisions(
+          trimmed,
+          deedDistrict.trim() || null,
+          8,
+          signal,
+        );
+        if (results.length > 0) {
+          setVillageResults(results);
+          setVillageNote(null);
+        } else {
+          const offlineHits = searchOfflineVillages(trimmed, 8);
+          setVillageResults(offlineHits);
+          setVillageNote(
+            offlineHits.length > 0 ? null : messages.check.villageNoMatch,
+          );
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        const offlineHits = searchOfflineVillages(trimmed, 8);
+        setVillageResults(offlineHits);
+        setVillageNote(
+          offlineHits.length > 0
+            ? messages.check.villageOfflineFallbackNote
+            : messages.check.villageNoMatch,
+        );
+      } finally {
+        setIsSearchingVillage(false);
+      }
+    },
+    [deedDistrict, isOffline, messages.check.villageNoMatch, messages.check.villageOfflineFallbackNote],
+  );
+
+  useEffect(() => {
+    const trimmed = villageQuery.trim();
+    if (trimmed.length < 2) {
+      setVillageResults([]);
+      setVillageNote(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      void runVillageLookup(trimmed, controller.signal);
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [villageQuery, runVillageLookup]);
+
   const handleMapGeometryChange = useCallback(
-    (nextGeom: GeoJsonGeometry | null, estimatedAreaHa?: number | null) => {
+    (
+      nextGeom: GeoJsonGeometry | null,
+      estimatedAreaHa?: number | null,
+      source?: "pin" | "draw",
+      vertexCount?: number,
+    ) => {
       setMapError(null);
       setGeometry(nextGeom);
-      if (!nextGeom) return;
+      if (!nextGeom) {
+        setActiveWay(null);
+        setGpsAccuracyMeters(null);
+        return;
+      }
 
       if (nextGeom.type === "Point") {
         const [lon, lat] = nextGeom.coordinates;
         setLonInput(lon.toFixed(6));
         setLatInput(lat.toFixed(6));
+        if (source === "pin") {
+          setActiveWay("pin");
+          setGpsAccuracyMeters(null);
+          setPlotHowText("Pin on the map");
+        }
         void loadReservesForCoord(lat, lon);
       } else {
         const center = getGeometryCenter(nextGeom);
         setLonInput(center.lon.toFixed(6));
         setLatInput(center.lat.toFixed(6));
-        void loadReservesForCoord(center.lat, center.lon);
+        setGpsAccuracyMeters(null);
         if (estimatedAreaHa !== null && estimatedAreaHa !== undefined) {
           setAreaInput(estimatedAreaHa.toFixed(2));
         }
+        if (source === "draw") {
+          setActiveWay("draw");
+          setPlotHowText(
+            vertexCount
+              ? `Drawn on the map · ${vertexCount} corners`
+              : "Drawn on the map",
+          );
+        }
+        void loadReservesForCoord(center.lat, center.lon);
       }
     },
     [loadReservesForCoord],
   );
 
-  function handleCaptureGps() {
+  function goStep(next: WizardStep) {
+    setWizardStep(next);
+    if (wizardBodyRef.current) {
+      wizardBodyRef.current.scrollTop = 0;
+    }
+  }
+
+  function handleUseGps() {
     setMapError(null);
-    setGpsMessage(null);
-    setHighlightVillageFallback(false);
+    setMapNotice(null);
+    mapHandleRef.current?.cancelDraw();
 
     if (typeof navigator === "undefined" || !navigator.geolocation) {
-      setGpsMessage(messages.check.gpsUnavailable);
-      setHighlightVillageFallback(true);
+      setMapNotice(messages.check.gpsUnavailable);
+      setVillageOpen(true);
       return;
     }
 
@@ -291,22 +413,21 @@ export default function PlotCheckClient() {
       (position) => {
         const lat = roundCoord6(position.coords.latitude);
         const lon = roundCoord6(position.coords.longitude);
+        const acc = Math.round(position.coords.accuracy || 10);
         const pointGeom = buildPointGeometry(lon, lat);
         setGeometry(pointGeom);
+        setActiveWay("gps");
+        setGpsAccuracyMeters(acc);
+        setPlotHowText(`My location · accurate to about ${acc} m`);
         setLatInput(lat.toFixed(6));
         setLonInput(lon.toFixed(6));
         triggerMapFocus(lat, lon, 16);
         void loadReservesForCoord(lat, lon);
-        setGpsMessage(
-          interpolate(messages.check.gpsCaptured, {
-            lat: lat.toFixed(6),
-            lon: lon.toFixed(6),
-          }),
-        );
+        showToast(`Location found · accurate to about ${acc} m`, "check-circle");
       },
       () => {
-        setGpsMessage(messages.check.gpsDenied);
-        setHighlightVillageFallback(true);
+        setMapNotice(messages.check.gpsDenied);
+        setVillageOpen(true);
       },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 },
     );
@@ -314,13 +435,26 @@ export default function PlotCheckClient() {
 
   function handleStartPolygonDraw() {
     setMapError(null);
-    setDrawPolygonTrigger((prev) => prev + 1);
-    setGpsMessage(messages.check.drawModeStarted);
+    setMapNotice(null);
+    setActiveWay("draw");
+    setGpsAccuracyMeters(null);
+    mapHandleRef.current?.startDraw();
+  }
+
+  function handleClearMap() {
+    setMapError(null);
+    setMapNotice(null);
+    setGeometry(null);
+    setActiveWay(null);
+    setGpsAccuracyMeters(null);
+    setLatInput("");
+    setLonInput("");
+    mapHandleRef.current?.clearPlot();
   }
 
   function handleSetPinFromInputs() {
     setMapError(null);
-    setGpsMessage(null);
+    setMapNotice(null);
     const lat = Number.parseFloat(latInput);
     const lon = Number.parseFloat(lonInput);
     if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
@@ -333,6 +467,9 @@ export default function PlotCheckClient() {
     }
     const nextGeom = buildPointGeometry(lon, lat);
     setGeometry(nextGeom);
+    setActiveWay("pin");
+    setGpsAccuracyMeters(null);
+    setPlotHowText("From coordinates");
     setLatInput(roundCoord6(lat).toFixed(6));
     setLonInput(roundCoord6(lon).toFixed(6));
     triggerMapFocus(lat, lon, 15);
@@ -343,21 +480,28 @@ export default function PlotCheckClient() {
     const file = event.target.files?.[0];
     if (!file) return;
     setMapError(null);
-    setGpsMessage(null);
+    setMapNotice(null);
+    mapHandleRef.current?.cancelDraw();
 
     try {
       const parsed = await parseUploadedMapFile(file);
       setGeometry(parsed.geometry);
+      setActiveWay("file");
+      setGpsAccuracyMeters(null);
+      setPlotHowText("From your map file");
       setLatInput(parsed.center.lat.toFixed(6));
       setLonInput(parsed.center.lon.toFixed(6));
       if (parsed.declaredAreaHa !== null) {
         setAreaInput(parsed.declaredAreaHa.toFixed(2));
+      } else if (parsed.geometry.type !== "Point") {
+        const est = estimatePolygonAreaHa(parsed.geometry);
+        if (est !== null) setAreaInput(est.toFixed(2));
       }
       if (parsed.geometry.type === "Point") {
         triggerMapFocus(parsed.center.lat, parsed.center.lon, 15);
       }
       void loadReservesForCoord(parsed.center.lat, parsed.center.lon);
-      setGpsMessage(interpolate(messages.check.mapLoaded, { filename: file.name }));
+      showToast(`Loaded boundary from ${file.name}`, "check-circle");
     } catch (err) {
       setMapError(err instanceof Error ? err.message : messages.check.mapParseError);
     } finally {
@@ -365,128 +509,103 @@ export default function PlotCheckClient() {
     }
   }
 
-  async function handleVillageSearch(event?: React.FormEvent) {
-    if (event) event.preventDefault();
-    const trimmed = villageQuery.trim();
-    if (trimmed.length < 2) {
-      setVillageResults([]);
-      setVillageNote(messages.check.villageNoMatch);
-      return;
-    }
-
-    setVillageNote(null);
-    setIsSearchingVillage(true);
-    try {
-      if (isOffline) {
-        const offlineHits = searchOfflineVillages(trimmed, 8);
-        setVillageResults(offlineHits);
-        setVillageNote(
-          offlineHits.length > 0
-            ? messages.check.villageOfflineFallbackNote
-            : messages.check.villageNoMatch,
-        );
-        return;
-      }
-
-      const results = await searchGnDivisions(trimmed, deedDistrict.trim() || null, 8);
-      if (results.length > 0) {
-        setVillageResults(results);
-        setVillageNote(null);
-      } else {
-        const offlineHits = searchOfflineVillages(trimmed, 8);
-        setVillageResults(offlineHits);
-        setVillageNote(
-          offlineHits.length > 0 ? null : messages.check.villageNoMatch,
-        );
-      }
-    } catch {
-      const offlineHits = searchOfflineVillages(trimmed, 8);
-      setVillageResults(offlineHits);
-      setVillageNote(
-        offlineHits.length > 0
-          ? messages.check.villageOfflineFallbackNote
-          : messages.check.villageNoMatch,
-      );
-    } finally {
-      setIsSearchingVillage(false);
-    }
-  }
-
   function handleSelectVillageCentroid(item: GnCentroid) {
     triggerMapFocus(item.center_lat, item.center_lon, 14);
     void loadReservesForCoord(item.center_lat, item.center_lon);
-    setCentroidNotice(
+    setMapNotice(
       interpolate(messages.check.villageCenteredNotice, {
         gn: item.gn_division,
         district: item.district,
       }),
     );
-    if (!deedDistrict.trim()) {
-      setDeedDistrict(item.district);
-    }
-    if (!deedGn.trim()) {
-      setDeedGn(item.gn_division);
-    }
+    showToast(`Showing ${item.gn_division}. Now mark your land.`, "info");
+    if (!deedDistrict.trim()) setDeedDistrict(item.district);
+    if (!deedGn.trim()) setDeedGn(item.gn_division);
   }
 
-  function handleIntakeComplete(intake: DocumentIntakeResult, extraFilled?: Set<string>) {
+  function handleIntakeComplete(
+    intake: DocumentIntakeResult,
+    extraFilled?: Set<string>,
+  ) {
     const nextFilled = new Set<string>(extraFilled);
+    const newlyAnimated = new Set<string>();
     const fields = intake.fields;
 
     if (fields.owner_name?.value) {
       setOwnerName(String(fields.owner_name.value));
       nextFilled.add("owner_name");
+      newlyAnimated.add("owner_name");
     }
     if (fields.acres?.value !== null && fields.acres?.value !== undefined) {
       setAcresInput(String(fields.acres.value));
       nextFilled.add("acres");
+      newlyAnimated.add("acres");
     }
     if (fields.roods?.value !== null && fields.roods?.value !== undefined) {
       setRoodsInput(String(fields.roods.value));
       nextFilled.add("roods");
+      newlyAnimated.add("roods");
     }
     if (fields.perches?.value !== null && fields.perches?.value !== undefined) {
       setPerchesInput(String(fields.perches.value));
       nextFilled.add("perches");
+      newlyAnimated.add("perches");
     }
     if (fields.district?.value) {
       setDeedDistrict(String(fields.district.value));
       nextFilled.add("district");
+      newlyAnimated.add("district");
     }
     if (fields.gn_division?.value) {
       setDeedGn(String(fields.gn_division.value));
       nextFilled.add("gn_division");
+      newlyAnimated.add("gn_division");
     }
     if (fields.permit_number?.value) {
       setPermitCode(String(fields.permit_number.value));
       nextFilled.add("permit_number");
+      newlyAnimated.add("permit_number");
     }
     if (fields.rdd_reference_id?.value) {
       setRddReferenceId(String(fields.rdd_reference_id.value));
       nextFilled.add("rdd_reference_id");
+      newlyAnimated.add("rdd_reference_id");
     }
 
     setLegalityTier(intake.legality_tier);
     setFilledFields(nextFilled);
-    setLowConfFields(intake.degraded ? new Set() : new Set(intake.low_confidence_fields));
+    setLowConfFields(
+      intake.degraded ? new Set() : new Set(intake.low_confidence_fields),
+    );
+    if (newlyAnimated.size > 0) {
+      triggerFieldGlow(newlyAnimated);
+    }
 
     if (intake.gn_centroid) {
-      triggerMapFocus(intake.gn_centroid.center_lat, intake.gn_centroid.center_lon, 14);
-      void loadReservesForCoord(intake.gn_centroid.center_lat, intake.gn_centroid.center_lon);
-      setCentroidNotice(
+      triggerMapFocus(
+        intake.gn_centroid.center_lat,
+        intake.gn_centroid.center_lon,
+        14,
+      );
+      void loadReservesForCoord(
+        intake.gn_centroid.center_lat,
+        intake.gn_centroid.center_lon,
+      );
+      setMapNotice(
         interpolate(messages.check.centroidNotice, {
           gn: intake.gn_centroid.gn_division,
           district: intake.gn_centroid.district,
         }),
       );
-    } else {
-      setCentroidNotice(null);
     }
   }
 
-  function handleAtlasAssistResponse(response: AtlasAssistResponse) {
+  function handleAtlasUiActions(actions: AtlasUiAction[]) {
     const mergedFilled = new Set(filledFields);
-    for (const action of response.ui_actions) {
+    const newlyAnimated = new Set<string>();
+    let filledAny = false;
+
+    for (const action of actions) {
       if (action.type === "FILL_FORM") {
         const fields = action.payload.fields as Record<string, unknown> | undefined;
         if (fields && typeof fields === "object") {
@@ -494,36 +613,62 @@ export default function PlotCheckClient() {
           if (typeof fields.owner_name === "string" && fields.owner_name.trim()) {
             setOwnerName(fields.owner_name.trim());
             nextFilled.add("owner_name");
+            newlyAnimated.add("owner_name");
+            filledAny = true;
           }
           if (fields.acres !== undefined && fields.acres !== null) {
             setAcresInput(String(fields.acres));
             nextFilled.add("acres");
+            newlyAnimated.add("acres");
+            filledAny = true;
           }
           if (fields.roods !== undefined && fields.roods !== null) {
             setRoodsInput(String(fields.roods));
             nextFilled.add("roods");
+            newlyAnimated.add("roods");
+            filledAny = true;
           }
           if (fields.perches !== undefined && fields.perches !== null) {
             setPerchesInput(String(fields.perches));
             nextFilled.add("perches");
+            newlyAnimated.add("perches");
+            filledAny = true;
           }
           if (typeof fields.district === "string" && fields.district.trim()) {
             setDeedDistrict(fields.district.trim());
             nextFilled.add("district");
+            newlyAnimated.add("district");
+            filledAny = true;
           }
           if (typeof fields.gn_division === "string" && fields.gn_division.trim()) {
             setDeedGn(fields.gn_division.trim());
             nextFilled.add("gn_division");
+            newlyAnimated.add("gn_division");
+            filledAny = true;
           }
-          if (typeof fields.permit_number === "string" && fields.permit_number.trim()) {
+          if (
+            typeof fields.permit_number === "string" &&
+            fields.permit_number.trim()
+          ) {
             setPermitCode(fields.permit_number.trim());
             nextFilled.add("permit_number");
+            newlyAnimated.add("permit_number");
+            filledAny = true;
           }
-          if (typeof fields.rdd_reference_id === "string" && fields.rdd_reference_id.trim()) {
+          if (
+            typeof fields.rdd_reference_id === "string" &&
+            fields.rdd_reference_id.trim()
+          ) {
             setRddReferenceId(fields.rdd_reference_id.trim());
             nextFilled.add("rdd_reference_id");
+            newlyAnimated.add("rdd_reference_id");
+            filledAny = true;
           }
-          if (fields.legality_tier === 1 || fields.legality_tier === 2 || fields.legality_tier === 3) {
+          if (
+            fields.legality_tier === 1 ||
+            fields.legality_tier === 2 ||
+            fields.legality_tier === 3
+          ) {
             setLegalityTier(fields.legality_tier);
           }
           nextFilled.forEach((key) => mergedFilled.add(key));
@@ -536,13 +681,19 @@ export default function PlotCheckClient() {
       } else if (action.type === "CENTER_MAP") {
         const centerLat = Number(action.payload.center_lat);
         const centerLon = Number(action.payload.center_lon);
-        const gnName = typeof action.payload.gn_division === "string" ? action.payload.gn_division : "";
-        const distName = typeof action.payload.district === "string" ? action.payload.district : "";
+        const gnName =
+          typeof action.payload.gn_division === "string"
+            ? action.payload.gn_division
+            : "";
+        const distName =
+          typeof action.payload.district === "string"
+            ? action.payload.district
+            : "";
         if (Number.isFinite(centerLat) && Number.isFinite(centerLon)) {
           triggerMapFocus(centerLat, centerLon, Number(action.payload.zoom) || 14);
           void loadReservesForCoord(centerLat, centerLon);
           if (gnName && distName) {
-            setCentroidNotice(
+            setMapNotice(
               interpolate(messages.check.centroidNotice, {
                 gn: gnName,
                 district: distName,
@@ -555,15 +706,11 @@ export default function PlotCheckClient() {
       }
     }
 
-    if (response.intake && !response.intake.degraded) {
-      handleIntakeComplete(response.intake, mergedFilled);
+    if (newlyAnimated.size > 0) {
+      triggerFieldGlow(newlyAnimated);
     }
-
-    if (response.audit_result) {
-      setAuditResult(response.audit_result);
-      setTimeout(() => {
-        resultSectionRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
-      }, 50);
+    if (filledAny && wizardStep === 1 && geometry) {
+      goStep(2);
     }
   }
 
@@ -578,15 +725,16 @@ export default function PlotCheckClient() {
     setRddReferenceId("");
     setFilledFields(new Set());
     setLowConfFields(new Set());
-    setCentroidNotice(null);
+    setGlowFields(new Set());
     setPendingOfflinePhoto(null);
+    deedUploadRef.current?.reset();
   }
 
   async function handleSaveForLater() {
     setQueueStatusMessage(null);
     setQueueStatusError(null);
     if (!geometry) {
-      setQueueStatusError(messages.check.missingGeom);
+      setAuditError(messages.check.missingGeom);
       return;
     }
 
@@ -606,12 +754,13 @@ export default function PlotCheckClient() {
         rdd_reference_id: rddReferenceId,
         district: deedDistrict,
         gn_division: deedGn,
-        language,
+        language: lang,
       });
       setPendingOfflinePhoto(null);
       const updated = await listOfflineDrafts();
       setDrafts(updated);
-      setQueueStatusMessage(messages.check.savedOfflineToast);
+      showToast("Saved on this phone. Works without internet.", "check-circle");
+      setSavedOpen(true);
     } catch (err) {
       setQueueStatusError(
         err instanceof Error ? err.message : "Could not save offline plot draft.",
@@ -652,7 +801,9 @@ export default function PlotCheckClient() {
         );
       }
 
-      const firstSynced = summary.drafts.find((d) => d.synced && d.last_audit_result);
+      const firstSynced = summary.drafts.find(
+        (d) => d.synced && d.last_audit_result,
+      );
       if (firstSynced?.last_audit_result) {
         setAuditResult(firstSynced.last_audit_result);
       }
@@ -673,10 +824,12 @@ export default function PlotCheckClient() {
       await clearAllOfflineDrafts();
       setPendingOfflinePhoto(null);
       setDrafts([]);
-      setQueueStatusMessage(messages.check.deletedSavedToast);
+      showToast("Saved plots deleted from this phone", "check-circle");
     } catch (err) {
       setQueueStatusError(
-        err instanceof Error ? err.message : "Could not delete saved drafts from this phone.",
+        err instanceof Error
+          ? err.message
+          : "Could not delete saved drafts from this phone.",
       );
     }
   }
@@ -700,7 +853,11 @@ export default function PlotCheckClient() {
     const center = getGeometryCenter(draft.geometry_geojson);
     setLatInput(center.lat.toFixed(6));
     setLonInput(center.lon.toFixed(6));
-    setAreaInput(draft.declared_area_ha !== null ? draft.declared_area_ha.toFixed(2) : "");
+    setAreaInput(
+      draft.declared_area_ha !== null ? draft.declared_area_ha.toFixed(2) : "",
+    );
+    setPlotHowText("Loaded from saved draft");
+    setActiveWay(draft.geometry_geojson.type === "Point" ? "pin" : "draw");
     triggerMapFocus(center.lat, center.lon, 15);
     void loadReservesForCoord(center.lat, center.lon);
 
@@ -715,18 +872,22 @@ export default function PlotCheckClient() {
     setRddReferenceId(draft.rdd_reference_id);
     if (draft.last_audit_result) {
       setAuditResult(draft.last_audit_result);
+      goStep(3);
+    } else {
+      goStep(2);
     }
   }
 
-  function handleViewDraftResult(result: PlotAuditResult, draft: OfflineDraftRecord) {
+  function handleViewDraftResult(
+    result: PlotAuditResult,
+    draft: OfflineDraftRecord,
+  ) {
     handleLoadDraftIntoForm(draft);
     setAuditResult(result);
-    setTimeout(() => {
-      resultSectionRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
-    }, 50);
+    goStep(3);
   }
 
-  async function handleCheckPlot() {
+  async function handleRunCheck() {
     setAuditError(null);
     if (!geometry) {
       setAuditError(messages.check.missingGeom);
@@ -738,29 +899,43 @@ export default function PlotCheckClient() {
     const roods = parseOptionalNumber(roodsInput);
     const perches = parseOptionalNumber(perchesInput);
 
-    setIsAuditing(true);
+    setCheckActiveStep(0);
+    setCheckCompletedCount(0);
+    goStep("check");
+    mapHandleRef.current?.flyToPlot();
+
     try {
-      const result = await auditPlot({
-        geometry,
-        declared_area_ha: parsedArea,
-        auto_repair_geometry: false,
-        acres,
-        roods,
-        perches,
-        deed_district: deedDistrict.trim() || null,
-        deed_gn: deedGn.trim() || null,
-        owner_name: ownerName.trim() || null,
-        permit_code: permitCode.trim() || null,
-        rdd_reference_id: rddReferenceId.trim() || null,
-        legality_tier: legalityTier,
-        language,
-        include_ai_explanation: true,
-      });
+      const result = await auditPlotStream(
+        {
+          geometry,
+          declared_area_ha: parsedArea,
+          auto_repair_geometry: false,
+          acres,
+          roods,
+          perches,
+          deed_district: deedDistrict.trim() || null,
+          deed_gn: deedGn.trim() || null,
+          owner_name: ownerName.trim() || null,
+          permit_code: permitCode.trim() || null,
+          rdd_reference_id: rddReferenceId.trim() || null,
+          legality_tier: legalityTier,
+          language: lang,
+          include_ai_explanation: true,
+        },
+        {
+          onTrace: (step: TraceStep) => {
+            const idx = mapTraceStepToCheckIndex(step.step_id);
+            setCheckCompletedCount(Math.min(4, idx));
+            setCheckActiveStep(Math.min(4, idx));
+          },
+        },
+      );
+
+      setCheckCompletedCount(5);
+      setCheckActiveStep(5);
       setAuditResult(result);
       setPendingOfflinePhoto(null);
-      setTimeout(() => {
-        resultSectionRef.current?.scrollIntoView({ behavior: "auto", block: "start" });
-      }, 50);
+      goStep(3);
     } catch (err) {
       if (err instanceof ApiError) {
         setAuditError(err.detail);
@@ -769,645 +944,1059 @@ export default function PlotCheckClient() {
       } else {
         setAuditError(messages.check.auditErrorGeneric);
       }
-    } finally {
-      setIsAuditing(false);
+      goStep(2);
     }
   }
 
-  function fieldHighlightClass(fieldName: string): string {
+  function handleCheckAnother() {
+    handleClearMap();
+    handleResetPaperFields();
+    setAuditResult(null);
+    setAuditError(null);
+    goStep(1);
+  }
+
+  function openAtlasVoice() {
+    setAssistantOpen(true);
+    setVoiceTriggerSeq((prev) => prev + 1);
+  }
+
+  function openDeedSnap() {
+    if (geometry) {
+      goStep(2);
+      window.setTimeout(() => {
+        deedUploadRef.current?.openCamera();
+      }, 220);
+    } else {
+      setAssistantOpen(true);
+      showToast("Attach a deed photo here or mark your plot first", "info");
+    }
+  }
+
+  const parsedArea = parseOptionalNumber(areaInput);
+  const isPointPlot = geometry?.type === "Point";
+  const areaTooLarge = Boolean(
+    isPointPlot && parsedArea !== null && parsedArea > 4,
+  );
+  const areaInvalid = Boolean(
+    isPointPlot && (parsedArea === null || parsedArea <= 0),
+  );
+  const canAdvanceStep1 = Boolean(geometry) && !areaTooLarge && !areaInvalid;
+
+  const displayHa = useMemo(() => {
+    if (!geometry) return "0.00";
+    if (geometry.type === "Point") {
+      return parsedArea !== null && parsedArea > 0 ? parsedArea.toFixed(2) : "0.00";
+    }
+    const est = estimatePolygonAreaHa(geometry);
+    if (est !== null) return est.toFixed(2);
+    return parsedArea !== null ? parsedArea.toFixed(2) : "0.00";
+  }, [geometry, parsedArea]);
+
+  const arpPreviewHa = useMemo(() => {
+    const a = parseOptionalNumber(acresInput) ?? 0;
+    const r = parseOptionalNumber(roodsInput) ?? 0;
+    const p = parseOptionalNumber(perchesInput) ?? 0;
+    if (a === 0 && r === 0 && p === 0) return null;
+    return a * 0.404686 + r * 0.101171 + p * 0.002529;
+  }, [acresInput, roodsInput, perchesInput]);
+
+  function fieldInputClass(fieldName: string): string {
+    const classes = ["input"];
     if (lowConfFields.has(fieldName)) {
-      return "border-review-border bg-review-bg focus:border-review-ink";
+      classes.push("low");
+    } else if (filledFields.has(fieldName)) {
+      classes.push("atlas-filled");
     }
-    return "border-border bg-surface focus:border-border-strong";
+    if (glowFields.has(fieldName)) {
+      classes.push("glow");
+    }
+    return classes.join(" ");
   }
 
-  function fieldBadge(fieldName: string) {
+  function renderFillBadge(fieldName: string) {
     if (lowConfFields.has(fieldName)) {
       return (
-        <span className="text-[11px] font-medium text-review-ink">
-          {messages.check.lowConfBadge}
+        <span className="fill-badge low">
+          <WarningCircle size={13} weight="fill" aria-hidden="true" />
+          <span>Not sure. Please check.</span>
         </span>
       );
     }
     if (filledFields.has(fieldName)) {
       return (
-        <span className="text-[11px] font-medium text-atlas">
-          {interpolate(messages.check.deedFilled, { assistant: BRAND.assistantName })}
+        <span className="fill-badge">
+          <Sparkle size={13} weight="fill" aria-hidden="true" />
+          <span>
+            {interpolate(messages.check.deedFilled, {
+              assistant: BRAND.assistantName,
+            })}
+          </span>
         </span>
       );
     }
     return null;
   }
 
-  const parsedAreaNum = parseOptionalNumber(areaInput);
-  const showPolygonGuidance =
-    geometry?.type === "Point" && parsedAreaNum !== null && parsedAreaNum > 4.0;
+  const railMainItems: AppRailItem[] = [
+    {
+      id: "check",
+      label: "Plot Check",
+      icon: <MapPinArea size={23} weight="light" aria-hidden="true" />,
+      current: !savedOpen,
+      onClick: () => setSavedOpen(false),
+    },
+    {
+      id: "saved",
+      label: "Saved plots",
+      icon: <BookmarksSimple size={23} weight="light" aria-hidden="true" />,
+      current: savedOpen,
+      badge: drafts.length > 0 ? drafts.length : undefined,
+      onClick: () => setSavedOpen((prev) => !prev),
+    },
+  ];
 
-  const langFontClass =
-    language === "si" ? "font-lang-si" : language === "ta" ? "font-lang-ta" : "";
+  const railLowerItems: AppRailItem[] = [
+    {
+      id: "watch",
+      label: "Forest Watch",
+      icon: <Buildings size={23} weight="light" aria-hidden="true" />,
+      href: "/watch",
+    },
+    {
+      id: "how",
+      label: "How it works",
+      icon: <BookOpenText size={23} weight="light" aria-hidden="true" />,
+      onClick: () => setGuideOpen(true),
+    },
+  ];
+
+  const assistantSuggestions: AssistantSuggestion[] = [
+    {
+      label: "Read my deed and fill the details",
+      query: "How do I scan my deed and fill the form?",
+      icon: <Camera size={20} weight="light" />,
+    },
+    {
+      label: "What does the 4 hectare rule mean?",
+      query: "What does the 4 hectare rule mean?",
+      icon: <Ruler size={20} weight="light" />,
+    },
+    {
+      label: "I have family land without a deed",
+      query: "I have family land without a deed",
+      icon: <UsersThree size={20} weight="light" />,
+    },
+  ];
+
+  const stepWhyText =
+    wizardStep === 1
+      ? !geometry
+        ? "Mark your land to continue."
+        : areaTooLarge
+          ? "Over 4 ha: please draw the corners."
+          : areaInvalid
+            ? "Enter a plot size above 0 ha."
+            : ""
+      : "";
+
+  const centerCoords = useMemo(
+    () => (geometry ? getGeometryCenter(geometry) : null),
+    [geometry],
+  );
+
+  const screenContext = useMemo(
+    () => ({
+      route: "/check",
+      step: wizardStep,
+      geometry_type: geometry?.type ?? null,
+      declared_area_ha: parsedArea,
+      center: centerCoords,
+      legality_tier: legalityTier,
+      owner_name: ownerName || null,
+      deed_district: deedDistrict || null,
+      deed_gn: deedGn || null,
+      permit_code: permitCode || null,
+      latest_verdict: auditResult?.verdict.verdict ?? null,
+      latest_rule_id: auditResult?.verdict.rule_id ?? null,
+    }),
+    [
+      wizardStep,
+      geometry,
+      parsedArea,
+      centerCoords,
+      legalityTier,
+      ownerName,
+      deedDistrict,
+      deedGn,
+      permitCode,
+      auditResult,
+    ],
+  );
+
+  const numericStep = wizardStep === "check" ? 2 : wizardStep;
 
   return (
-    <div
-      className={`mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5 px-4 pb-28 pt-5 sm:px-6 lg:pb-12 ${langFontClass}`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Link
-            href="/"
-            className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border bg-surface px-3 text-sm font-medium text-ink-primary hover:border-border-strong"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            <span>{messages.nav.back}</span>
-          </Link>
-          <span className="inline-flex min-h-[32px] items-center rounded-[6px] border border-pass-border bg-pass-bg px-3 text-xs font-medium text-pass-ink">
-            {messages.nav.zeroLogin}
-          </span>
-        </div>
+    <>
+      <PlotMap
+        geometry={geometry}
+        declaredAreaHa={parsedArea}
+        gpsAccuracyMeters={gpsAccuracyMeters}
+        reserves={reserves}
+        focusTarget={focusTarget}
+        allowClickPin={wizardStep === 1}
+        onMapReady={(handle) => {
+          mapHandleRef.current = handle;
+        }}
+        onDrawStateChange={setDrawState}
+        onGeometryChange={handleMapGeometryChange}
+        onDrawTooFewVertices={() => {
+          showToast("Tap at least 3 corners", "warning");
+        }}
+      />
 
-        <div
-          className="inline-flex items-center gap-1 rounded-[6px] border border-border bg-surface p-1"
-          role="group"
-          aria-label="Language switcher"
-        >
-          <Languages className="ml-2 h-4 w-4 text-ink-muted" aria-hidden="true" />
-          {LANGUAGE_OPTIONS.map((opt) => (
-            <button
-              key={opt.code}
-              type="button"
-              onClick={() => handleLanguageSwitch(opt.code)}
-              aria-pressed={language === opt.code}
-              className={`min-h-[48px] rounded-[6px] px-3 text-xs font-medium transition-colors ${
-                language === opt.code
-                  ? "bg-brand text-white"
-                  : "text-ink-secondary hover:bg-surface-subtle"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+      <CheckingScanOverlay active={wizardStep === "check"} />
+
+      {/* Mobile top-left logo */}
+      <div className="topl">
+        <Link href="/" aria-label={`${BRAND.appName} home`}>
+          <LogoMark className="h-10 w-10 rounded-[13px]" />
+        </Link>
+      </div>
+
+      {/* Left floating navigation rail */}
+      <AppRail
+        mainItems={railMainItems}
+        lowerItems={railLowerItems}
+        showLanguageItem
+        showAssistantSlot
+        assistantState={assistantOrbState}
+        onOpenAssistant={() => setAssistantOpen((prev) => !prev)}
+        signInHref="/watch"
+      />
+
+      {/* Right-edge floating map toolbar */}
+      <div className="mtools" aria-label="Map tools">
+        <div className="grp">
+          <button
+            type="button"
+            onClick={() => {
+              if (wizardStep !== 1) goStep(1);
+              handleUseGps();
+            }}
+            aria-label="Use my location"
+            title="Use my location"
+          >
+            <CrosshairSimple size={20} weight="light" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-pressed={drawState.pinMode}
+            onClick={() => {
+              if (wizardStep !== 1) goStep(1);
+              mapHandleRef.current?.startPinMode();
+              showToast("Tap your land on the map", "info");
+            }}
+            aria-label="Drop a pin"
+            title="Drop a pin"
+          >
+            <MapPin size={20} weight="light" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-pressed={drawState.active}
+            onClick={() => {
+              if (wizardStep !== 1) goStep(1);
+              handleStartPolygonDraw();
+            }}
+            aria-label="Draw land corners"
+            title="Draw land corners"
+          >
+            <Polygon size={20} weight="light" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              handleClearMap();
+              setAuditResult(null);
+              if (wizardStep !== 1) goStep(1);
+            }}
+            aria-label="Clear the map"
+            title="Clear the map"
+          >
+            <Eraser size={20} weight="light" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="grp">
+          <button
+            type="button"
+            onClick={() => mapHandleRef.current?.zoomIn()}
+            aria-label="Zoom in"
+            title="Zoom in"
+          >
+            <Plus size={19} weight="light" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            onClick={() => mapHandleRef.current?.zoomOut()}
+            aria-label="Zoom out"
+            title="Zoom out"
+          >
+            <Minus size={19} weight="light" aria-hidden="true" />
+          </button>
         </div>
       </div>
 
-      <IosInstallHint
-        hintText={messages.pwa.iosHint}
-        dismissLabel={messages.pwa.dismissHint}
-      />
+      {/* Active polygon draw banner */}
+      <div className={`drawhint glass-dark ${drawState.active ? "on" : ""}`.trim()}>
+        <HandPointing size={18} weight="light" aria-hidden="true" />
+        <span className="text-sm font-medium">
+          {drawState.vertexCount === 0
+            ? "Tap each corner of your land"
+            : `${drawState.vertexCount} corner${drawState.vertexCount > 1 ? "s" : ""} · tap Finish when done`}
+        </span>
+        <Button
+          variant="lime"
+          size="sm"
+          onClick={() => {
+            mapHandleRef.current?.finishDraw();
+          }}
+        >
+          Finish
+        </Button>
+        <IconButton
+          flat
+          sm
+          onClick={() => mapHandleRef.current?.cancelDraw()}
+          aria-label="Cancel drawing"
+        >
+          <X size={15} weight="light" aria-hidden="true" />
+        </IconButton>
+      </div>
 
-      <section className="flex flex-col gap-1.5">
-        <h1 className="text-2xl font-semibold tracking-[-0.02em] text-ink-primary sm:text-[28px] sm:leading-[34px]">
-          {messages.check.title}
-        </h1>
-        <p className="text-[15px] leading-6 text-ink-secondary">{messages.check.subtitle}</p>
-      </section>
+      {/* Floating 3-size wizard panel */}
+      <Panel
+        panelKey="check-wizard"
+        tabLabel="Check my plot"
+        tabIcon={<MapPinArea size={18} weight="light" />}
+        tabTop="12px"
+        sizerEnabled
+        className={`wz ${wizardStep !== 1 ? "tall" : ""} ${drawState.active ? "draw-compact" : ""} ${savedOpen ? "opacity-0 pointer-events-none" : ""}`.trim()}
+        ariaLabel="Plot check"
+        inert={savedOpen}
+        ariaHidden={savedOpen}
+      >
+        <div className="grab" />
 
-      <AtlasSpeakSnapBar
-        language={language}
-        isOffline={isOffline}
-        screenContext={{
-          geometry,
-          declared_area_ha: parsedAreaNum,
-          legality_tier: legalityTier,
-          owner_name: ownerName.trim() || null,
-          acres: parseOptionalNumber(acresInput),
-          roods: parseOptionalNumber(roodsInput),
-          perches: parseOptionalNumber(perchesInput),
-          district: deedDistrict.trim() || null,
-          gn_division: deedGn.trim() || null,
-          permit_code: permitCode.trim() || null,
-          rdd_reference_id: rddReferenceId.trim() || null,
-          last_rule_id: auditResult?.verdict.rule_id ?? null,
-        }}
-        onDeedFileSelected={(file) => deedUploadRef.current?.processFile(file)}
-        onOpenGuide={() => setGuideOpen(true)}
-        onResponse={handleAtlasAssistResponse}
-      />
-
-      <div className="grid gap-6 lg:grid-cols-12">
-        <section className="flex flex-col gap-4 lg:col-span-6">
-          <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[18px] font-semibold text-ink-primary">
-                {messages.check.step1Title}
-              </h2>
-              <span className="text-xs text-ink-muted">{messages.check.epsgNote}</span>
-            </div>
-
-            <div className="grid gap-2 sm:grid-cols-3">
-              <button
-                type="button"
-                onClick={handleCaptureGps}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-brand px-3 text-sm font-medium text-white transition-colors hover:bg-brand-hover"
-              >
-                <Compass className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{messages.check.captureLocation}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleStartPolygonDraw}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
-              >
-                <Pencil className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-                <span>{messages.check.drawCorners}</span>
-              </button>
-
-              <input
-                ref={mapFileInputRef}
-                type="file"
-                accept=".geojson,.json,.kml,application/geo+json,application/json"
-                onChange={handleMapFileUpload}
-                className="sr-only"
-                aria-label={messages.check.uploadMap}
-              />
-              <button
-                type="button"
-                onClick={() => mapFileInputRef.current?.click()}
-                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
-              >
-                <FileUp className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-                <span>{messages.check.uploadMap}</span>
-              </button>
-            </div>
-
-            {gpsMessage && (
-              <div className="rounded-[6px] border border-border bg-surface-subtle px-3 py-2 text-xs leading-[18px] text-ink-secondary">
-                {gpsMessage}
-              </div>
-            )}
-
-            {centroidNotice && (
-              <div className="rounded-[6px] border border-atlas bg-atlas-soft px-3 py-2 text-xs leading-[18px] text-atlas">
-                {centroidNotice}
-              </div>
-            )}
-
-            {mapError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-[6px] border border-block-border bg-block-bg px-3 py-2 text-xs text-block-ink"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{mapError}</span>
-              </div>
-            )}
-
-            <PlotMap
-              geometry={geometry}
-              reserves={reserves}
-              focusTarget={focusTarget}
-              drawPolygonTrigger={drawPolygonTrigger}
-              onGeometryChange={handleMapGeometryChange}
-            />
-
-            <form
-              onSubmit={handleVillageSearch}
-              className={`flex flex-col gap-2 rounded-[6px] border p-3 ${
-                highlightVillageFallback
-                  ? "border-review-border bg-review-bg"
-                  : "border-border bg-surface-subtle"
-              }`}
+        <div className="wz-head">
+          <div className="wz-title">
+            <h1>Check my plot</h1>
+          </div>
+          <div className="steps" role="list">
+            <button
+              type="button"
+              className={`stp ${numericStep > 1 && canAdvanceStep1 ? "done" : ""}`.trim()}
+              aria-current={wizardStep === 1 ? "step" : undefined}
+              disabled={wizardStep === "check"}
+              onClick={() => goStep(1)}
             >
-              <label
-                htmlFor="village-search-input"
-                className="text-xs font-medium text-ink-secondary"
-              >
-                {messages.check.villageSearchLabel}
-              </label>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <input
-                  id="village-search-input"
-                  type="text"
-                  value={villageQuery}
-                  onChange={(e) => setVillageQuery(e.target.value)}
-                  placeholder={messages.check.villageSearchPlaceholder}
-                  className="min-h-[48px] flex-1 rounded-[6px] border border-border bg-surface px-3 text-[15px] text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={isSearchingVillage}
-                  className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary hover:bg-surface-subtle disabled:opacity-60"
-                >
-                  <Search className="h-4 w-4 text-brand" aria-hidden="true" />
-                  <span>
-                    {isSearchingVillage
-                      ? messages.check.villageSearching
-                      : messages.check.villageSearchBtn}
-                  </span>
-                </button>
+              <span className="n">1</span>
+              <span>Plot</span>
+            </button>
+            <button
+              type="button"
+              className={`stp ${wizardStep === 3 ? "done" : ""}`.trim()}
+              aria-current={wizardStep === 2 ? "step" : undefined}
+              disabled={!canAdvanceStep1 || wizardStep === "check"}
+              onClick={() => goStep(2)}
+            >
+              <span className="n">2</span>
+              <span>Land details</span>
+            </button>
+            <button
+              type="button"
+              className="stp"
+              aria-current={wizardStep === 3 ? "step" : undefined}
+              disabled={!auditResult || wizardStep === "check"}
+              onClick={() => {
+                if (auditResult) goStep(3);
+              }}
+            >
+              <span className="n">3</span>
+              <span>Report</span>
+            </button>
+          </div>
+        </div>
+
+        <div ref={wizardBodyRef} className="wz-body">
+          {wizardStep === 1 ? (
+            <div className="pane">
+              <div>
+                <h2 className="q">Where is your rubber land?</h2>
+                <p className="qs">
+                  Mark it on the map. We never guess your location.
+                </p>
               </div>
-              {villageNote && <p className="text-xs text-ink-secondary">{villageNote}</p>}
-              {villageResults.length > 0 && (
-                <div className="flex flex-wrap gap-2 pt-1">
-                  {villageResults.map((item) => (
-                    <button
-                      key={`${item.adm4_pcode}-${item.gn_division}`}
-                      type="button"
-                      onClick={() => handleSelectVillageCentroid(item)}
-                      className="inline-flex min-h-[48px] items-center gap-1.5 rounded-[6px] border border-border-strong bg-surface px-3 text-xs font-medium text-ink-primary hover:border-brand hover:bg-brand-soft"
-                    >
-                      <MapPin className="h-3.5 w-3.5 text-brand" aria-hidden="true" />
-                      <span>
-                        {item.gn_division}, {item.district}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </form>
 
-            <div className="grid gap-3 sm:grid-cols-12">
-              <label className="flex flex-col gap-1 sm:col-span-4">
-                <span className="text-xs font-medium text-ink-secondary">
-                  {messages.check.latLabel}
+              <div className="abar">
+                <AssistantOrb size="sm" state={assistantOrbState} />
+                <span className="t">
+                  <b>Speak or snap to fill</b>
+                  Sinhala, Tamil, English, Singlish or Tanglish
                 </span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={latInput}
-                  onChange={(e) => setLatInput(e.target.value)}
-                  className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] tabular-nums text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-                />
-              </label>
+                <IconButton
+                  onClick={openAtlasVoice}
+                  aria-label={`Speak to ${BRAND.assistantName}`}
+                  title={`Speak to ${BRAND.assistantName}`}
+                >
+                  <Microphone size={19} weight="light" aria-hidden="true" />
+                </IconButton>
+                <IconButton
+                  onClick={openDeedSnap}
+                  aria-label="Snap your deed or permit"
+                  title="Snap your deed or permit"
+                >
+                  <Camera size={19} weight="light" aria-hidden="true" />
+                </IconButton>
+              </div>
 
-              <label className="flex flex-col gap-1 sm:col-span-4">
-                <span className="text-xs font-medium text-ink-secondary">
-                  {messages.check.lonLabel}
-                </span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={lonInput}
-                  onChange={(e) => setLonInput(e.target.value)}
-                  className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] tabular-nums text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-                />
-              </label>
-
-              <div className="flex items-end sm:col-span-4">
+              <div className="ways">
                 <button
                   type="button"
-                  onClick={handleSetPinFromInputs}
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
+                  className="way"
+                  aria-pressed={activeWay === "gps"}
+                  onClick={handleUseGps}
                 >
-                  <MapPin className="h-4 w-4 text-brand" aria-hidden="true" />
-                  <span>{messages.check.setPin}</span>
+                  <span className="wi" aria-hidden="true">
+                    <CrosshairSimple size={22} weight="light" />
+                  </span>
+                  <span>
+                    <b>Use my location</b>
+                    <span className="s">
+                      Stand on your land. For plots up to 4 hectares.
+                    </span>
+                  </span>
+                  <CaretRight
+                    size={18}
+                    weight="light"
+                    className="way-caret"
+                    aria-hidden="true"
+                  />
                 </button>
+
+                <button
+                  type="button"
+                  className="way"
+                  aria-pressed={activeWay === "draw"}
+                  onClick={handleStartPolygonDraw}
+                >
+                  <span className="wi" aria-hidden="true">
+                    <Polygon size={22} weight="light" />
+                  </span>
+                  <span>
+                    <b>Draw my land</b>
+                    <span className="s">
+                      Tap each corner on the map. Needed for plots over 4 hectares.
+                    </span>
+                  </span>
+                  <CaretRight
+                    size={18}
+                    weight="light"
+                    className="way-caret"
+                    aria-hidden="true"
+                  />
+                </button>
+
+                <label className="way cursor-pointer">
+                  <span className="wi" aria-hidden="true">
+                    <FileArrowUp size={22} weight="light" />
+                  </span>
+                  <span>
+                    <b>Upload a map file</b>
+                    <span className="s">
+                      KML or GeoJSON from a surveyor or collector
+                    </span>
+                  </span>
+                  <CaretRight
+                    size={18}
+                    weight="light"
+                    className="way-caret"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="file"
+                    accept=".kml,.geojson,.json"
+                    hidden
+                    onChange={handleMapFileUpload}
+                  />
+                </label>
               </div>
-            </div>
 
-            <div className="flex flex-col gap-1.5">
-              <label className="flex flex-col gap-1">
-                <span className="text-xs font-medium text-ink-secondary">
-                  {messages.check.areaLabel}
-                </span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={areaInput}
-                  onChange={(e) => setAreaInput(e.target.value)}
-                  placeholder="e.g. 1.00"
-                  className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] tabular-nums text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-                />
-              </label>
-              <p className="text-xs leading-[18px] text-ink-muted">{messages.check.areaHelp}</p>
-              {showPolygonGuidance && (
-                <p className="rounded-[6px] border border-review-border bg-review-bg px-3 py-2 text-xs text-review-ink">
-                  {messages.check.polygonAlert}
-                </p>
-              )}
-            </div>
-          </div>
-        </section>
-
-        <section className="flex flex-col gap-4 lg:col-span-6">
-          <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
-            <h2 className="text-[18px] font-semibold text-ink-primary">
-              {messages.check.step2Title}
-            </h2>
-            <div className="grid gap-2">
-              {tierOptions.map((opt) => {
-                const selected = legalityTier === opt.tier;
-                return (
+              {geometry ? (
+                <div className="plot-sum">
+                  <Polygon
+                    size={28}
+                    weight="light"
+                    className="shrink-0 text-[var(--lime)]"
+                    aria-hidden="true"
+                  />
+                  <div className="grow">
+                    <div className="big">
+                      <span>{displayHa}</span>
+                      <small>ha</small>
+                    </div>
+                    <div className="text-[12.5px] opacity-80">{plotHowText}</div>
+                  </div>
                   <button
-                    key={opt.tier}
                     type="button"
-                    onClick={() => setLegalityTier(opt.tier)}
-                    aria-pressed={selected}
-                    className={`flex min-h-[48px] items-start gap-3 rounded-[6px] border p-3 text-left transition-colors ${
-                      selected
-                        ? "border-brand bg-brand-soft text-ink-primary"
-                        : "border-border bg-surface text-ink-secondary hover:border-border-strong"
-                    }`}
+                    className="btn btn-sm bg-white/15 text-white hover:bg-white/25"
+                    onClick={handleStartPolygonDraw}
                   >
-                    <CheckCircle2
-                      className={`mt-0.5 h-4 w-4 shrink-0 ${
-                        selected ? "text-brand" : "text-ink-muted"
-                      }`}
+                    <PencilSimple size={15} weight="light" aria-hidden="true" />
+                    <span>Change</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {isPointPlot ? (
+                <div className="field">
+                  <div className="flabel">
+                    <span className="label">Plot size</span>
+                    <span className="small">Hectares</span>
+                  </div>
+                  <label className={`input ${areaTooLarge ? "bad" : ""}`.trim()}>
+                    <Ruler
+                      size={18}
+                      weight="light"
+                      className="adorn"
                       aria-hidden="true"
                     />
-                    <div className="flex flex-col gap-0.5">
-                      <span className="text-sm font-medium text-ink-primary">{opt.title}</span>
-                      <span className="text-xs leading-[18px] text-ink-secondary">
-                        {opt.description}
+                    <input
+                      inputMode="decimal"
+                      value={areaInput}
+                      onChange={(e) => setAreaInput(e.target.value)}
+                      aria-label="Plot size in hectares"
+                    />
+                    <span className="adorn">ha</span>
+                  </label>
+                  {areaTooLarge ? (
+                    <span className="err">
+                      <WarningCircle size={15} weight="fill" aria-hidden="true" />
+                      <span>
+                        Over 4.00 ha: please draw all corners on the map.
                       </span>
+                    </span>
+                  ) : (
+                    <span className="hint">
+                      A single pin is fine up to 4.00 ha. Bigger plots need their
+                      corners drawn.
+                    </span>
+                  )}
+                </div>
+              ) : null}
+
+              {mapError ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[14px] bg-[var(--block-bg)] p-3 text-xs text-[var(--block)]"
+                >
+                  <WarningCircle
+                    size={16}
+                    weight="fill"
+                    className="mt-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{mapError}</span>
+                </div>
+              ) : null}
+
+              {mapNotice ? (
+                <div className="rounded-[14px] bg-[var(--lime-soft)] px-3 py-2.5 text-xs text-[var(--ink-2)]">
+                  {mapNotice}
+                </div>
+              ) : null}
+
+              <details
+                className="more"
+                open={villageOpen}
+                onToggle={(e) =>
+                  setVillageOpen((e.currentTarget as HTMLDetailsElement).open)
+                }
+              >
+                <summary>
+                  <MagnifyingGlass size={17} weight="light" aria-hidden="true" />
+                  <span>Location is off? Find your village</span>
+                  <CaretDown
+                    size={16}
+                    weight="light"
+                    className="more-caret"
+                    aria-hidden="true"
+                  />
+                </summary>
+                <div className="in">
+                  <div className="flex gap-2">
+                    <label className="input flex-1">
+                      <input
+                        value={villageQuery}
+                        onChange={(e) => setVillageQuery(e.target.value)}
+                        placeholder="Village or GN division, e.g. Dodangoda"
+                        aria-label="Village or GN division"
+                      />
+                    </label>
+                    <Button
+                      variant="dark"
+                      onClick={() => void runVillageLookup(villageQuery)}
+                      disabled={isSearchingVillage}
+                    >
+                      {isSearchingVillage ? "..." : "Find"}
+                    </Button>
+                  </div>
+                  <span className="hint">
+                    Moves the map to the village centre. It does not set your
+                    plot.
+                  </span>
+
+                  {villageNote ? (
+                    <span className="small text-[var(--review)]">{villageNote}</span>
+                  ) : null}
+
+                  {villageResults.length > 0 ? (
+                    <div className="grid gap-1.5">
+                      {villageResults.map((item) => (
+                        <button
+                          key={item.adm4_pcode || `${item.gn_division}-${item.center_lat}`}
+                          type="button"
+                          onClick={() => handleSelectVillageCentroid(item)}
+                          className="flex items-center justify-between gap-2 rounded-[12px] bg-[var(--surface-2)] px-3 py-2.5 text-left text-xs transition-colors hover:bg-[var(--lime-soft)]"
+                        >
+                          <span>
+                            <b className="block text-[13px] text-[var(--ink)]">
+                              {item.gn_division}
+                            </b>
+                            <span className="small">
+                              {item.ds_division}, {item.district}
+                            </span>
+                          </span>
+                          <MapPin
+                            size={16}
+                            weight="light"
+                            className="shrink-0 text-[var(--forest-3)]"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      ))}
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <DeedUploadCard
-            ref={deedUploadRef}
-            language={language}
-            legalityTier={legalityTier}
-            isOffline={isOffline}
-            pendingOfflinePhoto={pendingOfflinePhoto}
-            onOfflinePhotoReady={setPendingOfflinePhoto}
-            onIntakeComplete={handleIntakeComplete}
-          />
-
-          <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[18px] font-semibold text-ink-primary">
-                {messages.check.step3Title}
-              </h2>
-              <button
-                type="button"
-                onClick={handleResetPaperFields}
-                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-[6px] border border-border bg-surface-subtle px-3 text-xs font-medium text-ink-secondary hover:text-ink-primary"
-              >
-                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{messages.check.clearPaper}</span>
-              </button>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="flex flex-col gap-1 sm:col-span-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    {messages.check.ownerLabel}
-                  </span>
-                  {fieldBadge("owner_name")}
+                  ) : null}
                 </div>
-                <input
-                  type="text"
-                  value={ownerName}
-                  onChange={(e) => setOwnerName(e.target.value)}
-                  placeholder="e.g. K. Perera"
-                  className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("owner_name")}`}
-                />
-              </label>
+              </details>
 
-              <div className="grid grid-cols-3 gap-2 sm:col-span-2">
-                <label className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-xs font-medium text-ink-secondary">
-                      {messages.check.acresLabel}
-                    </span>
-                    {fieldBadge("acres")}
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={acresInput}
-                    onChange={(e) => setAcresInput(e.target.value)}
-                    placeholder="0"
-                    className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] tabular-nums text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("acres")}`}
+              <details className="more">
+                <summary>
+                  <Hash size={17} weight="light" aria-hidden="true" />
+                  <span>Enter coordinates instead</span>
+                  <CaretDown
+                    size={16}
+                    weight="light"
+                    className="more-caret"
+                    aria-hidden="true"
                   />
-                </label>
+                </summary>
+                <div className="in">
+                  <div className="row2">
+                    <div className="field">
+                      <span className="label">Latitude</span>
+                      <label className="input">
+                        <input
+                          inputMode="decimal"
+                          value={latInput}
+                          onChange={(e) => setLatInput(e.target.value)}
+                          placeholder="6.580000"
+                        />
+                      </label>
+                    </div>
+                    <div className="field">
+                      <span className="label">Longitude</span>
+                      <label className="input">
+                        <input
+                          inputMode="decimal"
+                          value={lonInput}
+                          onChange={(e) => setLonInput(e.target.value)}
+                          placeholder="80.120000"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <Button variant="line" onClick={handleSetPinFromInputs}>
+                    <MapPin size={17} weight="light" aria-hidden="true" />
+                    <span>Set pin</span>
+                  </Button>
+                  <span className="hint">
+                    Use 6 decimal places, as on GPS apps.
+                  </span>
+                </div>
+              </details>
 
-                <label className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-xs font-medium text-ink-secondary">
-                      {messages.check.roodsLabel}
-                    </span>
-                    {fieldBadge("roods")}
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="1"
-                    value={roodsInput}
-                    onChange={(e) => setRoodsInput(e.target.value)}
-                    placeholder="0"
-                    className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] tabular-nums text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("roods")}`}
-                  />
-                </label>
+              <IosInstallHint
+                hintText={messages.pwa.iosHint}
+                dismissLabel={messages.pwa.dismissHint}
+              />
+            </div>
+          ) : null}
 
-                <label className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center justify-between gap-1">
-                    <span className="text-xs font-medium text-ink-secondary">
-                      {messages.check.perchesLabel}
-                    </span>
-                    {fieldBadge("perches")}
-                  </div>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.1"
-                    value={perchesInput}
-                    onChange={(e) => setPerchesInput(e.target.value)}
-                    placeholder="0"
-                    className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] tabular-nums text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("perches")}`}
-                  />
-                </label>
+          {wizardStep === 2 ? (
+            <div className="pane">
+              <div>
+                <h2 className="q">Tell us about your land papers</h2>
+                <p className="qs">
+                  This helps your buyer. You can still check without a deed.
+                </p>
               </div>
 
-              <label className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    {messages.check.districtLabel}
-                  </span>
-                  {fieldBadge("district")}
-                </div>
-                <input
-                  type="text"
-                  value={deedDistrict}
-                  onChange={(e) => setDeedDistrict(e.target.value)}
-                  placeholder="e.g. Kalutara"
-                  className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("district")}`}
-                />
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    {messages.check.gnLabel}
-                  </span>
-                  {fieldBadge("gn_division")}
-                </div>
-                <input
-                  type="text"
-                  value={deedGn}
-                  onChange={(e) => setDeedGn(e.target.value)}
-                  placeholder="e.g. Dodangoda"
-                  className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("gn_division")}`}
-                />
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    {messages.check.permitLabel}
-                  </span>
-                  {fieldBadge("permit_number")}
-                </div>
-                <input
-                  type="text"
-                  value={permitCode}
-                  onChange={(e) => setPermitCode(e.target.value)}
-                  placeholder="e.g. 2018/1/RP/04/S/KL/0088"
-                  className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("permit_number")}`}
-                />
-              </label>
-
-              <label className="flex flex-col gap-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    {messages.check.rddRefLabel}
-                  </span>
-                  {fieldBadge("rdd_reference_id")}
-                </div>
-                <input
-                  type="text"
-                  value={rddReferenceId}
-                  onChange={(e) => setRddReferenceId(e.target.value)}
-                  placeholder="Optional reference"
-                  className={`min-h-[48px] rounded-[6px] border px-3 text-[15px] text-ink-primary focus:outline-none sm:text-sm ${fieldHighlightClass("rdd_reference_id")}`}
-                />
-              </label>
-            </div>
-
-            {auditError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-[6px] border border-block-border bg-block-bg p-3 text-sm text-block-ink"
-              >
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{auditError}</span>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2 pt-1 sm:flex-row">
-              <button
-                type="button"
-                onClick={handleCheckPlot}
-                disabled={isAuditing || isOffline}
-                className="hidden min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60 lg:inline-flex"
-              >
-                <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-                <span>{isAuditing ? messages.check.checkingBtn : messages.check.checkBtn}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleSaveForLater}
-                disabled={isSavingOffline}
-                className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle disabled:opacity-60"
-              >
-                <BookmarkPlus className="h-4 w-4 text-brand" aria-hidden="true" />
-                <span>
-                  {isSavingOffline ? messages.check.savingOfflineBtn : messages.check.saveForLaterBtn}
+              <div className="abar">
+                <AssistantOrb size="sm" state={assistantOrbState} />
+                <span className="t">
+                  <b>Let {BRAND.assistantName} fill this</b>
+                  Snap your deed or permit, or just say the details
                 </span>
-              </button>
-            </div>
-          </div>
-        </section>
-      </div>
+                <IconButton
+                  onClick={openAtlasVoice}
+                  aria-label={`Speak to ${BRAND.assistantName}`}
+                  title={`Speak to ${BRAND.assistantName}`}
+                >
+                  <Microphone size={19} weight="light" aria-hidden="true" />
+                </IconButton>
+                <IconButton
+                  onClick={() => deedUploadRef.current?.openCamera()}
+                  aria-label="Snap your deed or permit"
+                  title="Snap your deed or permit"
+                >
+                  <Camera size={19} weight="light" aria-hidden="true" />
+                </IconButton>
+              </div>
 
+              <div className="opts" role="radiogroup" aria-label="Paper status">
+                <button
+                  type="button"
+                  className="opt"
+                  role="radio"
+                  aria-checked={legalityTier === 1}
+                  onClick={() => setLegalityTier(1)}
+                >
+                  <span className="rad" />
+                  <span>
+                    <b>Deed and permit</b>
+                    <span className="s">
+                      I have a deed or survey plan, and a rubber permit.
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="opt"
+                  role="radio"
+                  aria-checked={legalityTier === 2}
+                  onClick={() => setLegalityTier(2)}
+                >
+                  <span className="rad" />
+                  <span>
+                    <b>Permit only</b>
+                    <span className="s">
+                      I have a smallholder or estate rubber permit.
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="opt"
+                  role="radio"
+                  aria-checked={legalityTier === 3}
+                  onClick={() => setLegalityTier(3)}
+                >
+                  <span className="rad" />
+                  <span>
+                    <b>Family land, no deed in my name</b>
+                    <span className="s">
+                      Shared or inherited land. You get a checklist to fix this
+                      (Form RC123).
+                    </span>
+                  </span>
+                </button>
+              </div>
+
+              <DeedUploadCard
+                ref={deedUploadRef}
+                language={lang}
+                legalityTier={legalityTier}
+                isOffline={isOffline}
+                pendingOfflinePhoto={pendingOfflinePhoto}
+                onOfflinePhotoReady={setPendingOfflinePhoto}
+                onIntakeComplete={(res) => handleIntakeComplete(res)}
+              />
+
+              <div className="flex items-center justify-between">
+                <span className="label text-[15px]">Land details</span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleResetPaperFields}
+                >
+                  <ArrowCounterClockwise
+                    size={15}
+                    weight="light"
+                    aria-hidden="true"
+                  />
+                  <span>Clear</span>
+                </Button>
+              </div>
+
+              <div className="field">
+                <div className="flabel">
+                  <span className="label">Owner name</span>
+                  {renderFillBadge("owner_name")}
+                </div>
+                <label className={fieldInputClass("owner_name")}>
+                  <input
+                    value={ownerName}
+                    onChange={(e) => setOwnerName(e.target.value)}
+                    placeholder="e.g. K. Perera"
+                  />
+                </label>
+              </div>
+
+              <div className="field">
+                <div className="flabel">
+                  <span className="label">Land size on the deed</span>
+                  <span className="small">Acres, roods, perches</span>
+                </div>
+                <div className="row3">
+                  <label className={fieldInputClass("acres")}>
+                    <input
+                      inputMode="numeric"
+                      value={acresInput}
+                      onChange={(e) => setAcresInput(e.target.value)}
+                      placeholder="0"
+                      aria-label="Acres"
+                    />
+                    <span className="adorn">A</span>
+                  </label>
+                  <label className={fieldInputClass("roods")}>
+                    <input
+                      inputMode="numeric"
+                      value={roodsInput}
+                      onChange={(e) => setRoodsInput(e.target.value)}
+                      placeholder="0"
+                      aria-label="Roods"
+                    />
+                    <span className="adorn">R</span>
+                  </label>
+                  <label className={fieldInputClass("perches")}>
+                    <input
+                      inputMode="numeric"
+                      value={perchesInput}
+                      onChange={(e) => setPerchesInput(e.target.value)}
+                      placeholder="0"
+                      aria-label="Perches"
+                    />
+                    <span className="adorn">P</span>
+                  </label>
+                </div>
+                {renderFillBadge("acres") || renderFillBadge("perches")}
+                <span className="hint">
+                  {arpPreviewHa !== null
+                    ? `${arpPreviewHa.toFixed(2)} ha on deed. We compare this with the size you marked on the map.`
+                    : "We compare this with the size you marked on the map."}
+                </span>
+              </div>
+
+              <div className="row2">
+                <div className="field">
+                  <div className="flabel">
+                    <span className="label">District on the deed</span>
+                  </div>
+                  <label className={fieldInputClass("district")}>
+                    <input
+                      value={deedDistrict}
+                      onChange={(e) => setDeedDistrict(e.target.value)}
+                      placeholder="e.g. Kalutara"
+                    />
+                  </label>
+                  {renderFillBadge("district")}
+                </div>
+                <div className="field">
+                  <div className="flabel">
+                    <span className="label">Village / GN division</span>
+                  </div>
+                  <label className={fieldInputClass("gn_division")}>
+                    <input
+                      value={deedGn}
+                      onChange={(e) => setDeedGn(e.target.value)}
+                      placeholder="e.g. Dodangoda"
+                    />
+                  </label>
+                  {renderFillBadge("gn_division")}
+                </div>
+              </div>
+
+              <div className="field">
+                <div className="flabel">
+                  <span className="label">Rubber permit number</span>
+                  {renderFillBadge("permit_number")}
+                </div>
+                <label className={fieldInputClass("permit_number")}>
+                  <IdentificationCard
+                    size={18}
+                    weight="light"
+                    className="adorn"
+                    aria-hidden="true"
+                  />
+                  <input
+                    value={permitCode}
+                    onChange={(e) => setPermitCode(e.target.value)}
+                    placeholder="e.g. 2018/1/RP/04/S/KL/0088"
+                  />
+                </label>
+                <span className="hint">
+                  From your Rubber Development Department permit.
+                </span>
+              </div>
+
+              <div className="field">
+                <div className="flabel">
+                  <span className="label">
+                    Permit reference <span className="small">(optional)</span>
+                  </span>
+                  {renderFillBadge("rdd_reference_id")}
+                </div>
+                <label className={fieldInputClass("rdd_reference_id")}>
+                  <input
+                    value={rddReferenceId}
+                    onChange={(e) => setRddReferenceId(e.target.value)}
+                    placeholder="Reference ID, if you have one"
+                  />
+                </label>
+              </div>
+
+              {auditError ? (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-[14px] bg-[var(--block-bg)] p-3 text-xs text-[var(--block)]"
+                >
+                  <WarningCircle
+                    size={16}
+                    weight="fill"
+                    className="mt-0.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{auditError}</span>
+                </div>
+              ) : null}
+
+              <Button
+                variant="line"
+                disabled={isSavingOffline}
+                onClick={() => void handleSaveForLater()}
+              >
+                <BookmarkSimple size={17} weight="light" aria-hidden="true" />
+                <span>
+                  {isSavingOffline
+                    ? messages.check.savingOfflineBtn
+                    : "Save for later (works without internet)"}
+                </span>
+              </Button>
+            </div>
+          ) : null}
+
+          {wizardStep === "check" ? (
+            <CheckingStepsPane
+              activeStepIndex={checkActiveStep}
+              completedCount={checkCompletedCount}
+            />
+          ) : null}
+
+          {wizardStep === 3 && auditResult ? (
+            <VerdictResultPanel
+              result={auditResult}
+              language={lang}
+              acres={parseOptionalNumber(acresInput)}
+              roods={parseOptionalNumber(roodsInput)}
+              perches={parseOptionalNumber(perchesInput)}
+              ownerName={ownerName || null}
+              permitCode={permitCode || null}
+              legalityTier={legalityTier}
+              onCheckAnother={handleCheckAnother}
+            />
+          ) : null}
+        </div>
+
+        {wizardStep === 1 || wizardStep === 2 ? (
+          <div className="wz-foot">
+            {wizardStep === 2 ? (
+              <Button variant="line" onClick={() => goStep(1)}>
+                <ArrowLeft size={17} weight="light" aria-hidden="true" />
+                <span>Back</span>
+              </Button>
+            ) : null}
+            <span className="grow why">{stepWhyText}</span>
+            <Button
+              variant="lime"
+              split
+              noRot
+              disabled={wizardStep === 1 ? !canAdvanceStep1 : false}
+              splitIcon={<ArrowRight size={17} weight="regular" />}
+              onClick={() => {
+                if (wizardStep === 1) {
+                  goStep(2);
+                } else {
+                  void handleRunCheck();
+                }
+              }}
+            >
+              {wizardStep === 1 ? "Next" : "Check my land"}
+            </Button>
+          </div>
+        ) : null}
+      </Panel>
+
+      {/* Saved plots slide-over drawer */}
       <OfflineDraftQueueCard
-        language={language}
+        open={savedOpen}
+        onClose={() => setSavedOpen(false)}
+        language={lang}
         isOffline={isOffline}
         isSyncing={isSyncingOffline}
         drafts={drafts}
         statusMessage={queueStatusMessage}
         statusError={queueStatusError}
-        onSyncAll={handleSyncSavedDrafts}
-        onClearAll={handleClearAllSavedDrafts}
-        onRemoveDraft={handleRemoveSingleDraft}
+        onSyncAll={() => void handleSyncSavedDrafts()}
+        onClearAll={() => void handleClearAllSavedDrafts()}
+        onRemoveDraft={(id) => void handleRemoveSingleDraft(id)}
         onLoadDraft={handleLoadDraftIntoForm}
         onViewResult={handleViewDraftResult}
       />
 
-      {isAuditing && (
-        <section
-          aria-live="polite"
-          className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-5"
-        >
-          <div className="h-5 w-56 animate-pulse rounded bg-border" />
-          <div className="h-4 w-full animate-pulse rounded bg-surface-subtle" />
-          <p className="text-xs text-ink-secondary">{messages.check.checkingNote}</p>
-        </section>
-      )}
+      {/* Shared right-side assistant panel */}
+      <AssistantPanel
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        activeTab="check"
+        userName="there"
+        question="How can I help with your land?"
+        hint={`${BRAND.assistantName} fills fields for you to check. It never guesses your location and never changes your result.`}
+        suggestions={assistantSuggestions}
+        screenContext={screenContext}
+        isOffline={isOffline}
+        voiceTriggerSeq={voiceTriggerSeq}
+        onUiActions={handleAtlasUiActions}
+        onIntakeResult={(intake) => handleIntakeComplete(intake)}
+        onAuditResult={(res) => {
+          setAuditResult(res);
+          goStep(3);
+        }}
+        onOrbStateChange={setAssistantOrbState}
+      />
 
-      <div ref={resultSectionRef} id="audit-result">
-        {auditResult && !isAuditing && (
-          <VerdictResultPanel
-            result={auditResult}
-            language={language}
-            acres={parseOptionalNumber(acresInput)}
-            roods={parseOptionalNumber(roodsInput)}
-            perches={parseOptionalNumber(perchesInput)}
-            ownerName={ownerName.trim() || null}
-            permitCode={permitCode.trim() || null}
-            legalityTier={legalityTier}
-          />
-        )}
-      </div>
-
-      <div className="fixed inset-x-0 bottom-0 z-[1000] border-t border-border bg-surface px-4 pb-[max(12px,env(safe-area-inset-bottom))] pt-3 lg:hidden">
-        <button
-          type="button"
-          onClick={isOffline ? handleSaveForLater : handleCheckPlot}
-          disabled={isOffline ? isSavingOffline : isAuditing}
-          className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[6px] bg-brand px-5 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-60"
-        >
-          {isOffline ? (
-            <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
-          ) : (
-            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-          )}
-          <span>
-            {isOffline
-              ? isSavingOffline
-                ? messages.check.savingOfflineBtn
-                : messages.check.saveForLaterBtn
-              : isAuditing
-                ? messages.check.checkingBtn
-                : messages.check.checkBtn}
-          </span>
-        </button>
-      </div>
-
-      <BottomSheet
-        open={guideOpen}
-        onClose={() => setGuideOpen(false)}
-        title={messages.check.guideTitle}
-        subtitle={messages.check.guideSubtitle}
-      >
-        <div className="flex flex-col gap-3 text-sm leading-6 text-ink-secondary">
-          <div className="rounded-[8px] border border-border bg-surface-subtle p-3.5">
-            <h3 className="text-sm font-semibold text-ink-primary">
-              {messages.check.guidePinTitle}
-            </h3>
-            <p className="mt-1 text-xs leading-[18px]">{messages.check.guidePinDesc}</p>
-          </div>
-          <div className="rounded-[8px] border border-border bg-surface p-3.5">
-            <h3 className="text-sm font-semibold text-ink-primary">
-              {messages.check.guideArpTitle}
-            </h3>
-            <p className="mt-1 text-xs leading-[18px]">{messages.check.guideArpDesc}</p>
-          </div>
-          <div className="rounded-[8px] border border-border bg-surface p-3.5">
-            <h3 className="text-sm font-semibold text-ink-primary">
-              {messages.check.guidePrivacyTitle}
-            </h3>
-            <p className="mt-1 text-xs leading-[18px]">{messages.check.guidePrivacyDesc}</p>
-          </div>
-        </div>
-      </BottomSheet>
-    </div>
+      {/* How it works & accuracy modal (until Slice 4 creates /how-it-works) */}
+      <HowItWorksModal open={guideOpen} onClose={() => setGuideOpen(false)} />
+    </>
   );
 }

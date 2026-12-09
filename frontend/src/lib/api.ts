@@ -412,6 +412,26 @@ export async function intakeDocument(
   return (await response.json()) as DocumentIntakeResult;
 }
 
+export function parseSseEventBlock(
+  block: string,
+): { event: string; data: string } | null {
+  const normalized = block.replace(/\r\n/g, "\n").trim();
+  if (!normalized) return null;
+
+  let eventName = "message";
+  const dataLines: string[] = [];
+  for (const rawLine of normalized.split("\n")) {
+    if (!rawLine || rawLine.startsWith(":")) continue;
+    if (rawLine.startsWith("event:")) {
+      eventName = rawLine.slice(6).trim() || "message";
+    } else if (rawLine.startsWith("data:")) {
+      dataLines.push(rawLine.slice(5).trimStart());
+    }
+  }
+  if (dataLines.length === 0) return null;
+  return { event: eventName, data: dataLines.join("\n") };
+}
+
 export async function auditPlot(
   payload: PlotAuditRequest,
   signal?: AbortSignal,
@@ -435,6 +455,110 @@ export async function auditPlot(
   }
 
   return (await response.json()) as PlotAuditResult;
+}
+
+export async function auditPlotStream(
+  payload: PlotAuditRequest,
+  options?: {
+    onTrace?: (step: TraceStep) => void;
+    signal?: AbortSignal;
+  },
+): Promise<PlotAuditResult> {
+  const signal = options?.signal;
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/plot/audit/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream",
+      },
+      body: JSON.stringify(payload),
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    return auditPlot(payload, signal);
+  }
+
+  if (!response.ok) {
+    if (response.status === 404 || response.status === 405 || response.status === 501) {
+      return auditPlot(payload, signal);
+    }
+    const detail = await parseErrorDetail(
+      response,
+      `Plot audit failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  if (!response.body || (!contentType.includes("text/event-stream") && contentType.includes("application/json"))) {
+    if (contentType.includes("application/json")) {
+      return (await response.json()) as PlotAuditResult;
+    }
+    return auditPlot(payload, signal);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResult: PlotAuditResult | null = null;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done });
+        const normalized = buffer.replace(/\r\n/g, "\n");
+        const parts = normalized.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          const parsed = parseSseEventBlock(part);
+          if (!parsed) continue;
+          if (parsed.event === "trace") {
+            try {
+              const step = JSON.parse(parsed.data) as TraceStep;
+              options?.onTrace?.(step);
+            } catch {
+              // Ignore malformed partial trace frame.
+            }
+          } else if (parsed.event === "result") {
+            finalResult = JSON.parse(parsed.data) as PlotAuditResult;
+          }
+        }
+      }
+      if (done) {
+        if (buffer.trim()) {
+          const parsed = parseSseEventBlock(buffer);
+          if (parsed?.event === "result") {
+            finalResult = JSON.parse(parsed.data) as PlotAuditResult;
+          } else if (parsed?.event === "trace") {
+            try {
+              options?.onTrace?.(JSON.parse(parsed.data) as TraceStep);
+            } catch {
+              // Ignore malformed trailing trace frame.
+            }
+          }
+        }
+        break;
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    if (!finalResult) {
+      return auditPlot(payload, signal);
+    }
+  }
+
+  if (finalResult) {
+    return finalResult;
+  }
+  return auditPlot(payload, signal);
 }
 
 export async function fetchNearbyReserves(

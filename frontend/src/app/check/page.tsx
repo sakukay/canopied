@@ -1,12 +1,20 @@
+import type { Metadata } from "next";
 import { Suspense } from "react";
+import { BRAND } from "@/config/brand";
 import PlotCheckClient from "@/components/check/PlotCheckClient";
+
+export const metadata: Metadata = {
+  title: `Plot Check | ${BRAND.appName}`,
+  description:
+    "Check a Sri Lankan rubber plot for EUDR deforestation-free compliance in three steps.",
+};
 
 export default function PlotCheckPage() {
   return (
     <Suspense
       fallback={
-        <div className="mx-auto max-w-6xl px-4 py-6 text-sm text-ink-secondary sm:px-6">
-          Loading plot checker...
+        <div className="stage" aria-label="Loading plot check">
+          <div className="h-full w-full bg-[#132219]" />
         </div>
       }
     >

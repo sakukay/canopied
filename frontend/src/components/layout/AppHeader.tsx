@@ -15,8 +15,8 @@ export default function AppHeader() {
   const onCheck = pathname?.startsWith("/check");
   const onWatch = pathname?.startsWith("/watch");
 
-  if (pathname?.startsWith("/shell-preview")) {
-    return null;
+  if (pathname?.startsWith("/shell-preview") || pathname?.startsWith("/check")) {
+    return <PwaServiceWorkerRegistrar />;
   }
 
   return (

@@ -48,6 +48,7 @@ import {
   type AtlasUiAction,
   type DocumentIntakeResult,
   type KBCitation,
+  type PlotAuditResult,
   type TraceStep,
 } from "@/lib/api";
 import {
@@ -137,8 +138,10 @@ export interface AssistantPanelProps {
   isOffline?: boolean;
   initialPrompt?: string | null;
   onInitialPromptConsumed?: () => void;
+  voiceTriggerSeq?: number;
   onUiActions?: (actions: AtlasUiAction[]) => void;
   onIntakeResult?: (intake: DocumentIntakeResult) => void;
+  onAuditResult?: (result: PlotAuditResult) => void;
   onSelectPlot?: (plot: AtlasMatchedPlotSummary) => void;
   onOrbStateChange?: (state: AssistantOrbState) => void;
 }
@@ -162,8 +165,10 @@ export function AssistantPanel({
   isOffline = false,
   initialPrompt = null,
   onInitialPromptConsumed,
+  voiceTriggerSeq = 0,
   onUiActions,
   onIntakeResult,
+  onAuditResult,
   onSelectPlot,
   onOrbStateChange,
 }: AssistantPanelProps) {
@@ -200,6 +205,7 @@ export function AssistantPanel({
   const streamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const voiceTranscriptRef = useRef("");
+  const lastVoiceTriggerRef = useRef(0);
 
   const orbState: AssistantOrbState = voiceOpen
     ? voiceStatus === "thinking"
@@ -388,6 +394,9 @@ export function AssistantPanel({
       if (res.intake) {
         onIntakeResult?.(res.intake);
       }
+      if (res.audit_result) {
+        onAuditResult?.(res.audit_result);
+      }
 
       setTurns((prev) => [
         ...prev,
@@ -428,6 +437,13 @@ export function AssistantPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialPrompt]);
+
+  useEffect(() => {
+    if (!open || voiceTriggerSeq <= lastVoiceTriggerRef.current) return;
+    lastVoiceTriggerRef.current = voiceTriggerSeq;
+    void startVoiceOverlay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, voiceTriggerSeq]);
 
   function handleFormSubmit(event: FormEvent) {
     event.preventDefault();
