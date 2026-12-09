@@ -1,40 +1,12 @@
 import type { Metadata, Viewport } from "next";
-import {
-  Inter,
-  JetBrains_Mono,
-  Noto_Sans_Sinhala,
-  Noto_Sans_Tamil,
-} from "next/font/google";
 import { BRAND } from "@/config/brand";
+import { LanguageProvider } from "@/components/i18n/LanguageProvider";
+import { ToastProvider } from "@/components/kit/ToastProvider";
 import AppHeader from "@/components/layout/AppHeader";
 import "./globals.css";
 
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-inter",
-  display: "swap",
-});
-
-const notoSinhala = Noto_Sans_Sinhala({
-  subsets: ["sinhala"],
-  variable: "--font-sinhala",
-  display: "swap",
-});
-
-const notoTamil = Noto_Sans_Tamil({
-  subsets: ["tamil"],
-  variable: "--font-tamil",
-  display: "swap",
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
-  variable: "--font-mono",
-  display: "swap",
-});
-
 export const viewport: Viewport = {
-  themeColor: "#14532D",
+  themeColor: "#123524",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
@@ -64,13 +36,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html
-      lang="en"
-      className={`${inter.variable} ${notoSinhala.variable} ${notoTamil.variable} ${jetbrainsMono.variable}`}
-    >
+    <html lang="en">
       <body className="min-h-dvh bg-canvas text-ink-primary antialiased">
-        <AppHeader />
-        <main>{children}</main>
+        <LanguageProvider>
+          <ToastProvider>
+            <AppHeader />
+            <main>{children}</main>
+          </ToastProvider>
+        </LanguageProvider>
       </body>
     </html>
   );

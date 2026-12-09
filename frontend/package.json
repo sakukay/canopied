@@ -7,14 +7,16 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test scripts/test-next-config-and-sw.mjs scripts/test-camera-capture.mjs scripts/test-atlas-chat.mjs",
+    "test": "node --test scripts/test-next-config-and-sw.mjs scripts/test-camera-capture.mjs scripts/test-atlas-chat.mjs scripts/test-design-kit.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@geoman-io/leaflet-geoman-free": "2.20.8",
+    "@phosphor-icons/react": "^2.1.10",
     "firebase": "13.4.0",
     "leaflet": "1.9.4",
     "lucide-react": "0.511.0",
+    "motion": "^15.0.1",
     "next": "15.5.29",
     "react": "19.1.0",
     "react-dom": "19.1.0"
