@@ -87,7 +87,7 @@ export function AppRail({
   assistantState = "idle",
   onOpenAssistant,
   user = null,
-  signInHref = "/watch",
+  signInHref = "/signin",
   onSignOut,
 }: AppRailProps) {
   const [railOpen, setRailOpen] = useState(false);

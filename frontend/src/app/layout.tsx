@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { BRAND } from "@/config/brand";
 import { LanguageProvider } from "@/components/i18n/LanguageProvider";
 import { ToastProvider } from "@/components/kit/ToastProvider";
-import AppHeader from "@/components/layout/AppHeader";
+import { PwaServiceWorkerRegistrar } from "@/components/pwa/PwaSupport";
 import "./globals.css";
 
 export const viewport: Viewport = {
@@ -15,6 +15,11 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   title: BRAND.appName,
   description: BRAND.tagline,
+  openGraph: {
+    title: BRAND.appName,
+    description: BRAND.tagline,
+    type: "website",
+  },
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [
@@ -37,11 +42,11 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en">
-      <body className="min-h-dvh bg-canvas text-ink-primary antialiased">
+      <body className="min-h-dvh antialiased">
         <LanguageProvider>
           <ToastProvider>
-            <AppHeader />
-            <main>{children}</main>
+            <PwaServiceWorkerRegistrar />
+            {children}
           </ToastProvider>
         </LanguageProvider>
       </body>

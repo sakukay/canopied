@@ -61,7 +61,6 @@ import {
   AssistantPanel,
   type AssistantSuggestion,
 } from "@/components/shell/AssistantPanel";
-import HowItWorksModal from "@/components/ui/HowItWorksModal";
 import AddPlotPanel from "@/components/watch/AddPlotPanel";
 import ExportSignOffView from "@/components/watch/ExportSignOffView";
 import PlotDetailPanel from "@/components/watch/PlotDetailPanel";
@@ -337,7 +336,6 @@ export default function ForestWatchClient() {
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadFirstVisit, setUploadFirstVisit] = useState(false);
-  const [howItWorksOpen, setHowItWorksOpen] = useState(false);
 
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupInput, setNewGroupInput] = useState("");
@@ -1395,7 +1393,7 @@ export default function ForestWatchClient() {
       id: "how-it-works",
       label: "How it works",
       icon: <BookOpenText size={22} weight="light" aria-hidden="true" />,
-      onClick: () => setHowItWorksOpen(true),
+      href: "/how-it-works",
     },
   ];
 
@@ -2735,11 +2733,6 @@ export default function ForestWatchClient() {
           if (match) selectPlot(match);
         }}
         onOrbStateChange={setAssistantOrbState}
-      />
-
-      <HowItWorksModal
-        open={howItWorksOpen}
-        onClose={() => setHowItWorksOpen(false)}
       />
     </div>
   );

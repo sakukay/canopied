@@ -1,27 +1,44 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
+  Briefcase,
+  Buildings,
+  CheckCircle,
+  EnvelopeSimple,
+  Eye,
+  EyeSlash,
   LockSimple,
-  ShieldCheck,
-  SignIn,
-  TreeEvergreen,
-  UserPlus,
+  MapPinArea,
+  WarningCircle,
 } from "@phosphor-icons/react";
 import { LogoMark } from "@/components/kit/LogoMark";
+import { StaggerGroup, StaggerItem } from "@/components/kit/MotionPrimitives";
+import { SegmentedControl } from "@/components/kit/SegmentedControl";
 import { BRAND } from "@/config/brand";
-import type { WorkspaceOrgType } from "@/lib/api";
+import { bootstrapWorkspace, type WorkspaceOrgType } from "@/lib/api";
 import {
   createAccountWithEmail,
   formatFirebaseAuthError,
+  getCurrentIdToken,
   isFirebaseConfigured,
   signInWithEmail,
   signInWithGoogle,
+  subscribeAuthState,
 } from "@/lib/firebaseAuth";
 
 type AuthMode = "signin" | "register";
+
+const WORKFLOW_STEPS = [
+  "Upload or add plots",
+  "Review forest flags",
+  "Sign off and create the EU file",
+] as const;
+
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i;
 
 export interface WatchAuthGateProps {
   onBeforeRegister?: (profile: {
@@ -32,45 +49,98 @@ export interface WatchAuthGateProps {
     org_name?: string;
     org_type?: WorkspaceOrgType;
   }) => void;
+  redirectTo?: string;
 }
 
-export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: WatchAuthGateProps) {
+export default function WatchAuthGate({
+  onBeforeRegister,
+  onAuthenticated,
+  redirectTo,
+}: WatchAuthGateProps) {
+  const router = useRouter();
   const [mode, setMode] = useState<AuthMode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [orgName, setOrgName] = useState("");
   const [orgType, setOrgType] = useState<WorkspaceOrgType>("exporter");
   const [submitting, setSubmitting] = useState(false);
+  const [emailError, setEmailError] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [wfIndex, setWfIndex] = useState(0);
 
+  const emailBoxRef = useRef<HTMLLabelElement | null>(null);
+  const authInFlightRef = useRef(false);
   const firebaseReady = isFirebaseConfigured();
+  const emailValid = EMAIL_RE.test(email.trim());
+
+  useEffect(() => {
+    if (!redirectTo) return;
+    const unsubscribe = subscribeAuthState((user) => {
+      if (user && !authInFlightRef.current) {
+        router.replace(redirectTo);
+      }
+    });
+    return () => unsubscribe();
+  }, [redirectTo, router]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const reduced = window.matchMedia(
+      "(prefers-reduced-motion: reduce)",
+    ).matches;
+    if (reduced) return;
+
+    const timer = window.setInterval(() => {
+      setWfIndex((prev) => (prev + 1) % WORKFLOW_STEPS.length);
+    }, 2600);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  function shakeEmailBox() {
+    const box = emailBoxRef.current;
+    if (!box || typeof box.animate !== "function") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    box.animate(
+      [
+        { transform: "translateX(0)" },
+        { transform: "translateX(-6px)" },
+        { transform: "translateX(6px)" },
+        { transform: "translateX(0)" },
+      ],
+      { duration: 280 },
+    );
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setErrorMsg(null);
 
-    if (!email.trim() || !password) {
-      setErrorMsg("Please enter both your work email and password.");
+    const trimmedEmail = email.trim();
+    if (!EMAIL_RE.test(trimmedEmail)) {
+      setEmailError(true);
+      shakeEmailBox();
+      return;
+    }
+    setEmailError(false);
+
+    if (!password) {
+      setErrorMsg("Enter your password to continue.");
       return;
     }
 
-    if (mode === "register") {
-      if (password.length < 6) {
-        setErrorMsg("Password must be at least 6 characters.");
-        return;
-      }
-      if (password !== confirmPassword) {
-        setErrorMsg("Passwords do not match. Please check and try again.");
-        return;
-      }
+    if (mode === "register" && password.length < 8) {
+      setErrorMsg("Password must be at least 8 characters.");
+      return;
     }
 
+    authInFlightRef.current = true;
     setSubmitting(true);
+    let succeeded = false;
     try {
       if (mode === "signin") {
         onBeforeRegister?.(null);
-        await signInWithEmail(email, password);
+        await signInWithEmail(trimmedEmail, password);
         onAuthenticated?.();
       } else {
         const regProfile = {
@@ -78,13 +148,31 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
           org_type: orgType,
         };
         onBeforeRegister?.(regProfile);
-        await createAccountWithEmail(email, password);
+        await createAccountWithEmail(trimmedEmail, password);
+        if (!onBeforeRegister) {
+          try {
+            const token = await getCurrentIdToken(true);
+            if (token) {
+              await bootstrapWorkspace(token, regProfile);
+            }
+          } catch {
+            // /watch will complete bootstrap on mount if transient failure occurs.
+          }
+        }
         onAuthenticated?.(regProfile);
+      }
+
+      if (redirectTo) {
+        succeeded = true;
+        router.replace(redirectTo);
       }
     } catch (err) {
       onBeforeRegister?.(null);
       setErrorMsg(formatFirebaseAuthError(err));
     } finally {
+      if (!succeeded) {
+        authInFlightRef.current = false;
+      }
       setSubmitting(false);
     }
   }
@@ -92,264 +180,304 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
   async function handleGoogleAuth() {
     setErrorMsg(null);
     onBeforeRegister?.(null);
+    authInFlightRef.current = true;
     setSubmitting(true);
+    let succeeded = false;
     try {
       await signInWithGoogle();
       onAuthenticated?.();
+      if (redirectTo) {
+        succeeded = true;
+        router.replace(redirectTo);
+      }
     } catch (err) {
       setErrorMsg(formatFirebaseAuthError(err));
     } finally {
+      if (!succeeded) {
+        authInFlightRef.current = false;
+      }
       setSubmitting(false);
     }
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8 sm:px-6">
-      <div className="flex items-center justify-between gap-3">
-        <Link href="/" className="inline-flex items-center gap-2.5 text-[17px] font-bold tracking-tight text-[var(--ink)] no-underline">
-          <LogoMark />
-          <span>{BRAND.appName}</span>
-        </Link>
-        <Link href="/check" className="btn btn-line btn-sm">
-          <span>Plot Check</span>
-        </Link>
-      </div>
-      <div className="grid gap-6 md:grid-cols-12">
-        <section className="flex flex-col justify-between gap-5 rounded-[8px] border border-border bg-surface p-6 md:col-span-5">
-          <div className="flex flex-col gap-4">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-10 w-10 items-center justify-center rounded-[6px] bg-brand-soft text-brand">
-                <TreeEvergreen size={20} weight="light" aria-hidden="true" />
+    <div className="signin-shell">
+      <div className="frame">
+        <section className="vis" aria-label="About Forest Watch">
+          <svg
+            className="draw"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <polygon
+              points="8,12 90,4 96,86 12,96"
+              fill="rgba(201,242,75,.15)"
+              stroke="#C9F24B"
+              strokeWidth="1.5"
+              vectorEffect="non-scaling-stroke"
+              strokeLinejoin="round"
+            />
+          </svg>
+
+          <Link className="vbrand" href="/">
+            <LogoMark className="!h-10 !w-10 !rounded-[13px]" />
+            <span>{BRAND.appName}</span>
+          </Link>
+
+          <StaggerGroup staggerMs={60}>
+            <StaggerItem risePx={12}>
+              <span
+                className="chip"
+                style={{ background: "rgba(255,255,255,.16)", color: "#fff" }}
+              >
+                <Buildings size={15} weight="light" aria-hidden="true" />
+                <span>For exporters, auditors, government officers and NGOs</span>
               </span>
-              <div>
-                <p className="text-xs font-semibold text-brand">{BRAND.appName}</p>
-                <h1 className="text-xl font-semibold tracking-[-0.02em] text-ink-primary">
-                  Forest Watch
-                </h1>
+            </StaggerItem>
+            <StaggerItem risePx={12}>
+              <h1>Watch every plot against Sri Lanka&apos;s forests.</h1>
+            </StaggerItem>
+            <StaggerItem risePx={12}>
+              <p>
+                Groups of plots on one satellite map, checked against forests from 2020 and today.
+                For shipments, audits and forest watchlists.
+              </p>
+            </StaggerItem>
+            <StaggerItem risePx={12}>
+              <div className="wf">
+                {WORKFLOW_STEPS.map((step, idx) => (
+                  <div
+                    key={step}
+                    className={`wfc ${idx === wfIndex ? "on" : ""}`.trim()}
+                  >
+                    <span className="n">{idx + 1}</span>
+                    <span>{step}</span>
+                  </div>
+                ))}
               </div>
-            </div>
-
-            <p className="text-sm leading-6 text-ink-secondary">
-              Sign in to screen supplier plots against 2020 forests and Sri Lankan protected
-              reserves, track annual rubber volume limits, and sign off EU TRACES exports.
-            </p>
-
-            <ul className="flex flex-col gap-2.5 text-xs leading-5 text-ink-secondary">
-              <li className="flex items-start gap-2">
-                <LockSimple size={16} weight="light" className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
-                <span>
-                  Every organization receives an isolated tenant workspace protected by server JWT
-                  verification and Firestore security rules.
-                </span>
-              </li>
-              <li className="flex items-start gap-2">
-                <ShieldCheck size={16} weight="light" className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
-                <span>
-                  Deed and field photos are processed strictly in RAM with automatic Sri Lankan NIC
-                  and phone masking under PDPA 2022.
-                </span>
-              </li>
-            </ul>
-          </div>
-
-          <div className="rounded-[6px] border border-border bg-surface-subtle p-4">
-            <p className="text-xs font-medium text-ink-primary">
-              Checking a single farm plot?
-            </p>
-            <p className="mt-1 text-xs leading-[18px] text-ink-secondary">
-              Farmers and field officers do not need an account on Forest-Safe Plot Check.
-            </p>
-            <Link
-              href="/check"
-              className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-brand hover:underline"
-            >
-              <span>Open Forest-Safe Plot Check</span>
-              <ArrowRight size={14} weight="regular" aria-hidden="true" />
-            </Link>
-          </div>
+            </StaggerItem>
+          </StaggerGroup>
         </section>
 
-        <section
-          aria-label="Account authentication"
-          className="flex flex-col gap-5 rounded-[8px] border border-border bg-surface p-6 md:col-span-7"
-        >
-          <div
-            role="tablist"
-            aria-label="Authentication mode"
-            className="grid grid-cols-2 gap-2 rounded-[6px] border border-border bg-surface-subtle p-1"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "signin"}
-              onClick={() => {
-                setMode("signin");
-                setErrorMsg(null);
-              }}
-              className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] px-3 text-sm font-medium transition-colors ${
-                mode === "signin"
-                  ? "bg-surface text-ink-primary shadow-xs border border-border"
-                  : "text-ink-secondary hover:text-ink-primary"
-              }`}
-            >
-              <SignIn size={16} weight="light" className="text-brand" aria-hidden="true" />
-              <span>Sign in</span>
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === "register"}
-              onClick={() => {
-                setMode("register");
-                setErrorMsg(null);
-              }}
-              className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] px-3 text-sm font-medium transition-colors ${
-                mode === "register"
-                  ? "bg-surface text-ink-primary shadow-xs border border-border"
-                  : "text-ink-secondary hover:text-ink-primary"
-              }`}
-            >
-              <UserPlus size={16} weight="light" className="text-brand" aria-hidden="true" />
-              <span>Create account</span>
-            </button>
-          </div>
-
-          {!firebaseReady && (
-            <div
-              role="status"
-              className="rounded-[6px] border border-review-border bg-review-bg p-3 text-xs leading-[18px] text-review-ink"
-            >
-              Firebase web authentication keys are not configured in this local build. Add{" "}
-              <code className="font-mono">NEXT_PUBLIC_FIREBASE_*</code> in{" "}
-              <code className="font-mono">.env</code> to enable live sign-in.
+        <section className="form" aria-label="Account authentication">
+          <div className="in">
+            <div style={{ display: "flex", justifyContent: "center" }}>
+              <SegmentedControl
+                tone="white"
+                ariaLabel="Authentication mode"
+                value={mode}
+                onChange={(next) => {
+                  setMode(next);
+                  setEmailError(false);
+                  setErrorMsg(null);
+                }}
+                options={[
+                  { value: "signin", label: "Sign in" },
+                  { value: "register", label: "Create account" },
+                ]}
+              />
             </div>
-          )}
 
-          <form onSubmit={handleSubmit} className="flex flex-col gap-3.5" noValidate>
-            {mode === "register" && (
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    Organization name
-                  </span>
-                  <input
-                    type="text"
-                    value={orgName}
-                    onChange={(e) => setOrgName(e.target.value)}
-                    placeholder="e.g. Kalutara Exports"
-                    className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-                  />
-                </label>
+            <h2>{mode === "register" ? "Create your workspace" : "Welcome back"}</h2>
+            <p className="sub">
+              {mode === "register"
+                ? "For exporters, auditors, government officers and NGOs."
+                : "Sign in to your organisation's workspace."}
+            </p>
 
-                <label className="flex flex-col gap-1">
-                  <span className="text-xs font-medium text-ink-secondary">
-                    Organization role
-                  </span>
-                  <select
-                    value={orgType}
-                    onChange={(e) => setOrgType(e.target.value as WorkspaceOrgType)}
-                    className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-                  >
-                    <option value="exporter">Rubber exporter / factory</option>
-                    <option value="auditor">Compliance auditor</option>
-                    <option value="ngo">Forest watchdog / NGO</option>
-                    <option value="government">Public agency</option>
-                  </select>
-                </label>
-              </div>
-            )}
-
-            <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-ink-secondary">Work email</span>
-              <input
-                type="email"
-                autoComplete="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="compliance@exporter.lk"
-                className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-              />
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium text-ink-secondary">Password</span>
-              <input
-                type="password"
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "signin" ? "Enter your password" : "Minimum 6 characters"}
-                className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-              />
-            </label>
-
-            {mode === "register" && (
-              <label className="flex flex-col gap-1">
-                <span className="text-xs font-medium text-ink-secondary">
-                  Confirm password
-                </span>
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter password"
-                  className="min-h-[48px] rounded-[6px] border border-border bg-surface px-3 text-[15px] text-ink-primary focus:border-border-strong focus:outline-none sm:text-sm"
-                />
-              </label>
-            )}
-
-            {errorMsg && (
+            {!firebaseReady && (
               <div
-                role="alert"
-                className="rounded-[6px] border border-block-border bg-block-bg p-3 text-xs leading-[18px] text-block-ink"
+                role="status"
+                className="card-2 p-3 text-[12.5px] leading-5 text-[var(--review)]"
+                style={{ background: "var(--review-bg)" }}
               >
-                {errorMsg}
+                Firebase authentication keys are not configured in this local build. Add{" "}
+                <code className="font-mono">NEXT_PUBLIC_FIREBASE_*</code> in{" "}
+                <code className="font-mono">.env</code> to enable live sign-in.
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="mt-1 inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white hover:bg-brand-hover disabled:opacity-60"
-            >
-              {mode === "signin" ? (
+            <form onSubmit={handleSubmit} noValidate style={{ display: "grid", gap: "14px" }}>
+              {mode === "register" && (
                 <>
-                  <SignIn size={16} weight="light" aria-hidden="true" />
-                  <span>{submitting ? "Signing in..." : "Sign in"}</span>
-                </>
-              ) : (
-                <>
-                  <UserPlus size={16} weight="light" aria-hidden="true" />
-                  <span>
-                    {submitting ? "Creating workspace..." : "Create isolated workspace"}
-                  </span>
+                  <div className="field">
+                    <span className="label">Organisation name</span>
+                    <label className="input">
+                      <Buildings size={18} weight="light" className="adorn" aria-hidden="true" />
+                      <input
+                        id="org"
+                        type="text"
+                        value={orgName}
+                        onChange={(e) => setOrgName(e.target.value)}
+                        placeholder="e.g. Ceylon Rubber Exports"
+                      />
+                    </label>
+                    <span className="hint">
+                      Each organisation gets its own private workspace.
+                    </span>
+                  </div>
+
+                  <div className="field">
+                    <span className="label">Organisation type</span>
+                    <label className="input">
+                      <Briefcase size={18} weight="light" className="adorn" aria-hidden="true" />
+                      <select
+                        id="orgType"
+                        value={orgType}
+                        onChange={(e) => setOrgType(e.target.value as WorkspaceOrgType)}
+                        aria-label="Organisation type"
+                        style={{
+                          height: "auto",
+                          padding: "10px 0",
+                          lineHeight: "1.4",
+                        }}
+                      >
+                        <option value="exporter">Exporter</option>
+                        <option value="auditor">Auditor</option>
+                        <option value="ngo">NGO</option>
+                        <option value="government">Government</option>
+                      </select>
+                    </label>
+                  </div>
                 </>
               )}
-            </button>
 
-            <div className="relative my-1 flex items-center justify-center">
-              <span className="h-px w-full bg-border" />
-              <span className="bg-surface px-3 text-xs text-ink-muted">or</span>
-              <span className="h-px w-full bg-border" />
-            </div>
+              <div className="field">
+                <span className="label">Work email</span>
+                <label className="input" ref={emailBoxRef}>
+                  <EnvelopeSimple size={18} weight="light" className="adorn" aria-hidden="true" />
+                  <input
+                    id="em"
+                    type="email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      if (emailError) setEmailError(false);
+                    }}
+                    placeholder="compliance@exporter.lk"
+                  />
+                  {emailValid ? (
+                    <CheckCircle size={18} weight="fill" className="ok" aria-hidden="true" />
+                  ) : null}
+                </label>
+                {emailError ? (
+                  <span className="err" role="alert">
+                    <WarningCircle size={15} weight="fill" aria-hidden="true" />
+                    <span>Enter an email like name@company.lk</span>
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="field">
+                <span className="label">Password</span>
+                <label className="input">
+                  <LockSimple size={18} weight="light" className="adorn" aria-hidden="true" />
+                  <input
+                    id="pw"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Your password"
+                  />
+                  <button
+                    type="button"
+                    className="eye"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                  >
+                    {showPassword ? (
+                      <EyeSlash size={19} weight="light" aria-hidden="true" />
+                    ) : (
+                      <Eye size={19} weight="light" aria-hidden="true" />
+                    )}
+                  </button>
+                </label>
+                {mode === "register" ? (
+                  <span className="hint">At least 8 characters.</span>
+                ) : null}
+              </div>
+
+              {errorMsg ? (
+                <div
+                  role="alert"
+                  className="rounded-[12px] p-3 text-[13px] leading-5"
+                  style={{ background: "var(--block-bg)", color: "var(--block)" }}
+                >
+                  {errorMsg}
+                </div>
+              ) : null}
+
+              <button
+                className="btn btn-lime btn-lg btn-block"
+                type="submit"
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <>
+                    <span className="spin-dot" aria-hidden="true" />
+                    <span>
+                      {mode === "register" ? "Creating account..." : "Signing in..."}
+                    </span>
+                  </>
+                ) : (
+                  <span>{mode === "register" ? "Create account" : "Sign in"}</span>
+                )}
+              </button>
+            </form>
+
+            <div className="or">or</div>
 
             <button
               type="button"
+              className="gbtn"
               disabled={submitting}
-              onClick={handleGoogleAuth}
-              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary hover:bg-surface-subtle disabled:opacity-60"
+              onClick={() => void handleGoogleAuth()}
             >
+              <svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true">
+                <path
+                  fill="#FFC107"
+                  d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"
+                />
+                <path
+                  fill="#FF3D00"
+                  d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"
+                />
+                <path
+                  fill="#4CAF50"
+                  d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"
+                />
+                <path
+                  fill="#1976D2"
+                  d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"
+                />
+              </svg>
               <span>Continue with Google</span>
             </button>
-            <p className="text-center text-xs leading-[18px] text-ink-muted">
+            <p className="small text-center" style={{ margin: "-6px 0 0" }}>
               Signs in or creates a new isolated workspace automatically.
             </p>
-          </form>
+
+            <Link className="farm" href="/check">
+              <MapPinArea
+                size={22}
+                weight="light"
+                style={{ color: "var(--ink)", flex: "none" }}
+                aria-hidden="true"
+              />
+              <span>
+                <b>Checking a single plot?</b> No account needed. Open Plot Check.
+              </span>
+              <ArrowRight
+                size={18}
+                weight="light"
+                style={{ marginLeft: "auto", flex: "none" }}
+                aria-hidden="true"
+              />
+            </Link>
+          </div>
         </section>
       </div>
     </div>

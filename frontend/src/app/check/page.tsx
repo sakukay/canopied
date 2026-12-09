@@ -7,6 +7,12 @@ export const metadata: Metadata = {
   title: `Plot Check | ${BRAND.appName}`,
   description:
     "Check a Sri Lankan rubber plot for EUDR deforestation-free compliance in three steps.",
+  openGraph: {
+    title: `Plot Check | ${BRAND.appName}`,
+    description:
+      "Check a Sri Lankan rubber plot for EUDR deforestation-free compliance in three steps.",
+    type: "website",
+  },
 };
 
 export default function PlotCheckPage() {
