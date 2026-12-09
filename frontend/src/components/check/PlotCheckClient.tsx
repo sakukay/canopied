@@ -60,7 +60,6 @@ import {
   AssistantPanel,
   type AssistantSuggestion,
 } from "@/components/shell/AssistantPanel";
-import HowItWorksModal from "@/components/ui/HowItWorksModal";
 import { BRAND } from "@/config/brand";
 import {
   ApiError,
@@ -182,7 +181,6 @@ export default function PlotCheckClient() {
   const [assistantOrbState, setAssistantOrbState] =
     useState<AssistantOrbState>("idle");
   const [voiceTriggerSeq, setVoiceTriggerSeq] = useState(0);
-  const [guideOpen, setGuideOpen] = useState(false);
 
   const mapHandleRef = useRef<PlotMapHandle | null>(null);
   const deedUploadRef = useRef<DeedUploadHandle | null>(null);
@@ -1067,7 +1065,7 @@ export default function PlotCheckClient() {
       id: "how",
       label: "How it works",
       icon: <BookOpenText size={23} weight="light" aria-hidden="true" />,
-      onClick: () => setGuideOpen(true),
+      href: "/how-it-works",
     },
   ];
 
@@ -1172,7 +1170,7 @@ export default function PlotCheckClient() {
         showAssistantSlot
         assistantState={assistantOrbState}
         onOpenAssistant={() => setAssistantOpen((prev) => !prev)}
-        signInHref="/watch"
+        signInHref="/signin"
       />
 
       {/* Right-edge floating map toolbar */}
@@ -1994,9 +1992,6 @@ export default function PlotCheckClient() {
         }}
         onOrbStateChange={setAssistantOrbState}
       />
-
-      {/* How it works & accuracy modal (until Slice 4 creates /how-it-works) */}
-      <HowItWorksModal open={guideOpen} onClose={() => setGuideOpen(false)} />
     </>
   );
 }

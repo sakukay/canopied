@@ -90,7 +90,7 @@ export function ShellPreviewClient() {
     {
       id: "how",
       label: "How it works",
-      href: "/",
+      href: "/how-it-works",
       icon: <Info size={23} weight="light" aria-hidden="true" />,
     },
   ];
