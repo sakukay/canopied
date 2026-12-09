@@ -582,7 +582,13 @@
     "walkUndoBtn": "Undo",
     "walkCancelBtn": "Cancel",
     "walkVoiceNextHint": "Say 'next'",
-    "walkCornersLabel": "corners"
+    "walkCornersLabel": "corners",
+    "askingAboutPlot": "Asking about {plot}",
+    "clearPlotFocus": "Clear plot focus",
+    "plotQuickWhy": "Why?",
+    "plotQuickFix": "What do I need to fix?",
+    "plotQuickReserve": "How close is it to a protected forest?",
+    "streamingStatusFallback": "Checking rules and plot context..."
   },
   "camera": {
     "title": "Take photo",
@@ -658,7 +664,8 @@
     "addShortBtn": "Add",
     "navMapShort": "Map",
     "navVolumeShort": "Volume",
-    "navExportShort": "Export"
+    "navExportShort": "Export",
+    "askAboutPlotBtn": "Ask about this plot"
   },
   "profile": {
     "title": "Profile and organisation",

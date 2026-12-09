@@ -14,6 +14,7 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from google.adk.agents import BaseAgent, LlmAgent
+from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.events import Event, EventActions
 from google.adk.models.google_llm import Gemini
 from google.adk.runners import Runner
@@ -66,7 +67,9 @@ from app.services.ai_gateway import (
 from app.services.atlas_tools import (
     build_agent_system_instruction,
     build_compact_group_snapshot,
+    build_proactive_group_opener,
     build_request_tools,
+    format_live_step_label,
     fuzzy_find_plot,
     parse_suggestions_from_reply,
 )
@@ -212,6 +215,25 @@ class AtlasProposedPin(BaseModel):
     confirmed: bool = False
 
 
+class AtlasGroupOpenerResponse(BaseModel):
+    """Proactive one-line opener and tap-able chips for Forest Watch (Phase 2)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    has_group: bool = False
+    batch_id: str | None = None
+    group_label: str | None = None
+    opener_text: str
+    suggestions: list[str] = []
+    active_plot_count: int = 0
+    ready_green_count: int = 0
+    review_amber_count: int = 0
+    not_ready_red_count: int = 0
+    closest_reserve_plot_ref: str | None = None
+    closest_reserve_name: str | None = None
+    closest_reserve_km: float | None = None
+
+
 class AtlasAssistResponse(BaseModel):
     """Complete grounded response returned by POST /api/v1/atlas/assist."""
 
@@ -300,6 +322,50 @@ class _AtlasRunContext:
     degraded: bool = False
     reply_text: str = ""
     used_fallback: bool = False
+    event_queue: asyncio.Queue[tuple[str, Any] | None] | None = None
+    active_plot_count: int = 0
+
+
+def _emit_stream_event(
+    run_ctx: _AtlasRunContext,
+    event_name: str,
+    payload: dict[str, Any],
+) -> None:
+    if run_ctx.event_queue is not None:
+        run_ctx.event_queue.put_nowait((event_name, payload))
+
+
+def _safe_streaming_visible_text(accumulated: str) -> str:
+    """Return PII-masked visible reply text safe to stream, holding back partial NIC/phone/SUGGESTIONS."""
+    raw = accumulated or ""
+    if not raw.strip():
+        return ""
+
+    # Hold back any complete or partial trailing SUGGESTIONS: directive line
+    lines = raw.splitlines()
+    while lines:
+        last_stripped = lines[-1].strip()
+        upper = last_stripped.upper()
+        if not last_stripped:
+            lines.pop()
+            continue
+        if upper.startswith("SUGGESTIONS:") or (
+            len(upper) <= len("SUGGESTIONS:") and "SUGGESTIONS:".startswith(upper)
+        ):
+            lines.pop()
+            continue
+        break
+
+    candidate = "\n".join(lines)
+    if not candidate.strip():
+        return ""
+
+    # Mask complete NICs / phone numbers first; then hold back any trailing unfinished digit run
+    sanitized = sanitize_reply_text(candidate)
+    tail_match = re.search(r"(?:\+?\d[\d\s-]{0,16}[VvXx]?)$", sanitized)
+    if tail_match and (len(sanitized) - tail_match.start()) <= 18:
+        sanitized = sanitized[: tail_match.start()].rstrip()
+    return sanitized
 
 
 def _elapsed_ms(started: float) -> float:
@@ -331,6 +397,24 @@ def _record_step(
         details=redact_pii(details or {}),
     )
     run_ctx.tool_trace.append(step)
+    _emit_stream_event(
+        run_ctx,
+        "step",
+        {
+            "step_id": step.step_id,
+            "tool": step.tool,
+            "state": "done",
+            "status": step.status,
+            "label": format_live_step_label(
+                step.tool,
+                step_summary=step.summary,
+                active_plot_count=run_ctx.active_plot_count,
+                state="done",
+            ),
+            "summary": step.summary,
+            "step": step.model_dump(mode="json"),
+        },
+    )
     return step
 
 
@@ -2433,6 +2517,7 @@ class AtlasAgentService:
         active_batch: dict[str, Any] | None,
         active_plots: list[dict[str, Any]],
         group_snapshot: str,
+        enable_streaming: bool = False,
     ) -> None:
         """Orchestrate a request turn via Google ADK LlmAgent with max-5 tool-call cap and fallback."""
         tools = build_request_tools(
@@ -2449,9 +2534,10 @@ class AtlasAgentService:
         )
         max_calls = max(1, int(getattr(self._settings, "atlas_max_tool_calls", 5) or 5))
         tool_call_state = {"count": 0}
+        stream_state = {"accumulated": "", "emitted": ""}
 
         def _enforce_tool_limit(tool: Any, args: dict[str, Any], tool_context: Any) -> dict[str, Any] | None:
-            _ = (tool, args, tool_context)
+            _ = tool_context
             if tool_call_state["count"] >= max_calls:
                 return {
                     "error": (
@@ -2460,6 +2546,26 @@ class AtlasAgentService:
                     )
                 }
             tool_call_state["count"] += 1
+            stream_state["accumulated"] = ""
+            stream_state["emitted"] = ""
+            tool_name = str(getattr(tool, "name", "") or getattr(tool, "__name__", "") or "")
+            if tool_name and run_ctx.event_queue is not None:
+                _emit_stream_event(
+                    run_ctx,
+                    "step",
+                    {
+                        "step_id": f"ATLAS_{tool_name.upper()}",
+                        "tool": tool_name,
+                        "state": "running",
+                        "status": "ok",
+                        "label": format_live_step_label(
+                            tool_name,
+                            args=args if isinstance(args, dict) else None,
+                            active_plot_count=run_ctx.active_plot_count,
+                            state="running",
+                        ),
+                    },
+                )
             return None
 
         agent = LlmAgent(
@@ -2482,6 +2588,41 @@ class AtlasAgentService:
         ]
         if run_ctx.active_tab == "watch" and group_snapshot:
             prompt_sections.append(f"Live group snapshot:\n{group_snapshot}")
+            watch_view = run_ctx.screen_context.get("active_view")
+            watch_filter = run_ctx.screen_context.get("plot_filter")
+            if watch_view or watch_filter:
+                prompt_sections.append(
+                    "Live Watch view state: "
+                    + json.dumps(
+                        redact_pii({"active_view": watch_view, "plot_filter": watch_filter}),
+                        ensure_ascii=False,
+                    )
+                )
+            # Strictly resolve selected_plot_id against tenant-scoped active_plots
+            sel_id_raw = run_ctx.screen_context.get("selected_plot_id")
+            sel_ref_raw = run_ctx.screen_context.get("selected_plot_ref")
+            sel_id = str(sel_id_raw).strip() if isinstance(sel_id_raw, str) and sel_id_raw.strip() else None
+            sel_ref = str(sel_ref_raw).strip() if isinstance(sel_ref_raw, str) and sel_ref_raw.strip() else None
+            selected_plot_match: dict[str, Any] | None = None
+            if sel_id:
+                selected_plot_match = next(
+                    (p for p in active_plots if str(p.get("plot_id") or "").strip() == sel_id),
+                    None,
+                )
+            if selected_plot_match is None and sel_ref:
+                selected_plot_match = next(
+                    (
+                        p
+                        for p in active_plots
+                        if str(p.get("plot_ref") or "").strip().lower() == sel_ref.lower()
+                    ),
+                    None,
+                )
+            if selected_plot_match is not None:
+                prompt_sections.append(
+                    "Currently selected plot (user clicked 'Ask about this plot'): "
+                    + json.dumps(_summarize_plot_for_response(selected_plot_match), ensure_ascii=False)
+                )
         else:
             prompt_sections.append(
                 "Live screen/form state: "
@@ -2536,6 +2677,7 @@ class AtlasAgentService:
         session_id = f"atlas_llm_{uuid4().hex[:12]}"
         timeout_sec = float(self._settings.gemini_timeout_seconds or 20.0)
         final_text = ""
+        run_cfg = RunConfig(streaming_mode=StreamingMode.SSE) if enable_streaming else None
 
         async def _consume() -> str:
             last_text = ""
@@ -2546,19 +2688,43 @@ class AtlasAgentService:
                     role="user",
                     parts=[genai_types.Part(text=turn_prompt)],
                 ),
+                run_config=run_cfg,
             ):
                 content = getattr(event, "content", None)
                 parts = getattr(content, "parts", None) or []
                 text_chunks = [
                     str(getattr(p, "text", ""))
                     for p in parts
-                    if getattr(p, "text", None)
+                    if getattr(p, "text", None) and not getattr(p, "thought", False)
                 ]
-                if text_chunks:
+                if not text_chunks:
+                    continue
+                is_partial = bool(getattr(event, "partial", False))
+                if enable_streaming and is_partial:
+                    stream_state["accumulated"] += "".join(text_chunks)
+                    visible = _safe_streaming_visible_text(stream_state["accumulated"])
+                    prev = stream_state["emitted"]
+                    if visible and visible != prev and len(visible) >= len(prev):
+                        delta = visible[len(prev) :] if visible.startswith(prev) else ""
+                        stream_state["emitted"] = visible
+                        _emit_stream_event(run_ctx, "delta", {"text": visible, "delta": delta})
+                else:
                     joined = "\n".join(text_chunks).strip()
                     if joined:
                         last_text = joined
-            return last_text
+                        if enable_streaming:
+                            body_only, _ = parse_suggestions_from_reply(joined)
+                            safe_full = sanitize_reply_text(body_only or joined)
+                            prev = stream_state["emitted"]
+                            if safe_full and safe_full != prev:
+                                delta = safe_full[len(prev) :] if safe_full.startswith(prev) else ""
+                                stream_state["emitted"] = safe_full
+                                _emit_stream_event(
+                                    run_ctx,
+                                    "delta",
+                                    {"text": safe_full, "delta": delta},
+                                )
+            return last_text or stream_state["accumulated"]
 
         try:
             final_text = await asyncio.wait_for(_consume(), timeout=timeout_sec)
@@ -2605,6 +2771,76 @@ class AtlasAgentService:
                 )
             run_ctx.used_fallback = True
 
+    def get_group_opener(
+        self,
+        *,
+        tenant_uid: str,
+        batch_id: str | None = None,
+        language: LanguageCode = "en",
+    ) -> AtlasGroupOpenerResponse:
+        """Return deterministic, tenant-scoped proactive opener and chips for Forest Watch."""
+        payload = build_proactive_group_opener(
+            repo=self._repo,
+            tenant_uid=tenant_uid,
+            batch_id=batch_id,
+            language=language,
+        )
+        return AtlasGroupOpenerResponse(**payload)
+
+    async def assist_stream(
+        self,
+        *,
+        message: str | None = None,
+        active_tab: Literal["check", "watch"] = "check",
+        language: LanguageCode = "en",
+        screen_context: dict[str, Any] | None = None,
+        tenant_uid: str | None = None,
+        history: list[dict[str, Any]] | None = None,
+        action_results: list[dict[str, Any]] | None = None,
+        attachment_bytes: bytes | None = None,
+        attachment_mime: str | None = None,
+        attachment_kind: Literal["document", "audio"] | None = None,
+        attachments: list[AtlasAttachment] | None = None,
+        confirmation_action: dict[str, Any] | None = None,
+    ) -> AsyncGenerator[tuple[str, Any], None]:
+        """Run assistant turn and stream live step chips, incremental text deltas, and final result."""
+        queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
+        task = asyncio.create_task(
+            self.assist(
+                message=message,
+                active_tab=active_tab,
+                language=language,
+                screen_context=screen_context,
+                tenant_uid=tenant_uid,
+                history=history,
+                action_results=action_results,
+                attachment_bytes=attachment_bytes,
+                attachment_mime=attachment_mime,
+                attachment_kind=attachment_kind,
+                attachments=attachments,
+                confirmation_action=confirmation_action,
+                event_queue=queue,
+                enable_streaming=True,
+            )
+        )
+        task.add_done_callback(lambda _t: queue.put_nowait(None))
+        try:
+            while True:
+                item = await queue.get()
+                if item is None:
+                    break
+                yield item
+            response = await task
+            yield ("result", response)
+        except BaseException:
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+            raise
+
     async def assist(
         self,
         *,
@@ -2620,6 +2856,8 @@ class AtlasAgentService:
         attachment_kind: Literal["document", "audio"] | None = None,
         attachments: list[AtlasAttachment] | None = None,
         confirmation_action: dict[str, Any] | None = None,
+        event_queue: asyncio.Queue[tuple[str, Any] | None] | None = None,
+        enable_streaming: bool = False,
     ) -> AtlasAssistResponse:
         """Run assistant turn with audio transcription, confirmations, hard blocks, and ADK session."""
         safe_lang: LanguageCode = language if language in ("en", "si", "ta") else "en"
@@ -2705,19 +2943,37 @@ class AtlasAgentService:
                     transcript = f"{transcript} {piece}".strip() if transcript else piece
                     audio_detected_lang = transcription.detected_language
                     clean_msg = f"{clean_msg}\n{piece}".strip() if clean_msg else piece
-                    pre_steps.append(
-                        TraceStep(
-                            step_id="ATLAS_TRANSCRIBE_AUDIO",
-                            level=1,
-                            agent="atlas_action_agent",
-                            tool="transcribe_audio",
-                            status="ok",
-                            title="RAM-Only Voice Transcription",
-                            summary=f"Transcribed speech in RAM (language={audio_detected_lang}).",
-                            latency_ms=_elapsed_ms(audio_started),
-                            details={"detected_language": audio_detected_lang},
-                        )
+                    step = TraceStep(
+                        step_id="ATLAS_TRANSCRIBE_AUDIO",
+                        level=1,
+                        agent="atlas_action_agent",
+                        tool="transcribe_audio",
+                        status="ok",
+                        title="RAM-Only Voice Transcription",
+                        summary=f"Transcribed speech in RAM (language={audio_detected_lang}).",
+                        latency_ms=_elapsed_ms(audio_started),
+                        details={"detected_language": audio_detected_lang},
                     )
+                    pre_steps.append(step)
+                    if event_queue is not None:
+                        event_queue.put_nowait(
+                            (
+                                "step",
+                                {
+                                    "step_id": step.step_id,
+                                    "tool": step.tool,
+                                    "state": "done",
+                                    "status": step.status,
+                                    "label": format_live_step_label(
+                                        step.tool,
+                                        step_summary=step.summary,
+                                        state="done",
+                                    ),
+                                    "summary": step.summary,
+                                    "step": step.model_dump(mode="json"),
+                                },
+                            )
+                        )
 
             detected = detect_input_dialect(clean_msg, safe_lang)
             if audio_detected_lang in {"si", "ta", "singlish", "tanglish"} and detected == safe_lang:
@@ -2902,6 +3158,7 @@ class AtlasAgentService:
                 attachment_mime=legacy_doc.content_type if legacy_doc else None,
                 attachment_kind="document" if legacy_doc else None,
                 attachments=non_audio_attachments,
+                event_queue=event_queue,
             )
 
             # Tenant-scoped batch validation & compact group snapshot for Watch tab
@@ -2916,6 +3173,7 @@ class AtlasAgentService:
                     tenant_uid,
                     batch_id,
                 )
+                run_ctx.active_plot_count = len(active_plots)
 
             adk_model, is_injected_double = self._resolve_adk_llm()
 
@@ -2927,6 +3185,7 @@ class AtlasAgentService:
                     active_batch=active_batch,
                     active_plots=active_plots,
                     group_snapshot=group_snapshot,
+                    enable_streaming=enable_streaming,
                 )
             else:
                 agent = _AtlasActionAgent(

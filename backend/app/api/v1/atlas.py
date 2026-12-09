@@ -5,9 +5,12 @@ from __future__ import annotations
 import io
 import json
 import re
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.datastructures import FormData, UploadFile
@@ -40,6 +43,7 @@ from app.services.atlas_agent import (
     AtlasAgentService,
     AtlasAssistResponse,
     AtlasAttachment,
+    AtlasGroupOpenerResponse,
     BatchNotFoundError,
 )
 
@@ -267,14 +271,33 @@ def _classify_uploaded_attachment(
     return None
 
 
-@router.post("/assist", response_model=AtlasAssistResponse)
-async def atlas_assist(
+@dataclass
+class _ParsedAtlasRequest:
+    message: str | None
+    active_tab: Literal["check", "watch"]
+    language: LanguageCode
+    screen_context: dict[str, Any]
+    history: list[dict[str, str]]
+    action_results: list[dict[str, Any]]
+    confirmation_action: dict[str, Any] | None
+    attachments: list[AtlasAttachment]
+    tenant_uid: str | None
+    has_media_attachment: bool
+    atlas_bucket_key: str | None
+
+
+def _wipe_attachments(attachments: list[AtlasAttachment]) -> None:
+    for att in attachments:
+        att.wipe()
+    attachments.clear()
+
+
+async def _parse_atlas_request(
     request: Request,
-    creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
-) -> AtlasAssistResponse:
-    """Run embedded assistant with ADK tools, 3 hard blocks, up to 6 RAM-only attachments, and confirmations."""
+    creds: HTTPAuthorizationCredentials | None,
+) -> _ParsedAtlasRequest:
+    """Parse JSON or RAM-only multipart input, authenticate Watch requests, and reserve hourly quota."""
     settings: Settings = request.app.state.settings
-    atlas_agent: AtlasAgentService = request.app.state.atlas_agent
     rate_limiter = _get_rate_limiter(request)
     max_bytes = int(settings.max_upload_bytes)
     max_files = max(1, int(getattr(settings, "atlas_max_attachments", 6) or 6))
@@ -481,21 +504,23 @@ async def atlas_assist(
                 settings.rate_limit_atlas_per_hour,
             )
 
-        response = await atlas_agent.assist(
+        return _ParsedAtlasRequest(
             message=message,
             active_tab=active_tab,
             language=language,
             screen_context=screen_context,
-            tenant_uid=tenant_uid,
             history=history,
             action_results=action_results,
-            attachments=attachments,
             confirmation_action=confirmation_action,
+            attachments=attachments,
+            tenant_uid=tenant_uid,
+            has_media_attachment=has_media_attachment,
+            atlas_bucket_key=atlas_bucket_key,
         )
-        if response.degraded and has_media_attachment and rate_limiter is not None and atlas_bucket_key:
-            rate_limiter.refund_hourly_quota(atlas_bucket_key)
-        return response
     except MultiPartException as exc:
+        _wipe_attachments(attachments)
+        if rate_limiter is not None and atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
         msg = str(exc)
         if "Too many files" in msg:
             raise HTTPException(
@@ -504,31 +529,21 @@ async def atlas_assist(
             ) from exc
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
     except UploadTooLargeError as exc:
+        _wipe_attachments(attachments)
+        if rate_limiter is not None and atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
     except (RateLimitExceededError, DailyQuotaExceededError) as exc:
+        _wipe_attachments(attachments)
         if rate_limiter is not None and atlas_bucket_key is not None:
             rate_limiter.refund_hourly_quota(atlas_bucket_key)
         raise_rate_limit_http_error(exc)
-    except BatchNotFoundError as exc:
-        if rate_limiter is not None and atlas_bucket_key is not None:
-            rate_limiter.refund_hourly_quota(atlas_bucket_key)
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
-    except PermissionError as exc:
-        if rate_limiter is not None and atlas_bucket_key is not None:
-            rate_limiter.refund_hourly_quota(atlas_bucket_key)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
-    except HTTPException:
-        if rate_limiter is not None and atlas_bucket_key is not None:
-            rate_limiter.refund_hourly_quota(atlas_bucket_key)
-        raise
     except Exception:
+        _wipe_attachments(attachments)
         if rate_limiter is not None and atlas_bucket_key is not None:
             rate_limiter.refund_hourly_quota(atlas_bucket_key)
         raise
     finally:
-        for att in attachments:
-            att.wipe()
-        attachments.clear()
         for rbuf in ram_buffers:
             try:
                 if not rbuf.closed:
@@ -547,3 +562,160 @@ async def atlas_assist(
             parser.wipe_buffers()
         if form is not None:
             await form.close()
+
+
+@router.get("/opener", response_model=AtlasGroupOpenerResponse)
+async def atlas_group_opener(
+    request: Request,
+    batch_id: str | None = Query(default=None),
+    language: LanguageCode = Query(default="en"),
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> AtlasGroupOpenerResponse:
+    """Return a deterministic, tenant-scoped proactive opener and 2-3 chips for Forest Watch."""
+    current_user = await get_current_user(request, creds)
+    if batch_id is not None and batch_id != "" and not _BATCH_ID_RE.match(batch_id):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid batch_id query parameter.",
+        )
+
+    settings: Settings = request.app.state.settings
+    atlas_agent: AtlasAgentService = request.app.state.atlas_agent
+    rate_limiter = _get_rate_limiter(request)
+    if rate_limiter is not None:
+        try:
+            rate_limiter.reserve_hourly_quota(
+                "public_read",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_public_read_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
+    try:
+        return atlas_agent.get_group_opener(
+            tenant_uid=current_user.uid,
+            batch_id=batch_id or None,
+            language=language,
+        )
+    except BatchNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/assist", response_model=AtlasAssistResponse)
+async def atlas_assist(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> AtlasAssistResponse:
+    """Run embedded assistant with ADK tools, 3 hard blocks, up to 6 RAM-only attachments, and confirmations."""
+    atlas_agent: AtlasAgentService = request.app.state.atlas_agent
+    rate_limiter = _get_rate_limiter(request)
+    parsed = await _parse_atlas_request(request, creds)
+
+    try:
+        response = await atlas_agent.assist(
+            message=parsed.message,
+            active_tab=parsed.active_tab,
+            language=parsed.language,
+            screen_context=parsed.screen_context,
+            tenant_uid=parsed.tenant_uid,
+            history=parsed.history,
+            action_results=parsed.action_results,
+            attachments=parsed.attachments,
+            confirmation_action=parsed.confirmation_action,
+        )
+        if (
+            response.degraded
+            and parsed.has_media_attachment
+            and rate_limiter is not None
+            and parsed.atlas_bucket_key
+        ):
+            rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+        return response
+    except BatchNotFoundError as exc:
+        if rate_limiter is not None and parsed.atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        if rate_limiter is not None and parsed.atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except HTTPException:
+        if rate_limiter is not None and parsed.atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+        raise
+    except Exception:
+        if rate_limiter is not None and parsed.atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+        raise
+    finally:
+        _wipe_attachments(parsed.attachments)
+
+
+@router.post("/assist/stream")
+async def atlas_assist_stream(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> StreamingResponse:
+    """Stream live tool step chips, incremental text deltas, and final response as Server-Sent Events."""
+    atlas_agent: AtlasAgentService = request.app.state.atlas_agent
+    rate_limiter = _get_rate_limiter(request)
+    parsed = await _parse_atlas_request(request, creds)
+
+    try:
+        if parsed.active_tab == "watch" and parsed.tenant_uid:
+            raw_bid = parsed.screen_context.get("batch_id")
+            if isinstance(raw_bid, str) and raw_bid.strip():
+                if atlas_agent._repo.get_batch(parsed.tenant_uid, raw_bid.strip()) is None:
+                    raise BatchNotFoundError("Batch not found.")
+    except BatchNotFoundError as exc:
+        _wipe_attachments(parsed.attachments)
+        if rate_limiter is not None and parsed.atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except Exception:
+        _wipe_attachments(parsed.attachments)
+        if rate_limiter is not None and parsed.atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+        raise
+
+    async def _event_stream() -> AsyncIterator[str]:
+        try:
+            async for event_name, payload in atlas_agent.assist_stream(
+                message=parsed.message,
+                active_tab=parsed.active_tab,
+                language=parsed.language,
+                screen_context=parsed.screen_context,
+                tenant_uid=parsed.tenant_uid,
+                history=parsed.history,
+                action_results=parsed.action_results,
+                attachments=parsed.attachments,
+                confirmation_action=parsed.confirmation_action,
+            ):
+                if event_name == "result" and isinstance(payload, AtlasAssistResponse):
+                    if (
+                        payload.degraded
+                        and parsed.has_media_attachment
+                        and rate_limiter is not None
+                        and parsed.atlas_bucket_key
+                    ):
+                        rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+                    yield f"event: result\ndata: {payload.model_dump_json()}\n\n"
+                elif event_name in ("step", "delta") and isinstance(payload, dict):
+                    yield f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        except Exception:
+            if rate_limiter is not None and parsed.atlas_bucket_key is not None:
+                rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
+            err_payload = {"detail": redact_pii_in_text("Assistant stream interrupted. Please try again.")}
+            yield f"event: error\ndata: {json.dumps(err_payload, ensure_ascii=False)}\n\n"
+        finally:
+            _wipe_attachments(parsed.attachments)
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )

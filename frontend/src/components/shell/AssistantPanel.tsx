@@ -46,7 +46,7 @@ import { AssistantResultCard } from "@/components/shell/AssistantResultCard";
 import { BRAND } from "@/config/brand";
 import {
   ApiError,
-  assistWithAtlas,
+  assistWithAtlasStream,
   type AtlasActiveTab,
   type AtlasAssistResponse,
   type AtlasConfirmationAction,
@@ -73,8 +73,10 @@ import {
   formatAttachmentSize,
   getSpeechRecognitionLang,
   MAX_COMPOSER_ATTACHMENTS,
+  mergeLiveStep,
   stripMarkdownForSpeech,
   validateComposerAttachment,
+  type AtlasLiveStepItem,
 } from "@/lib/atlasFormatting";
 import { getBlockCodeLabel, getToolLabel } from "@/lib/humanLabels";
 import { interpolate } from "@/lib/i18n";
@@ -153,6 +155,19 @@ export interface AssistantTurn {
   proposedPin?: AtlasProposedPin | null;
 }
 
+export interface AssistantFocusedPlot {
+  plotId: string;
+  plotRef: string;
+  status: "pass" | "review" | "block";
+  statusLabel: string;
+  village?: string;
+}
+
+export interface AssistantProactiveOpener {
+  text: string;
+  suggestions: readonly AssistantSuggestion[];
+}
+
 export interface AssistantPanelProps {
   open: boolean;
   onClose: () => void;
@@ -162,6 +177,9 @@ export interface AssistantPanelProps {
   question?: string;
   hint?: string;
   suggestions?: readonly AssistantSuggestion[];
+  proactiveOpener?: AssistantProactiveOpener | null;
+  focusedPlot?: AssistantFocusedPlot | null;
+  onClearFocusedPlot?: () => void;
   screenContext?: Record<string, unknown>;
   getScreenContext?: () => Record<string, unknown>;
   actionRegistry?: ClientActionRegistry;
@@ -203,6 +221,9 @@ export function AssistantPanel({
   question = "How can I help?",
   hint = "Ask about a plot, EU forest rules, or attach a deed photo.",
   suggestions = [],
+  proactiveOpener = null,
+  focusedPlot = null,
+  onClearFocusedPlot,
   screenContext = {},
   getScreenContext,
   actionRegistry,
@@ -240,6 +261,8 @@ export function AssistantPanel({
     useState<AtlasConfirmationCard | null>(null);
   const [voiceRepliesEnabled, setVoiceRepliesEnabled] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
+  const [liveSteps, setLiveSteps] = useState<AtlasLiveStepItem[]>([]);
+  const [streamingText, setStreamingText] = useState("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
@@ -250,6 +273,8 @@ export function AssistantPanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const attachBtnRef = useRef<HTMLButtonElement | null>(null);
   const dragCounterRef = useRef(0);
+  const activeStreamAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef(0);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -304,7 +329,7 @@ export function AssistantPanel({
     const el = bodyRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [turns.length, isBusy]);
+  }, [turns.length, isBusy, liveSteps.length, streamingText]);
 
   const clearVoiceTimer = () => {
     if (voiceTimerRef.current !== null) {
@@ -381,6 +406,7 @@ export function AssistantPanel({
 
   useEffect(() => {
     return () => {
+      activeStreamAbortRef.current?.abort();
       stopVoiceCapture(false);
       if (typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
@@ -467,6 +493,14 @@ export function AssistantPanel({
 
     setLocalError(null);
     setHistoryOpen(false);
+    setLiveSteps([]);
+    setStreamingText("");
+
+    requestSeqRef.current += 1;
+    const seq = requestSeqRef.current;
+    activeStreamAbortRef.current?.abort();
+    const abortController = new AbortController();
+    activeStreamAbortRef.current = abortController;
 
     const userTurnId = `u-${Date.now()}`;
     const userDisplay =
@@ -503,7 +537,7 @@ export function AssistantPanel({
       const liveContext = activePendingConfirmation
         ? { ...baseContext, pending_confirmation: activePendingConfirmation }
         : baseContext;
-      let res: AtlasAssistResponse = await assistWithAtlas({
+      let res: AtlasAssistResponse = await assistWithAtlasStream({
         message: cleanText || null,
         activeTab,
         language: lang,
@@ -516,7 +550,17 @@ export function AssistantPanel({
         audioFileName: options.audioMime?.includes("mp4")
           ? "voice-note.m4a"
           : "voice-note.webm",
+        signal: abortController.signal,
+        onStep: (stepEv) => {
+          if (requestSeqRef.current !== seq) return;
+          setLiveSteps((prev) => mergeLiveStep(prev, stepEv));
+        },
+        onDelta: (deltaEv) => {
+          if (requestSeqRef.current !== seq) return;
+          setStreamingText(deltaEv.text);
+        },
       });
+      if (requestSeqRef.current !== seq) return;
 
       if (res.transcript) {
         setTurns((prev) =>
@@ -576,6 +620,7 @@ export function AssistantPanel({
           actionRegistry,
         );
         await new Promise((resolve) => window.setTimeout(resolve, 0));
+        if (requestSeqRef.current !== seq) return;
         const nextContext = getScreenContext ? getScreenContext() : screenContext;
         if (res.reply_text) {
           workingHistory = buildAtlasHistoryPayload(
@@ -583,7 +628,8 @@ export function AssistantPanel({
             10,
           );
         }
-        res = await assistWithAtlas({
+        setStreamingText("");
+        res = await assistWithAtlasStream({
           message: null,
           activeTab,
           language: lang,
@@ -591,7 +637,17 @@ export function AssistantPanel({
           history: workingHistory,
           actionResults,
           idToken,
+          signal: abortController.signal,
+          onStep: (stepEv) => {
+            if (requestSeqRef.current !== seq) return;
+            setLiveSteps((prev) => mergeLiveStep(prev, stepEv));
+          },
+          onDelta: (deltaEv) => {
+            if (requestSeqRef.current !== seq) return;
+            setStreamingText(deltaEv.text);
+          },
         });
+        if (requestSeqRef.current !== seq) return;
         if (res.tool_trace && res.tool_trace.length > 0) {
           combinedTrace.push(...res.tool_trace);
         }
@@ -626,6 +682,8 @@ export function AssistantPanel({
         setActivePendingConfirmation(null);
       }
 
+      setLiveSteps([]);
+      setStreamingText("");
       setTurns((prev) => [
         ...prev,
         {
@@ -649,6 +707,9 @@ export function AssistantPanel({
       ]);
       speakReply(res.reply_text);
     } catch (err) {
+      if (abortController.signal.aborted || requestSeqRef.current !== seq) {
+        return;
+      }
       const isQuota =
         err instanceof ApiError &&
         (err.status === 429 || /budget|limit|quota/i.test(err.detail));
@@ -659,6 +720,8 @@ export function AssistantPanel({
         : err instanceof Error
           ? err.message
           : "Could not reach assistant right now.";
+      setLiveSteps([]);
+      setStreamingText("");
       setTurns((prev) => [
         ...prev,
         {
@@ -671,7 +734,14 @@ export function AssistantPanel({
         },
       ]);
     } finally {
-      setIsBusy(false);
+      if (activeStreamAbortRef.current === abortController) {
+        activeStreamAbortRef.current = null;
+      }
+      if (requestSeqRef.current === seq) {
+        setLiveSteps([]);
+        setStreamingText("");
+        setIsBusy(false);
+      }
     }
   }
 
@@ -1032,6 +1102,12 @@ export function AssistantPanel({
             flat
             sm
             onClick={() => {
+              requestSeqRef.current += 1;
+              activeStreamAbortRef.current?.abort();
+              activeStreamAbortRef.current = null;
+              setIsBusy(false);
+              setLiveSteps([]);
+              setStreamingText("");
               setTurns([]);
               setActivePendingConfirmation(null);
               setHistoryOpen(false);
@@ -1077,26 +1153,84 @@ export function AssistantPanel({
               <AssistantOrb size="md" state={orbState} />
               <h2 className="at-hello">
                 <span className="g">Hello, {userName}</span>
-                <span className="q">{question}</span>
+                <span className="q">
+                  {focusedPlot
+                    ? interpolate(messages.atlas.askingAboutPlot, {
+                        plot: `${focusedPlot.plotRef} (${focusedPlot.statusLabel})`,
+                      })
+                    : question}
+                </span>
               </h2>
-              <div className="small">{hint}</div>
-              {suggestions.length > 0 ? (
-                <div className="sugs">
-                  {suggestions.map((sug) => (
-                    <button
-                      key={sug.label}
-                      type="button"
-                      className="sug"
-                      onClick={() => void sendTurn({ text: sug.query })}
-                    >
-                      <span className="ph-light" aria-hidden="true">
-                        {sug.icon ?? <Sparkle size={20} weight="light" />}
-                      </span>
-                      <span>{sug.label}</span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
+              {focusedPlot ? (
+                <>
+                  <div className="small">
+                    {focusedPlot.village
+                      ? `${focusedPlot.village} | ${hint}`
+                      : hint}
+                  </div>
+                  <div className="sugs">
+                    {[
+                      messages.atlas.plotQuickWhy,
+                      messages.atlas.plotQuickFix,
+                      messages.atlas.plotQuickReserve,
+                    ].map((quickPrompt) => (
+                      <button
+                        key={quickPrompt}
+                        type="button"
+                        className="sug"
+                        onClick={() => void sendTurn({ text: quickPrompt })}
+                      >
+                        <span className="ph-light" aria-hidden="true">
+                          <Sparkle size={20} weight="light" />
+                        </span>
+                        <span>{quickPrompt}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : proactiveOpener ? (
+                <>
+                  <div className="opener-card">{proactiveOpener.text}</div>
+                  {proactiveOpener.suggestions.length > 0 ? (
+                    <div className="sugs">
+                      {proactiveOpener.suggestions.map((sug) => (
+                        <button
+                          key={sug.label}
+                          type="button"
+                          className="sug"
+                          onClick={() => void sendTurn({ text: sug.query })}
+                        >
+                          <span className="ph-light" aria-hidden="true">
+                            {sug.icon ?? <Sparkle size={20} weight="light" />}
+                          </span>
+                          <span>{sug.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <div className="small">{hint}</div>
+                  {suggestions.length > 0 ? (
+                    <div className="sugs">
+                      {suggestions.map((sug) => (
+                        <button
+                          key={sug.label}
+                          type="button"
+                          className="sug"
+                          onClick={() => void sendTurn({ text: sug.query })}
+                        >
+                          <span className="ph-light" aria-hidden="true">
+                            {sug.icon ?? <Sparkle size={20} weight="light" />}
+                          </span>
+                          <span>{sug.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              )}
             </div>
           ) : (
             <>
@@ -1153,22 +1287,6 @@ export function AssistantPanel({
                       <AssistantOrb size="xs" />
                     </span>
                     <div className="body">
-                      {toolTrace.length > 0 ? (
-                        <div className="steps-live">
-                          {toolTrace.slice(0, 3).map((step, idx) => (
-                            <div key={step.step_id || idx}>
-                              <CheckCircle
-                                size={15}
-                                weight="fill"
-                                className="ph-fill shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span>{getToolLabel(step.tool, lang)}</span>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-
                       {turn.errorMessage ? (
                         <div
                           role="alert"
@@ -1516,17 +1634,46 @@ export function AssistantPanel({
                     <AssistantOrb size="xs" state="thinking" />
                   </span>
                   <div className="body">
-                    <div className="steps-live">
-                      <div>
-                        <span className="spin" aria-hidden="true" />
-                        <span>Checking rules and plot context...</span>
+                    <div className="steps-live" aria-live="polite">
+                      {liveSteps.length > 0 ? (
+                        liveSteps.map((step) => (
+                          <div
+                            key={step.step_id}
+                            className={`step-chip ${step.state === "done" ? "done" : ""}`.trim()}
+                          >
+                            {step.state === "done" ? (
+                              <CheckCircle
+                                size={15}
+                                weight="fill"
+                                className="ph-fill shrink-0"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <span className="spin" aria-hidden="true" />
+                            )}
+                            <span>
+                              {lang === "en" && step.label
+                                ? step.label
+                                : getToolLabel(step.tool, lang)}
+                            </span>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="step-chip">
+                          <span className="spin" aria-hidden="true" />
+                          <span>{messages.atlas.streamingStatusFallback}</span>
+                        </div>
+                      )}
+                    </div>
+                    {streamingText ? (
+                      <FormattedReplyText text={streamingText} />
+                    ) : (
+                      <div className="typing" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
                       </div>
-                    </div>
-                    <div className="typing" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </div>
+                    )}
                   </div>
                 </div>
               ) : null}
@@ -1581,6 +1728,27 @@ export function AssistantPanel({
             >
               <WarningCircle size={15} weight="fill" aria-hidden="true" />
               <span>{localError}</span>
+            </div>
+          ) : null}
+
+          {focusedPlot ? (
+            <div className="plot-ctx-pill" role="status">
+              <span className={`dot ${focusedPlot.status}`} aria-hidden="true" />
+              <span className="truncate">
+                {interpolate(messages.atlas.askingAboutPlot, {
+                  plot: focusedPlot.plotRef,
+                })}
+              </span>
+              {onClearFocusedPlot ? (
+                <button
+                  type="button"
+                  onClick={onClearFocusedPlot}
+                  aria-label={messages.atlas.clearPlotFocus}
+                  title={messages.atlas.clearPlotFocus}
+                >
+                  <X size={13} weight="bold" aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
           ) : null}
 

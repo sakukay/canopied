@@ -46,7 +46,7 @@ interface PlotDetailPanelProps {
   groupName: string;
   isLocked: boolean;
   onBack: () => void;
-  onAskWhy: (plot: WatchPlotRecord) => void;
+  onAskAboutPlot: (plot: WatchPlotRecord) => void;
   onConfirmReplanting: (plotId: string) => Promise<void> | void;
   onRemoveFromGroup: (plotId: string) => Promise<void> | void;
   onInspectPhoto?: (plotId: string, file: File) => Promise<PhotoInspectionResponse | null>;
@@ -102,7 +102,7 @@ export default function PlotDetailPanel({
   groupName,
   isLocked,
   onBack,
-  onAskWhy,
+  onAskAboutPlot,
   onConfirmReplanting,
   onRemoveFromGroup,
   onInspectPhoto,
@@ -290,7 +290,7 @@ export default function PlotDetailPanel({
           className="icon-btn flat sm"
           aria-label={`Ask ${BRAND.assistantName} about this plot`}
           title={`Ask ${BRAND.assistantName} about this plot`}
-          onClick={() => onAskWhy(plot)}
+          onClick={() => onAskAboutPlot(plot)}
         >
           <AssistantOrb size="xs" />
         </button>
@@ -594,10 +594,10 @@ export default function PlotDetailPanel({
           <button
             type="button"
             className="btn btn-line"
-            onClick={() => onAskWhy(plot)}
+            onClick={() => onAskAboutPlot(plot)}
           >
             <AssistantOrb size="xs" />
-            <span>Ask {BRAND.assistantName} why</span>
+            <span>{messages.watch.askAboutPlotBtn}</span>
           </button>
         </div>
       </div>
