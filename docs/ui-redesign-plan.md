@@ -1,6 +1,6 @@
 # Canopied UI Redesign Plan
 
-**Status:** Approved (Design Update 2, 2026-12-09) - Slices 1-4 (`#36`-`#39`) merged & approved; Slices 5 (`#40`) & 6 (`#41`) queued next
+**Status:** Completed (All 6 UI Redesign Slices `#36`-`#41` merged & approved on `develop`, 2026-12-09) - next up: backend Issue `#35`
 **Approved Decisions:**
 1. **Design-system override:** Approved and logged in `docs/design-deviations.md` (Phosphor Light + `motion` + prototype CSS tokens + self-hosted Geist/Noto fonts).
 2. **Contact page email:** Confirmed **`canopied-support@googlegroups.com`** (default on `BRAND.contactEmail` / `NEXT_PUBLIC_CONTACT_EMAIL`).

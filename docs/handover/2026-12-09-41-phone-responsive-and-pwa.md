@@ -86,10 +86,10 @@ Additional verified states:
 - Copy/brand hygiene scan across all `85` files in `frontend/src` and `frontend/messages` -> `0` issues
 - Blind Review (`review_gate.py`): **PASS** (`0 must_fix` from both Code & FRD Reviewer and Security & Privacy Reviewer).
 
-## 5. Autonomous Decisions & Follow-ups
+## 5. Autonomous Decisions (Approved) & Advisory Follow-ups
 
-- **Auto-decided, pending review (`1A - Issue #41`):** Hid `.mtools` and `.leaflet-bottom` on `<= 760px` whenever `.wz[data-snap=full]` or `.saved.on` is open on `/check` so Leaflet controls never overlap the 56px `.mbar`.
-- **Auto-decided, pending review (`2A - Issue #41`):** Kept `MotionPrimitives.tsx` rendering `motion.div` consistently under reduced motion so SSR styles never lock `opacity: 0.001` in headless/reduced-motion browsers.
+- **Approved (`1A - Issue #41`):** Hid `.mtools` and `.leaflet-bottom` on `<= 760px` whenever `.wz[data-snap=full]` or `.saved.on` is open on `/check` so Leaflet controls never overlap the 56px `.mbar`.
+- **Approved (`2A - Issue #41`):** Kept `MotionPrimitives.tsx` rendering `motion.div` consistently under reduced motion so SSR styles never lock `opacity: 0.001` in headless/reduced-motion browsers.
 - **Advisory follow-ups noted by Blind Review (non-blocking):**
   - Add `@media (max-width:760px)` defensive `.wz.min` / `.wz.wide` overrides in `frontend/src/styles/check.css` matching `watch.css` if a user resizes from desktop minimized/wide down to phone width.
   - Skip `fitPlots()` when `lpSheet` on `/watch` snaps to `full` (or clamp `paddingBottomRight[1]` in `WatchForestMap.tsx`) so Leaflet `fitBounds()` always has positive vertical padding.
