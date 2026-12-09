@@ -1,11 +1,24 @@
-const CACHE_NAME = "forest-check-shell-v2";
+const CACHE_NAME = "forest-check-shell-v3";
 const PRECACHE_URLS = [
   "/",
   "/check",
+  "/watch",
   "/manifest.webmanifest",
   "/icons/icon-192.png",
+  "/icons/icon-192-maskable.png",
   "/icons/icon-512.png",
+  "/icons/icon-512-maskable.png",
   "/apple-touch-icon.png",
+  "/fonts/geist-latin-wght-normal.woff2",
+  "/fonts/geist-latin-ext-wght-normal.woff2",
+  "/fonts/noto-sans-sinhala-sinhala-400-normal.woff2",
+  "/fonts/noto-sans-sinhala-sinhala-500-normal.woff2",
+  "/fonts/noto-sans-sinhala-sinhala-600-normal.woff2",
+  "/fonts/noto-sans-sinhala-sinhala-700-normal.woff2",
+  "/fonts/noto-sans-tamil-tamil-400-normal.woff2",
+  "/fonts/noto-sans-tamil-tamil-500-normal.woff2",
+  "/fonts/noto-sans-tamil-tamil-600-normal.woff2",
+  "/fonts/noto-sans-tamil-tamil-700-normal.woff2",
 ];
 
 function isLocalHostname(hostname) {
@@ -25,6 +38,8 @@ function isCacheableStaticAsset(pathname) {
   return (
     pathname.startsWith("/_next/static/") ||
     pathname.startsWith("/icons/") ||
+    pathname.startsWith("/fonts/") ||
+    pathname.startsWith("/img/") ||
     pathname === "/manifest.webmanifest" ||
     pathname === "/apple-touch-icon.png"
   );

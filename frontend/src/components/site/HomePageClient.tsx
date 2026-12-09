@@ -137,8 +137,8 @@ export function HomePageClient() {
             <p className="lead">{h.lead}</p>
           </StaggerItem>
 
-          <StaggerItem risePx={12}>
-            <div className="btns">
+          <StaggerItem risePx={12} className="w-full">
+            <div className="btns one-row">
               <Link
                 className="btn btn-lime btn-split btn-lg"
                 href="/check"

@@ -26,23 +26,24 @@ export function StaggerGroup({
 }: StaggerGroupProps) {
   const reduced = useReducedMotion();
 
-  if (reduced) {
-    return <div className={className}>{children}</div>;
-  }
-
-  const variants: Variants = {
-    hidden: {},
-    show: {
-      transition: {
-        delayChildren: delayMs / 1000,
-        staggerChildren: staggerMs / 1000,
-      },
-    },
-  };
+  const variants: Variants = reduced
+    ? {
+        hidden: {},
+        show: { transition: { duration: 0 } },
+      }
+    : {
+        hidden: {},
+        show: {
+          transition: {
+            delayChildren: delayMs / 1000,
+            staggerChildren: staggerMs / 1000,
+          },
+        },
+      };
 
   return (
     <motion.div
-      initial="hidden"
+      initial={reduced ? false : "hidden"}
       animate="show"
       variants={variants}
       className={className}
@@ -65,24 +66,30 @@ export function StaggerItem({
 }: StaggerItemProps) {
   const reduced = useReducedMotion();
 
-  if (reduced) {
-    return <div className={className}>{children}</div>;
-  }
-
-  const variants: Variants = {
-    hidden: { opacity: 0, y: risePx },
-    show: {
-      opacity: 1,
-      y: 0,
-      transition: {
-        duration: MOTION_DURATION_SLOW,
-        ease: MOTION_EASE_OUT,
-      },
-    },
-  };
+  const variants: Variants = reduced
+    ? {
+        hidden: { opacity: 1, y: 0 },
+        show: { opacity: 1, y: 0, transition: { duration: 0 } },
+      }
+    : {
+        hidden: { opacity: 0, y: risePx },
+        show: {
+          opacity: 1,
+          y: 0,
+          transition: {
+            duration: MOTION_DURATION_SLOW,
+            ease: MOTION_EASE_OUT,
+          },
+        },
+      };
 
   return (
-    <motion.div variants={variants} className={className}>
+    <motion.div
+      variants={variants}
+      animate={reduced ? { opacity: 1, y: 0 } : undefined}
+      transition={reduced ? { duration: 0 } : undefined}
+      className={className}
+    >
       {children}
     </motion.div>
   );
@@ -102,7 +109,16 @@ export function ScrollReveal({
   const reduced = useReducedMotion();
 
   if (reduced) {
-    return <div className={className}>{children}</div>;
+    return (
+      <motion.div
+        initial={false}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0 }}
+        className={className}
+      >
+        {children}
+      </motion.div>
+    );
   }
 
   return (

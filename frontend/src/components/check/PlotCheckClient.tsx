@@ -15,12 +15,15 @@ import {
   Camera,
   CaretDown,
   CaretRight,
+  Check,
   CrosshairSimple,
   Eraser,
   FileArrowUp,
   HandPointing,
   Hash,
+  House,
   IdentificationCard,
+  List,
   MagnifyingGlass,
   MapPin,
   MapPinArea,
@@ -30,7 +33,9 @@ import {
   Plus,
   Polygon,
   Ruler,
+  SignIn,
   Sparkle,
+  Translate,
   UsersThree,
   WarningCircle,
   X,
@@ -52,8 +57,10 @@ import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { Button, IconButton } from "@/components/kit/Button";
 import { LogoMark } from "@/components/kit/LogoMark";
 import { Panel } from "@/components/kit/Panel";
+import { PopoverMenu } from "@/components/kit/PopoverMenu";
 import { StatusBanner } from "@/components/kit/StatusBanner";
 import { useToast } from "@/components/kit/ToastProvider";
+import { BottomSheetHandle, useBottomSheet } from "@/components/kit/useBottomSheet";
 import { IosInstallHint, PwaInstallButton } from "@/components/pwa/PwaSupport";
 import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
 import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
@@ -116,7 +123,7 @@ function parseOptionalNumber(raw: string): number | null {
 
 export default function PlotCheckClient() {
   const searchParams = useSearchParams();
-  const { lang, setLang, messages } = useLanguage();
+  const { lang, setLang, languages, messages } = useLanguage();
   const { showToast } = useToast();
 
   const [wizardStep, setWizardStep] = useState<WizardStep>(1);
@@ -183,13 +190,42 @@ export default function PlotCheckClient() {
   const [assistantOrbState, setAssistantOrbState] =
     useState<AssistantOrbState>("idle");
   const [voiceTriggerSeq, setVoiceTriggerSeq] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [mobileLangMenuOpen, setMobileLangMenuOpen] = useState(false);
 
   const mapHandleRef = useRef<PlotMapHandle | null>(null);
   const deedUploadRef = useRef<DeedUploadHandle | null>(null);
   const wizardBodyRef = useRef<HTMLDivElement | null>(null);
+  const wzPanelRef = useRef<HTMLElement | null>(null);
+  const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const seqCounterRef = useRef(1);
   const isSyncingRef = useRef(false);
   const glowTimerRef = useRef<number | null>(null);
+
+  const wzSheet = useBottomSheet({
+    panelRef: wzPanelRef,
+    start: 1,
+    snaps: () => [
+      150,
+      Math.round(window.innerHeight * 0.58),
+      window.innerHeight - 60,
+    ],
+    onChange: (_idx, height) => {
+      if (typeof document !== "undefined") {
+        document.documentElement.style.setProperty("--sheet", `${height}px`);
+      }
+    },
+    dragAriaLabel: messages.common.dragToResize,
+  });
+  const setWzSnap = wzSheet.set;
+
+  useEffect(() => {
+    return () => {
+      if (typeof document !== "undefined") {
+        document.documentElement.style.removeProperty("--sheet");
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const paramLang = searchParams.get("lang");
@@ -384,17 +420,23 @@ export default function PlotCheckClient() {
               ? `Drawn on the map · ${vertexCount} corners`
               : "Drawn on the map",
           );
+          if (typeof window !== "undefined" && window.innerWidth <= 760) {
+            setWzSnap(1);
+          }
         }
         void loadReservesForCoord(center.lat, center.lon);
       }
     },
-    [loadReservesForCoord],
+    [loadReservesForCoord, setWzSnap],
   );
 
   function goStep(next: WizardStep) {
     setWizardStep(next);
     if (wizardBodyRef.current) {
       wizardBodyRef.current.scrollTop = 0;
+    }
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
+      wzSheet.set(next !== 1 ? 2 : 1);
     }
   }
 
@@ -439,6 +481,9 @@ export default function PlotCheckClient() {
     setActiveWay("draw");
     setGpsAccuracyMeters(null);
     mapHandleRef.current?.startDraw();
+    if (typeof window !== "undefined" && window.innerWidth <= 760) {
+      wzSheet.set(0);
+    }
   }
 
   function handleClearMap() {
@@ -1160,12 +1205,120 @@ export default function PlotCheckClient() {
 
       <CheckingScanOverlay active={wizardStep === "check"} />
 
-      {/* Mobile top-left logo */}
-      <div className="topl">
-        <Link href="/" aria-label={`${BRAND.appName} home`}>
-          <LogoMark className="h-10 w-10 rounded-[13px]" />
+      {/* Phone top bar (<= 760px) */}
+      <div className="mbar" aria-label="Top bar">
+        <Link href="/" aria-label={`${BRAND.appName} home`} className="shrink-0">
+          <LogoMark />
         </Link>
+        <b className="mt">{messages.check.title}</b>
+        <span className="flex-1" />
+        <button
+          type="button"
+          className="icon-btn"
+          id="mAtlas"
+          aria-label={BRAND.assistantName}
+          onClick={() => setAssistantOpen((prev) => !prev)}
+        >
+          <AssistantOrb size="sm" customPx={22} state={assistantOrbState} />
+        </button>
+        <button
+          ref={mobileMenuBtnRef}
+          type="button"
+          className="icon-btn"
+          id="mMenu"
+          aria-label={messages.rail.openMenu}
+          aria-expanded={mobileMenuOpen}
+          onClick={() => {
+            setMobileLangMenuOpen(false);
+            setMobileMenuOpen((prev) => !prev);
+          }}
+        >
+          <List size={18} weight="regular" aria-hidden="true" />
+        </button>
       </div>
+
+      <PopoverMenu
+        open={mobileMenuOpen}
+        anchorRef={mobileMenuBtnRef}
+        onClose={() => setMobileMenuOpen(false)}
+        side="bottom-right"
+        ariaLabel={messages.rail.mobileNav}
+      >
+        <Link href="/" role="menuitem" onClick={() => setMobileMenuOpen(false)}>
+          <House size={18} weight="light" aria-hidden="true" />
+          <span>{messages.common.home}</span>
+        </Link>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setSavedOpen(true);
+          }}
+        >
+          <BookmarksSimple size={18} weight="light" aria-hidden="true" />
+          <span>{messages.check.savedPlotsLabel}</span>
+        </button>
+        <Link href="/watch" role="menuitem" onClick={() => setMobileMenuOpen(false)}>
+          <Buildings size={18} weight="light" aria-hidden="true" />
+          <span>{messages.nav.supplyWatch}</span>
+        </Link>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setMobileLangMenuOpen(true);
+          }}
+        >
+          <Translate size={18} weight="light" aria-hidden="true" />
+          <span>{messages.common.language}</span>
+        </button>
+        <div className="divider my-1.5" />
+        <Link href="/signin" role="menuitem" onClick={() => setMobileMenuOpen(false)}>
+          <SignIn size={18} weight="light" aria-hidden="true" />
+          <span>{messages.site.header.signIn}</span>
+        </Link>
+      </PopoverMenu>
+
+      <PopoverMenu
+        open={mobileLangMenuOpen}
+        anchorRef={mobileMenuBtnRef}
+        onClose={() => setMobileLangMenuOpen(false)}
+        side="bottom-right"
+        ariaLabel={messages.site.header.selectLanguage}
+      >
+        <div className="mh">{messages.common.language}</div>
+        {languages.map((option) => {
+          const active = option.code === lang;
+          return (
+            <button
+              key={option.code}
+              type="button"
+              role="menuitemradio"
+              aria-checked={active}
+              className={active ? "on-lang" : undefined}
+              onClick={() => {
+                setLang(option.code);
+                setMobileLangMenuOpen(false);
+                showToast(
+                  interpolate(messages.common.languageChanged, {
+                    label: option.label,
+                  }),
+                  "translate",
+                );
+              }}
+            >
+              {active ? (
+                <Check size={17} weight="light" aria-hidden="true" />
+              ) : (
+                <Translate size={17} weight="light" aria-hidden="true" />
+              )}
+              <span>{option.label}</span>
+            </button>
+          );
+        })}
+      </PopoverMenu>
 
       {/* Left floating navigation rail */}
       <AppRail
@@ -1176,6 +1329,7 @@ export default function PlotCheckClient() {
         assistantState={assistantOrbState}
         onOpenAssistant={() => setAssistantOpen((prev) => !prev)}
         signInHref="/signin"
+        hideMobileTools
       />
 
       {/* Right-edge floating map toolbar */}
@@ -1270,7 +1424,12 @@ export default function PlotCheckClient() {
         <IconButton
           flat
           sm
-          onClick={() => mapHandleRef.current?.cancelDraw()}
+          onClick={() => {
+            mapHandleRef.current?.cancelDraw();
+            if (typeof window !== "undefined" && window.innerWidth <= 760) {
+              wzSheet.set(1);
+            }
+          }}
           aria-label="Cancel drawing"
         >
           <X size={15} weight="light" aria-hidden="true" />
@@ -1280,16 +1439,17 @@ export default function PlotCheckClient() {
       {/* Floating 3-size wizard panel */}
       <Panel
         panelKey="check-wizard"
+        panelRef={wzPanelRef}
+        topSlot={<BottomSheetHandle controller={wzSheet} />}
         tabLabel="Check my plot"
         tabIcon={<MapPinArea size={18} weight="light" />}
         tabTop="12px"
         sizerEnabled
-        className={`wz ${wizardStep !== 1 ? "tall" : ""} ${drawState.active ? "draw-compact" : ""} ${savedOpen ? "opacity-0 pointer-events-none" : ""}`.trim()}
+        className={`wz ${savedOpen ? "opacity-0 pointer-events-none" : ""}`.trim()}
         ariaLabel="Plot check"
         inert={savedOpen}
         ariaHidden={savedOpen}
       >
-        <div className="grab" />
 
         <div className="wz-head">
           <div className="wz-title">

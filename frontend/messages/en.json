@@ -17,7 +17,9 @@
     "offlineNotice": "You are offline. Live satellite and {assistant} checks are paused until you reconnect.",
     "quotaNotice": "Daily {assistant} limit reached right now. Fixed map, protected-forest, and size checks still work.",
     "backToHome": "Go to home",
-    "clearFilters": "Clear filters"
+    "clearFilters": "Clear filters",
+    "home": "Home",
+    "dragToResize": "Drag to resize"
   },
   "pwa": {
     "installApp": "Install app",
@@ -596,6 +598,10 @@
     "auditReportSubtitle": "Formatted compliance report with SHA-256 tamper-evident hash",
     "miniMapTitle": "Plots on the map",
     "miniMapOpen": "Open map",
-    "miniMapHint": "Click a plot to see it on the forest map."
+    "miniMapHint": "Click a plot to see it on the forest map.",
+    "addShortBtn": "Add",
+    "navMapShort": "Map",
+    "navVolumeShort": "Volume",
+    "navExportShort": "Export"
   }
 }
