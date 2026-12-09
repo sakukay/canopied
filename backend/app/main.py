@@ -78,6 +78,7 @@ def create_app(
             ai_gateway=application.state.ai_gateway,
             kb_store=application.state.kb_store,
             plot_pipeline=application.state.adk_pipeline,
+            batch_audit_service=application.state.batch_audit_service,
             rule_pack=application.state.rule_pack,
         )
 
@@ -99,12 +100,12 @@ def create_app(
             application.state.gis_index = loaded_index
             application.state.gis_loaded = bool(loaded_index and loaded_index.is_loaded)
         application.state.adk_pipeline = _build_pipeline(application)
-        application.state.atlas_agent = _build_atlas_agent(application)
         application.state.batch_audit_service = BatchAuditService(
             settings=resolved_settings,
             repo=resolved_repo,
             rule_pack=application.state.rule_pack,
         )
+        application.state.atlas_agent = _build_atlas_agent(application)
         try:
             yield
         finally:
@@ -125,12 +126,12 @@ def create_app(
     application.state.gis_index = gis_index
     application.state.gis_loaded = gis_index.is_loaded if gis_index is not None else False
     application.state.adk_pipeline = _build_pipeline(application)
-    application.state.atlas_agent = _build_atlas_agent(application)
     application.state.batch_audit_service = BatchAuditService(
         settings=resolved_settings,
         repo=resolved_repo,
         rule_pack=application.state.rule_pack,
     )
+    application.state.atlas_agent = _build_atlas_agent(application)
 
     application.add_middleware(
         CORSMiddleware,

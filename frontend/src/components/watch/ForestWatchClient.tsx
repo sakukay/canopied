@@ -105,6 +105,7 @@ import {
   startBatchAudit,
   updateBatchCustoms,
   type AnnualLedgerEntry,
+  type AtlasDraftPlotsReview,
   type AtlasUiAction,
   type BatchAuditRequestPayload,
   type BatchSummaryItem,
@@ -138,6 +139,10 @@ import {
   downloadBlobFile,
   printHtmlDocument,
 } from "@/lib/landReport";
+import {
+  captureBestGpsReading,
+  type ClientActionRegistry,
+} from "@/lib/atlasActionExecutor";
 import { interpolate } from "@/lib/i18n";
 import {
   deriveWatchdogAlerts,
@@ -363,6 +368,8 @@ export default function ForestWatchClient() {
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadFirstVisit, setUploadFirstVisit] = useState(false);
+  const [draftPlotsReview, setDraftPlotsReview] =
+    useState<AtlasDraftPlotsReview | null>(null);
   const [isOffline, setIsOffline] = useState(false);
 
   const [newGroupOpen, setNewGroupOpen] = useState(false);
@@ -1579,10 +1586,7 @@ export default function ForestWatchClient() {
         openUploadModal(false);
       } else if (action.type === "OPEN_FOREST_SUMMARY") {
         setSummaryOpen(true);
-      } else if (
-        action.type === "SWITCH_GROUP" &&
-        typeof action.payload.batch_id === "string"
-      ) {
+      } else if (action.type === "SWITCH_GROUP" && typeof action.payload.batch_id === "string") {
         const targetBatchId = action.payload.batch_id;
         void (async () => {
           const token = await getCurrentIdToken();
@@ -1591,8 +1595,75 @@ export default function ForestWatchClient() {
           setSelectedPlotId(null);
           setHighlightedPlotIds(null);
           setLeftMode("list");
+          setActiveView("map");
+          if (action.payload.refresh_list) {
+            const list = await listWorkspaceBatches(token, 25, 0);
+            if (mountedRef.current) setWorkspaceBatches(list);
+          }
           await loadBatchById(token, targetBatchId);
         })();
+      } else if (action.type === "REFRESH_GROUP") {
+        const targetBatchId =
+          typeof action.payload.batch_id === "string"
+            ? action.payload.batch_id
+            : batch?.id;
+        void (async () => {
+          const token = await getCurrentIdToken();
+          if (!token || !targetBatchId) return;
+          const list = await listWorkspaceBatches(token, 25, 0);
+          if (mountedRef.current) setWorkspaceBatches(list);
+          await loadBatchById(token, targetBatchId);
+        })();
+      } else if (action.type === "GROUP_DELETED") {
+        const deletedId = String(action.payload.batch_id || "");
+        void (async () => {
+          const token = await getCurrentIdToken();
+          if (!token) return;
+          const list = await listWorkspaceBatches(token, 25, 0);
+          if (!mountedRef.current) return;
+          setWorkspaceBatches(list);
+          const next = list.find((b) => b.batch_id !== deletedId) ?? list[0];
+          setSelectedPlotId(null);
+          setHighlightedPlotIds(null);
+          setLeftMode("list");
+          if (next) {
+            await loadBatchById(token, next.batch_id);
+          } else {
+            setBatch(null);
+            setUploadFirstVisit(true);
+            setUploadOpen(true);
+          }
+        })();
+      } else if (action.type === "WORKSPACE_RESET") {
+        void (async () => {
+          const token = await getCurrentIdToken();
+          if (!token) return;
+          const list = await listWorkspaceBatches(token, 25, 0);
+          if (!mountedRef.current) return;
+          setWorkspaceBatches(list);
+          setSelectedPlotId(null);
+          setHighlightedPlotIds(null);
+          setLeftMode("list");
+          if (list.length > 0) {
+            await loadBatchById(token, list[0].batch_id);
+          } else {
+            setBatch(null);
+            setUploadFirstVisit(true);
+            setUploadOpen(true);
+          }
+        })();
+      } else if (action.type === "OPEN_DRAFT_PLOTS_REVIEW") {
+        const plots = Array.isArray(action.payload.plots)
+          ? (action.payload.plots as AtlasDraftPlotsReview["plots"])
+          : [];
+        setDraftPlotsReview({
+          saved: false,
+          source_note: String(action.payload.source_note || "Extracted supplier list"),
+          plot_count: plots.length,
+          plots,
+        });
+        setUploadFirstVisit(false);
+        setUploadOpen(true);
       } else if (action.type === "LOAD_SAMPLE") {
         const rawScenario = String(action.payload.scenario || "rainforest");
         const scenario: SampleScenarioId =
@@ -3125,9 +3196,12 @@ export default function ForestWatchClient() {
         isProcessing={batch?.status === "PROCESSING"}
         completedPlots={batch?.completedPlots || 0}
         totalPlots={batch?.totalPlots || 0}
+        draftReview={draftPlotsReview}
+        onClearDraftReview={() => setDraftPlotsReview(null)}
         onClose={() => {
           setUploadOpen(false);
           setUploadFirstVisit(false);
+          setDraftPlotsReview(null);
         }}
         onStartNewGroupAudit={handleStartNewGroupAudit}
         onAppendToCurrentGroup={handleAppendToCurrentGroup}
@@ -3435,6 +3509,23 @@ export default function ForestWatchClient() {
           net_mass_kg: batch?.netMassKg ?? null,
         };
         screenContextRef.current = liveWatchScreenContext;
+        const watchActionRegistry: ClientActionRegistry = {
+          CAPTURE_GPS: async (payload) => {
+            const targetAcc = Number(payload.accuracy_needed_m) || 20;
+            const reading = await captureBestGpsReading(targetAcc, 5500);
+            screenContextRef.current = {
+              ...screenContextRef.current,
+              center: { lat: reading.lat, lon: reading.lon },
+              gps_accuracy_m: reading.accuracy_m,
+            };
+            return {
+              lat: reading.lat,
+              lon: reading.lon,
+              accuracy_m: reading.accuracy_m,
+              readings_count: reading.readings_count,
+            };
+          },
+        };
         return (
           <AssistantPanel
             open={assistantOpen}
@@ -3448,6 +3539,7 @@ export default function ForestWatchClient() {
             suggestions={suggestions}
             screenContext={liveWatchScreenContext}
             getScreenContext={() => screenContextRef.current}
+            actionRegistry={watchActionRegistry}
             initialPrompt={assistantInitialPrompt}
             onInitialPromptConsumed={() => setAssistantInitialPrompt(null)}
             onUiActions={handleAssistantUiActions}

@@ -8,6 +8,7 @@ from typing import Any, Literal, cast
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
@@ -25,6 +26,7 @@ from app.core.rate_limit import (
     extract_client_ip,
     raise_rate_limit_http_error,
 )
+from app.domain.geometry import GeometryValidationResult, validate_traces_geometry
 from app.domain.gis_index import GISIndex
 from app.domain.remediation import LanguageCode
 from app.services.adk_pipeline import (
@@ -50,6 +52,42 @@ _ALLOWED_INTAKE_MIMES = ALLOWED_DOCUMENT_MIMES | ALLOWED_AUDIO_MIMES
 
 def _get_rate_limiter(request: Request) -> DistributedRateLimiter | None:
     return getattr(request.app.state, "rate_limiter", None)
+
+
+class GeometryValidateRequest(BaseModel):
+    """Request payload for deterministic Shapely/PyProj geometry validation and geodesic area."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    geometry: dict[str, Any]
+    declared_area_ha: float | None = Field(default=None, gt=0.0, le=100000.0)
+
+
+@router.post("/validate-geometry", response_model=GeometryValidationResult)
+async def validate_plot_geometry_endpoint(
+    request: Request,
+    payload: GeometryValidateRequest,
+) -> GeometryValidationResult:
+    """Validate and close a plot geometry deterministically using Shapely/PyProj WGS84 math."""
+    settings: Settings = request.app.state.settings
+    rate_limiter = _get_rate_limiter(request)
+    if rate_limiter is not None:
+        try:
+            rate_limiter.reserve_hourly_quota(
+                "public_read",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_public_read_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
+    rule_pack = getattr(request.app.state, "rule_pack", None)
+    return validate_traces_geometry(
+        payload.geometry,
+        declared_area_ha=payload.declared_area_ha,
+        auto_repair=True,
+        rule_pack=rule_pack,
+    )
 
 
 @router.post("/intake-document", response_model=DocumentIntakeResult)

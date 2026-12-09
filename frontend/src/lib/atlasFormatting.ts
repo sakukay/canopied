@@ -16,6 +16,23 @@ export type ReplyBlock =
   | { type: "ol"; items: InlineToken[][] };
 
 const ALLOWED_EXTENSION_RE = /\.(jpe?g|png|webp|pdf)$/i;
+const STRUCTURED_EXTENSION_RE = /\.(csv|geojson|json|kml)$/i;
+const AUDIO_EXTENSION_RE = /\.(webm|m4a|mp4|wav)$/i;
+const ALLOWED_AUDIO_MIMES = new Set(["audio/webm", "audio/mp4", "audio/wav"]);
+const ALLOWED_STRUCTURED_MIMES = new Set([
+  "text/csv",
+  "application/csv",
+  "application/vnd.ms-excel",
+  "application/geo+json",
+  "application/json",
+  "application/vnd.google-earth.kml+xml",
+  "application/xml",
+  "text/xml",
+  "text/plain",
+  "application/octet-stream",
+]);
+
+export const MAX_COMPOSER_ATTACHMENTS = 6;
 
 export function parseInlineTokens(line: string): InlineToken[] {
   const tokens: InlineToken[] = [];
@@ -124,11 +141,14 @@ export function buildAtlasHistoryPayload(
   return cleaned.slice(-safeMax);
 }
 
-export function validateComposerAttachment(file: {
-  name: string;
-  size: number;
-  type: string;
-}): { ok: true } | { ok: false; code: "empty" | "too_large" | "unsupported_type" } {
+export function validateComposerAttachment(
+  file: {
+    name: string;
+    size: number;
+    type: string;
+  },
+  options?: { allowStructured?: boolean; allowAudio?: boolean },
+): { ok: true } | { ok: false; code: "empty" | "too_large" | "unsupported_type" } {
   if (!Number.isFinite(file.size) || file.size <= 0) {
     return { ok: false, code: "empty" };
   }
@@ -136,14 +156,34 @@ export function validateComposerAttachment(file: {
     return { ok: false, code: "too_large" };
   }
   const mime = (file.type || "").split(";")[0].trim().toLowerCase();
+  const name = file.name || "";
+  if (options?.allowStructured && STRUCTURED_EXTENSION_RE.test(name)) {
+    if (!mime || ALLOWED_STRUCTURED_MIMES.has(mime)) {
+      return { ok: true };
+    }
+  }
+  if (options?.allowAudio && (ALLOWED_AUDIO_MIMES.has(mime) || (!mime && AUDIO_EXTENSION_RE.test(name)))) {
+    return { ok: true };
+  }
   if (mime) {
     return ALLOWED_DOCUMENT_MIMES.has(mime)
       ? { ok: true }
       : { ok: false, code: "unsupported_type" };
   }
-  return ALLOWED_EXTENSION_RE.test(file.name || "")
+  return ALLOWED_EXTENSION_RE.test(name)
     ? { ok: true }
     : { ok: false, code: "unsupported_type" };
+}
+
+export function stripMarkdownForSpeech(text: string): string {
+  return (text || "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/^\s*[-*]\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 export function formatAttachmentSize(bytes: number): string {

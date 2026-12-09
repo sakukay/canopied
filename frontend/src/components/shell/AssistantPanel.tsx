@@ -21,10 +21,13 @@ import {
   Circle,
   ClockCounterClockwise,
   FolderOpen,
+  MapPin,
   Microphone,
   Paperclip,
   Plus,
   Sparkle,
+  SpeakerHigh,
+  SpeakerSlash,
   WarningCircle,
   X,
 } from "@phosphor-icons/react";
@@ -46,7 +49,13 @@ import {
   assistWithAtlas,
   type AtlasActiveTab,
   type AtlasAssistResponse,
+  type AtlasConfirmationAction,
+  type AtlasConfirmationCard,
+  type AtlasDraftPlotsReview,
+  type AtlasImportPreview,
+  type AtlasImportSummary,
   type AtlasMatchedPlotSummary,
+  type AtlasProposedPin,
   type AtlasUiAction,
   type DocumentIntakeResult,
   type KBCitation,
@@ -63,6 +72,8 @@ import {
   buildAtlasHistoryPayload,
   formatAttachmentSize,
   getSpeechRecognitionLang,
+  MAX_COMPOSER_ATTACHMENTS,
+  stripMarkdownForSpeech,
   validateComposerAttachment,
 } from "@/lib/atlasFormatting";
 import { getBlockCodeLabel, getToolLabel } from "@/lib/humanLabels";
@@ -126,6 +137,7 @@ export interface AssistantTurn {
   transcript?: string | null;
   attachmentName?: string | null;
   attachmentSize?: number | null;
+  attachmentsMeta?: { name: string; size: number }[];
   blocked?: boolean;
   blockCode?: string | null;
   errorMessage?: string | null;
@@ -134,6 +146,11 @@ export interface AssistantTurn {
   toolTrace?: TraceStep[];
   matchedPlots?: AtlasMatchedPlotSummary[];
   auditResult?: PlotAuditResult | null;
+  confirmationCard?: AtlasConfirmationCard | null;
+  importPreview?: AtlasImportPreview | null;
+  importSummary?: AtlasImportSummary | null;
+  draftPlotsReview?: AtlasDraftPlotsReview | null;
+  proposedPin?: AtlasProposedPin | null;
 }
 
 export interface AssistantPanelProps {
@@ -156,6 +173,8 @@ export interface AssistantPanelProps {
   onIntakeResult?: (intake: DocumentIntakeResult) => void;
   onAuditResult?: (result: PlotAuditResult) => void;
   onSelectPlot?: (plot: AtlasMatchedPlotSummary) => void;
+  onConfirmProposedPin?: (pin: AtlasProposedPin) => void;
+  onDismissProposedPin?: () => void;
   onFocusMap?: () => void;
   onOrbStateChange?: (state: AssistantOrbState) => void;
 }
@@ -195,6 +214,8 @@ export function AssistantPanel({
   onIntakeResult,
   onAuditResult,
   onSelectPlot,
+  onConfirmProposedPin,
+  onDismissProposedPin,
   onFocusMap,
   onOrbStateChange,
 }: AssistantPanelProps) {
@@ -214,7 +235,10 @@ export function AssistantPanel({
 
   const [turns, setTurns] = useState<AssistantTurn[]>([]);
   const [inputText, setInputText] = useState("");
-  const [attachedFile, setAttachedFile] = useState<File | null>(null);
+  const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
+  const [activePendingConfirmation, setActivePendingConfirmation] =
+    useState<AtlasConfirmationCard | null>(null);
+  const [voiceRepliesEnabled, setVoiceRepliesEnabled] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -358,42 +382,79 @@ export function AssistantPanel({
   useEffect(() => {
     return () => {
       stopVoiceCapture(false);
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // Ignore synthesis cancel errors.
+        }
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function attachValidatedFile(file: File | null | undefined) {
-    if (!file) return;
-    const verdict = validateComposerAttachment({
-      name: file.name,
-      size: file.size,
-      type: file.type,
-    });
-    if (!verdict.ok) {
-      if (verdict.code === "empty") setLocalError(messages.atlas.attachmentEmpty);
-      else if (verdict.code === "too_large") {
-        setLocalError(messages.atlas.attachmentTooLarge);
-      } else {
-        setLocalError(messages.atlas.attachmentUnsupported);
-      }
-      return;
+  function speakReply(text: string) {
+    if (!voiceRepliesEnabled || typeof window === "undefined") return;
+    if (!("speechSynthesis" in window)) return;
+    const clean = stripMarkdownForSpeech(text);
+    if (!clean) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(clean);
+      utterance.lang = getSpeechRecognitionLang(lang);
+      utterance.rate = 1.0;
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // Ignore browser SpeechSynthesis unavailability.
     }
-    setLocalError(null);
-    setAttachedFile(file);
+  }
+
+  function attachValidatedFiles(incoming: FileList | File[] | null | undefined) {
+    if (!incoming) return;
+    const list = Array.from(incoming);
+    if (list.length === 0) return;
+
+    setAttachedFiles((prev) => {
+      const next = [...prev];
+      for (const file of list) {
+        if (next.length >= MAX_COMPOSER_ATTACHMENTS) {
+          setLocalError(messages.atlas.maxAttachmentsReached);
+          break;
+        }
+        const verdict = validateComposerAttachment(
+          { name: file.name, size: file.size, type: file.type },
+          { allowStructured: activeTab === "watch", allowAudio: true },
+        );
+        if (!verdict.ok) {
+          if (verdict.code === "empty") setLocalError(messages.atlas.attachmentEmpty);
+          else if (verdict.code === "too_large") {
+            setLocalError(messages.atlas.attachmentTooLarge);
+          } else {
+            setLocalError(messages.atlas.attachmentUnsupported);
+          }
+          continue;
+        }
+        setLocalError(null);
+        next.push(file);
+      }
+      return next;
+    });
   }
 
   async function sendTurn(options: {
     text?: string;
-    documentFile?: File | null;
+    documentFiles?: File[];
     audioFile?: Blob | null;
     audioMime?: string;
+    confirmationAction?: AtlasConfirmationAction | null;
   }) {
     if (isBusy) return;
     const cleanText = (options.text ?? "").trim();
-    const doc = options.documentFile ?? null;
+    const docs = options.documentFiles ?? [];
     const audio = options.audioFile ?? null;
+    const confAction = options.confirmationAction ?? null;
 
-    if (!cleanText && !doc && !audio) return;
+    if (!cleanText && docs.length === 0 && !audio && !confAction) return;
 
     if (isOffline) {
       setLocalError(
@@ -410,7 +471,13 @@ export function AssistantPanel({
     const userTurnId = `u-${Date.now()}`;
     const userDisplay =
       cleanText ||
-      (doc ? `Attached: ${doc.name}` : messages.atlas.voiceNoteFallbackLabel);
+      (confAction
+        ? confAction.decision === "yes"
+          ? messages.atlas.confirmYes
+          : messages.atlas.confirmNo
+        : docs.length > 0
+          ? `Attached ${docs.length} file(s): ${docs.map((d) => d.name).join(", ")}`
+          : messages.atlas.voiceNoteFallbackLabel);
 
     const historyPayload = buildAtlasHistoryPayload(
       turns.map((t) => ({ role: t.role, content: t.content })),
@@ -423,23 +490,28 @@ export function AssistantPanel({
         id: userTurnId,
         role: "user",
         content: userDisplay,
-        attachmentName: doc?.name ?? null,
-        attachmentSize: doc?.size ?? null,
+        attachmentName: docs.length === 1 ? docs[0].name : null,
+        attachmentSize: docs.length === 1 ? docs[0].size : null,
+        attachmentsMeta: docs.map((d) => ({ name: d.name, size: d.size })),
       },
     ]);
 
     setIsBusy(true);
 
     try {
-      const liveContext = getScreenContext ? getScreenContext() : screenContext;
+      const baseContext = getScreenContext ? getScreenContext() : screenContext;
+      const liveContext = activePendingConfirmation
+        ? { ...baseContext, pending_confirmation: activePendingConfirmation }
+        : baseContext;
       let res: AtlasAssistResponse = await assistWithAtlas({
         message: cleanText || null,
         activeTab,
         language: lang,
         screenContext: liveContext,
         history: historyPayload,
+        confirmationAction: confAction,
         idToken,
-        documentFile: doc,
+        files: docs,
         audioFile: audio,
         audioFileName: options.audioMime?.includes("mp4")
           ? "voice-note.m4a"
@@ -536,6 +608,24 @@ export function AssistantPanel({
         processImmediateSideEffects(res);
       }
 
+      if (res.confirmation_card) {
+        if (res.confirmation_card.status === "pending") {
+          setActivePendingConfirmation(res.confirmation_card);
+        } else {
+          setActivePendingConfirmation(null);
+          const resolvedCard = res.confirmation_card;
+          setTurns((prev) =>
+            prev.map((turn) =>
+              turn.confirmationCard?.confirmation_id === resolvedCard.confirmation_id
+                ? { ...turn, confirmationCard: resolvedCard }
+                : turn,
+            ),
+          );
+        }
+      } else if (confAction) {
+        setActivePendingConfirmation(null);
+      }
+
       setTurns((prev) => [
         ...prev,
         {
@@ -549,8 +639,15 @@ export function AssistantPanel({
           toolTrace: combinedTrace,
           matchedPlots: latestMatchedPlots,
           auditResult: latestAuditResult,
+          confirmationCard:
+            res.confirmation_card?.status === "pending" ? res.confirmation_card : null,
+          importPreview: res.import_preview ?? null,
+          importSummary: res.import_summary ?? null,
+          draftPlotsReview: res.draft_plots_review ?? null,
+          proposedPin: res.proposed_pin ?? null,
         },
       ]);
+      speakReply(res.reply_text);
     } catch (err) {
       const isQuota =
         err instanceof ApiError &&
@@ -578,6 +675,20 @@ export function AssistantPanel({
     }
   }
 
+  function handleConfirmationDecision(
+    card: AtlasConfirmationCard,
+    decision: "yes" | "no",
+  ) {
+    if (isBusy || card.status !== "pending") return;
+    void sendTurn({
+      confirmationAction: {
+        confirmation_id: card.confirmation_id,
+        decision,
+        card,
+      },
+    });
+  }
+
   useEffect(() => {
     if (!open || !initialPrompt) return;
     const prompt = initialPrompt.trim();
@@ -598,11 +709,11 @@ export function AssistantPanel({
   function handleFormSubmit(event: FormEvent) {
     event.preventDefault();
     const pendingText = inputText.trim();
-    const pendingFile = attachedFile;
-    if (!pendingText && !pendingFile) return;
+    const pendingFiles = attachedFiles;
+    if (!pendingText && pendingFiles.length === 0) return;
     setInputText("");
-    setAttachedFile(null);
-    void sendTurn({ text: pendingText, documentFile: pendingFile });
+    setAttachedFiles([]);
+    void sendTurn({ text: pendingText, documentFiles: pendingFiles });
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -613,11 +724,11 @@ export function AssistantPanel({
     ) {
       event.preventDefault();
       const pendingText = inputText.trim();
-      const pendingFile = attachedFile;
-      if (!pendingText && !pendingFile) return;
+      const pendingFiles = attachedFiles;
+      if (!pendingText && pendingFiles.length === 0) return;
       setInputText("");
-      setAttachedFile(null);
-      void sendTurn({ text: pendingText, documentFile: pendingFile });
+      setAttachedFiles([]);
+      void sendTurn({ text: pendingText, documentFiles: pendingFiles });
     }
   }
 
@@ -625,7 +736,7 @@ export function AssistantPanel({
     const files = event.clipboardData?.files;
     if (files && files.length > 0) {
       event.preventDefault();
-      attachValidatedFile(files[0]);
+      attachValidatedFiles(files);
     }
   }
 
@@ -652,7 +763,7 @@ export function AssistantPanel({
     event.preventDefault();
     dragCounterRef.current = 0;
     setIsDragging(false);
-    attachValidatedFile(event.dataTransfer.files?.[0]);
+    attachValidatedFiles(event.dataTransfer.files);
   }
 
   async function startVoiceOverlay() {
@@ -886,8 +997,43 @@ export function AssistantPanel({
           <IconButton
             flat
             sm
+            aria-pressed={voiceRepliesEnabled}
+            onClick={() => {
+              setVoiceRepliesEnabled((prev) => {
+                const next = !prev;
+                if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
+                  try {
+                    window.speechSynthesis.cancel();
+                  } catch {
+                    // Ignore cancel error.
+                  }
+                }
+                return next;
+              });
+            }}
+            aria-label={
+              voiceRepliesEnabled
+                ? messages.atlas.voiceRepliesOn
+                : messages.atlas.voiceRepliesOff
+            }
+            title={
+              voiceRepliesEnabled
+                ? messages.atlas.voiceRepliesOn
+                : messages.atlas.voiceRepliesOff
+            }
+          >
+            {voiceRepliesEnabled ? (
+              <SpeakerHigh size={17} weight="fill" aria-hidden="true" />
+            ) : (
+              <SpeakerSlash size={17} weight="light" aria-hidden="true" />
+            )}
+          </IconButton>
+          <IconButton
+            flat
+            sm
             onClick={() => {
               setTurns([]);
+              setActivePendingConfirmation(null);
               setHistoryOpen(false);
               setLocalError(null);
             }}
@@ -964,7 +1110,22 @@ export function AssistantPanel({
                           </div>
                         ) : null}
                         <div>{turn.content}</div>
-                        {turn.attachmentName ? (
+                        {turn.attachmentsMeta && turn.attachmentsMeta.length > 0 ? (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-2)]">
+                            {turn.attachmentsMeta.map((att, idx) => (
+                              <span
+                                key={`${att.name}-${idx}`}
+                                className="inline-flex items-center gap-1"
+                              >
+                                <Paperclip size={13} weight="light" aria-hidden="true" />
+                                <span>{att.name}</span>
+                                <span className="num">
+                                  ({formatAttachmentSize(att.size)})
+                                </span>
+                              </span>
+                            ))}
+                          </div>
+                        ) : turn.attachmentName ? (
                           <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[var(--ink-2)]">
                             <Paperclip size={13} weight="light" aria-hidden="true" />
                             <span>{turn.attachmentName}</span>
@@ -1042,6 +1203,220 @@ export function AssistantPanel({
                           language={lang}
                           onViewOnMap={onFocusMap}
                         />
+                      ) : null}
+
+                      {turn.proposedPin ? (
+                        <div className="confirm-card" role="region" aria-label={turn.proposedPin.label}>
+                          <div className="flex items-start gap-2">
+                            <MapPin
+                              size={16}
+                              weight="fill"
+                              className="mt-0.5 shrink-0 text-[var(--forest-3)]"
+                              aria-hidden="true"
+                            />
+                            <div className="grid gap-1 text-xs">
+                              <b>{turn.proposedPin.label}</b>
+                              <span className="num text-[var(--ink-2)]">
+                                {turn.proposedPin.lat.toFixed(6)}, {turn.proposedPin.lon.toFixed(6)}
+                              </span>
+                            </div>
+                          </div>
+                          {onConfirmProposedPin || onDismissProposedPin ? (
+                            <div className="confirm-actions">
+                              {onConfirmProposedPin ? (
+                                <button
+                                  type="button"
+                                  className="sug-chip font-semibold"
+                                  disabled={isBusy}
+                                  onClick={() => onConfirmProposedPin(turn.proposedPin!)}
+                                >
+                                  {messages.atlas.proposedPinConfirmBtn}
+                                </button>
+                              ) : null}
+                              {onDismissProposedPin ? (
+                                <button
+                                  type="button"
+                                  className="sug-chip"
+                                  disabled={isBusy}
+                                  onClick={() => onDismissProposedPin()}
+                                >
+                                  {messages.atlas.proposedPinDismissBtn}
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {turn.importPreview ? (
+                        <div className="import-preview-card">
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                            <span>
+                              {messages.atlas.importPreviewTitle}: {turn.importPreview.group_name}
+                            </span>
+                            <span className="num text-[var(--pass)]">
+                              {turn.importPreview.valid_count} valid
+                            </span>
+                          </div>
+                          {turn.importPreview.sample_plots.length > 0 &&
+                          turn.importPreview.bounds ? (
+                            <svg
+                              viewBox="0 0 180 72"
+                              className="mini-plot-svg"
+                              aria-label="Uploaded plot locations preview"
+                            >
+                              {turn.importPreview.sample_plots.map((pt, idx) => {
+                                if (
+                                  typeof pt.lat !== "number" ||
+                                  typeof pt.lon !== "number"
+                                ) {
+                                  return null;
+                                }
+                                const b = turn.importPreview!.bounds!;
+                                const lonSpan = Math.max(0.01, b.max_lon - b.min_lon);
+                                const latSpan = Math.max(0.01, b.max_lat - b.min_lat);
+                                const x =
+                                  14 + ((pt.lon - b.min_lon) / lonSpan) * 152;
+                                const y =
+                                  60 - ((pt.lat - b.min_lat) / latSpan) * 48;
+                                return (
+                                  <circle
+                                    key={`${pt.plot_ref}-${idx}`}
+                                    cx={x}
+                                    cy={y}
+                                    r={4.5}
+                                    fill="#14532D"
+                                    stroke="#FFFFFF"
+                                    strokeWidth={1.5}
+                                  />
+                                );
+                              })}
+                            </svg>
+                          ) : null}
+                          {turn.importPreview.rejected_count > 0 ? (
+                            <div className="rejected-list">
+                              <b className="text-xs text-[var(--block)]">
+                                {messages.atlas.importRejectedHeading} (
+                                {turn.importPreview.rejected_count})
+                              </b>
+                              <ul>
+                                {turn.importPreview.rejected_rows
+                                  .slice(0, 5)
+                                  .map((row, idx) => (
+                                    <li key={`${row.file}-${row.row}-${idx}`}>
+                                      Row {row.row}
+                                      {row.plot_ref ? ` (${row.plot_ref})` : ""}:{" "}
+                                      {row.reason}
+                                    </li>
+                                  ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      {turn.importSummary ? (
+                        <div className="confirm-card">
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                            <span>
+                              {messages.atlas.importSummaryTitle}:{" "}
+                              {turn.importSummary.group_name}
+                            </span>
+                            <span className="num">
+                              {turn.importSummary.imported_count} plots
+                            </span>
+                          </div>
+                          <div className="crc-stats">
+                            <span className="crc-stat">
+                              Ready: {turn.importSummary.green_count}
+                            </span>
+                            <span className="crc-stat">
+                              Review: {turn.importSummary.amber_count}
+                            </span>
+                            <span className="crc-stat">
+                              Not ready: {turn.importSummary.red_count}
+                            </span>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {turn.draftPlotsReview ? (
+                        <div className="confirm-card">
+                          <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                            <span>{messages.atlas.draftReviewTitle}</span>
+                            <span className="num">
+                              {turn.draftPlotsReview.plot_count} plots
+                            </span>
+                          </div>
+                          <p className="text-xs text-[var(--ink-2)]">
+                            {messages.atlas.draftReviewHint}
+                          </p>
+                        </div>
+                      ) : null}
+
+                      {turn.confirmationCard ? (
+                        <div
+                          className={`confirm-card ${turn.confirmationCard.destructive ? "destructive" : ""}`.trim()}
+                          role="region"
+                          aria-label={turn.confirmationCard.title}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <b className="text-xs">{turn.confirmationCard.title}</b>
+                            {turn.confirmationCard.status !== "pending" ? (
+                              <Chip
+                                variant={
+                                  turn.confirmationCard.status === "confirmed"
+                                    ? "pass"
+                                    : "review"
+                                }
+                              >
+                                {turn.confirmationCard.status === "confirmed"
+                                  ? messages.atlas.confirmedBadge
+                                  : messages.atlas.cancelledBadge}
+                              </Chip>
+                            ) : null}
+                          </div>
+                          <p className="text-xs text-[var(--ink-2)]">
+                            {turn.confirmationCard.summary}
+                          </p>
+                          {turn.confirmationCard.details.length > 0 ? (
+                            <ul className="m-0 list-disc pl-4 text-xs text-[var(--ink-2)]">
+                              {turn.confirmationCard.details.map((detail, idx) => (
+                                <li key={idx}>{detail}</li>
+                              ))}
+                            </ul>
+                          ) : null}
+                          {turn.confirmationCard.status === "pending" ? (
+                            <div className="confirm-actions">
+                              <button
+                                type="button"
+                                className="sug-chip font-semibold"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleConfirmationDecision(
+                                    turn.confirmationCard!,
+                                    "yes",
+                                  )
+                                }
+                              >
+                                {messages.atlas.confirmYes}
+                              </button>
+                              <button
+                                type="button"
+                                className="sug-chip"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleConfirmationDecision(
+                                    turn.confirmationCard!,
+                                    "no",
+                                  )
+                                }
+                              >
+                                {messages.atlas.confirmNo}
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
                       ) : null}
 
                       {matchedPlots.length > 0 ? (
@@ -1171,25 +1546,30 @@ export function AssistantPanel({
             </div>
           ) : null}
 
-          {attachedFile ? (
-            <div className="mb-2 flex items-center gap-2">
-              <Chip
-                icon={<Paperclip size={14} weight="light" />}
-                className="max-w-full"
-              >
-                <span className="truncate">{attachedFile.name}</span>
-                <span className="num text-[var(--muted)]">
-                  {formatAttachmentSize(attachedFile.size)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setAttachedFile(null)}
-                  aria-label="Remove attachment"
-                  className="ml-1 inline-flex items-center border-0 bg-transparent p-0 text-[var(--ink)]"
+          {attachedFiles.length > 0 ? (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              {attachedFiles.map((file, idx) => (
+                <Chip
+                  key={`${file.name}-${idx}`}
+                  icon={<Paperclip size={14} weight="light" />}
+                  className="max-w-full"
                 >
-                  <X size={13} weight="light" aria-hidden="true" />
-                </button>
-              </Chip>
+                  <span className="truncate">{file.name}</span>
+                  <span className="num text-[var(--muted)]">
+                    {formatAttachmentSize(file.size)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachedFiles((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    aria-label={`Remove ${file.name}`}
+                    className="ml-1 inline-flex items-center border-0 bg-transparent p-0 text-[var(--ink)]"
+                  >
+                    <X size={13} weight="light" aria-hidden="true" />
+                  </button>
+                </Chip>
+              ))}
             </div>
           ) : null}
 
@@ -1207,12 +1587,16 @@ export function AssistantPanel({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp,application/pdf"
+              multiple
+              accept={
+                activeTab === "watch"
+                  ? "image/jpeg,image/png,image/webp,application/pdf,audio/webm,audio/mp4,audio/wav,.csv,.geojson,.json,.kml"
+                  : "image/jpeg,image/png,image/webp,application/pdf,audio/webm,audio/mp4,audio/wav"
+              }
               className="hidden"
               onChange={(event) => {
-                const file = event.target.files?.[0];
+                attachValidatedFiles(event.target.files);
                 event.target.value = "";
-                attachValidatedFile(file);
               }}
             />
 
@@ -1252,7 +1636,7 @@ export function AssistantPanel({
             <button
               type="submit"
               className="icon-btn send"
-              disabled={isBusy || (!inputText.trim() && !attachedFile)}
+              disabled={isBusy || (!inputText.trim() && attachedFiles.length === 0)}
               aria-label="Send"
             >
               <ArrowUp size={18} weight="regular" aria-hidden="true" />
@@ -1390,7 +1774,7 @@ export function AssistantPanel({
         onClose={() => setCameraOpen(false)}
         onCapture={(file) => {
           setCameraOpen(false);
-          attachValidatedFile(file);
+          attachValidatedFiles([file]);
         }}
         onFallbackFileSelect={() => {
           fileInputRef.current?.click();

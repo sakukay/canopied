@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -54,6 +54,12 @@ ALLOWED_UI_ACTION_TYPES: frozenset[str] = frozenset(
         "CLEAR_MAP",
         "RESET_PAPERS",
         "CHECK_ANOTHER_PLOT",
+        "PROPOSE_PIN",
+        "START_GPS_WALK",
+        "OPEN_DRAFT_PLOTS_REVIEW",
+        "REFRESH_GROUP",
+        "GROUP_DELETED",
+        "WORKSPACE_RESET",
     }
 )
 
@@ -784,6 +790,27 @@ def sanitize_ui_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if action_type == "CENTER_MAP":
             payload["is_exact_plot_gps"] = False
 
+        if action_type == "PROPOSE_PIN":
+            lat_val = payload.get("lat")
+            lon_val = payload.get("lon")
+            if (
+                not isinstance(lat_val, (int, float))
+                or isinstance(lat_val, bool)
+                or not isinstance(lon_val, (int, float))
+                or isinstance(lon_val, bool)
+                or not (-90.0 <= float(lat_val) <= 90.0)
+                or not (-180.0 <= float(lon_val) <= 180.0)
+            ):
+                continue
+            payload["lat"] = round(float(lat_val), 6)
+            payload["lon"] = round(float(lon_val), 6)
+            payload["confirmed"] = False
+            if not str(payload.get("label") or "").strip():
+                payload["label"] = "From your photo, please confirm"
+
+        if action_type == "OPEN_DRAFT_PLOTS_REVIEW":
+            payload["saved"] = False
+
         action_obj: dict[str, Any] = {
             "type": action_type,
             "payload": redact_pii(payload),
@@ -793,3 +820,91 @@ def sanitize_ui_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
             action_obj["action_id"] = raw_action_id.strip()[:64]
         sanitized.append(action_obj)
     return sanitized
+
+
+_CONFIRM_YES_PHRASES: frozenset[str] = frozenset(
+    {
+        "yes",
+        "y",
+        "yeah",
+        "yep",
+        "ok",
+        "okay",
+        "confirm",
+        "confirmed",
+        "proceed",
+        "do it",
+        "go ahead",
+        "sure",
+        "please do",
+        "yes please",
+        "yes confirm",
+        "yes check it",
+        "ow",
+        "hari",
+        "karanna",
+        "ඔව්",
+        "හරි",
+        "තහවුරු කරන්න",
+        "aam",
+        "sari",
+        "pannu",
+        "ஆம்",
+        "சரி",
+        "உறுதிப்படுத்து",
+    }
+)
+
+_CONFIRM_NO_PHRASES: frozenset[str] = frozenset(
+    {
+        "no",
+        "n",
+        "nope",
+        "cancel",
+        "stop",
+        "dont",
+        "don't",
+        "abort",
+        "never mind",
+        "nevermind",
+        "no thanks",
+        "na",
+        "naha",
+        "nehe",
+        "epa",
+        "නෑ",
+        "නැහැ",
+        "එපා",
+        "අවලංගු කරන්න",
+        "illai",
+        "vendam",
+        "venda",
+        "இல்லை",
+        "வேண்டாம்",
+        "ரத்து செய்",
+    }
+)
+
+
+def parse_confirmation_decision(message: str) -> Literal["yes", "no"] | None:
+    """Detect explicit standalone EN/SI/TA/Singlish/Tanglish confirmation or cancellation replies."""
+    raw = (message or "").strip()
+    if not raw or len(raw) > 80:
+        return None
+    if "?" in raw:
+        return None
+    cleaned = re.sub(r"[.!?,;:\"'`]+", " ", raw.lower())
+    normalized = " ".join(cleaned.split())
+    if not normalized:
+        return None
+    if normalized in _CONFIRM_YES_PHRASES:
+        return "yes"
+    if normalized in _CONFIRM_NO_PHRASES:
+        return "no"
+    tokens = normalized.split()
+    if len(tokens) <= 3:
+        if tokens[0] in _CONFIRM_NO_PHRASES:
+            return "no"
+        if tokens[0] in _CONFIRM_YES_PHRASES and not any(t in _CONFIRM_NO_PHRASES for t in tokens[1:]):
+            return "yes"
+    return None

@@ -432,6 +432,50 @@ export function parseSseEventBlock(
   return { event: eventName, data: dataLines.join("\n") };
 }
 
+export interface GeometryValidationResponse {
+  valid: boolean;
+  geometry_type: string | null;
+  normalized_geometry: GeoJsonGeometry | null;
+  geometry_hash: string | null;
+  area_ha: number | null;
+  declared_area_ha: number | null;
+  effective_area_ha: number | null;
+  centroid_lon: number | null;
+  centroid_lat: number | null;
+  requires_polygon: boolean;
+  errors: { code: string; severity: "ERROR" | "WARNING"; message: string }[];
+  warnings: { code: string; severity: "ERROR" | "WARNING"; message: string }[];
+}
+
+export async function validatePlotGeometry(
+  geometry: GeoJsonGeometry,
+  declaredAreaHa?: number | null,
+  signal?: AbortSignal,
+): Promise<GeometryValidationResponse> {
+  const response = await fetch(`${API_BASE_URL}/plot/validate-geometry`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      geometry,
+      ...(declaredAreaHa && declaredAreaHa > 0
+        ? { declared_area_ha: declaredAreaHa }
+        : {}),
+    }),
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Geometry validation failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as GeometryValidationResponse;
+}
+
 export async function auditPlot(
   payload: PlotAuditRequest,
   signal?: AbortSignal,
@@ -1567,8 +1611,105 @@ export interface AtlasUiAction {
     | "LOAD_DRAFT"
     | "CLEAR_MAP"
     | "RESET_PAPERS"
-    | "CHECK_ANOTHER_PLOT";
+    | "CHECK_ANOTHER_PLOT"
+    | "PROPOSE_PIN"
+    | "START_GPS_WALK"
+    | "OPEN_DRAFT_PLOTS_REVIEW"
+    | "REFRESH_GROUP"
+    | "GROUP_DELETED"
+    | "WORKSPACE_RESET";
   payload: Record<string, unknown>;
+}
+
+export interface AtlasConfirmationCard {
+  confirmation_id: string;
+  action_type:
+    | "create_group"
+    | "rename_group"
+    | "add_plot"
+    | "remove_plot"
+    | "delete_group"
+    | "reset_workspace"
+    | "import_plots_from_files";
+  title: string;
+  summary: string;
+  details: string[];
+  confirm_label: string;
+  cancel_label: string;
+  destructive: boolean;
+  status: "pending" | "confirmed" | "cancelled";
+  batch_id?: string | null;
+  payload: Record<string, unknown>;
+}
+
+export interface AtlasConfirmationAction {
+  confirmation_id: string;
+  decision: "yes" | "no";
+  card?: AtlasConfirmationCard | Record<string, unknown> | null;
+}
+
+export interface AtlasImportPreview {
+  target: "current" | "new";
+  group_name: string;
+  valid_count: number;
+  rejected_count: number;
+  rejected_rows: { file: string; row: number; plot_ref?: string | null; reason: string }[];
+  file_summaries: { file: string; valid_count: number; rejected_count: number }[];
+  sample_plots: {
+    plot_ref: string;
+    owner_name: string;
+    area_ha: number;
+    geometry_type?: string | null;
+    lat?: number | null;
+    lon?: number | null;
+  }[];
+  bounds?: {
+    min_lat: number;
+    max_lat: number;
+    min_lon: number;
+    max_lon: number;
+  } | null;
+  truncated_to_max?: boolean;
+}
+
+export interface AtlasImportSummary {
+  batch_id: string;
+  group_name: string;
+  imported_count: number;
+  rejected_count: number;
+  green_count: number;
+  amber_count: number;
+  red_count: number;
+  plots: AtlasMatchedPlotSummary[];
+}
+
+export interface AtlasDraftPlotRow {
+  plot_ref: string;
+  owner_name: string;
+  lat: number;
+  lon: number;
+  area_ha: number;
+  district?: string | null;
+  gn_division?: string | null;
+  permit_code?: string | null;
+  legality_tier?: LegalityTier;
+  confidence?: number;
+}
+
+export interface AtlasDraftPlotsReview {
+  saved: boolean;
+  source_note: string;
+  plot_count: number;
+  plots: AtlasDraftPlotRow[];
+}
+
+export interface AtlasProposedPin {
+  lat: number;
+  lon: number;
+  source: string;
+  source_file?: string | null;
+  label: string;
+  confirmed: boolean;
 }
 
 export interface AtlasPendingClientAction {
@@ -1643,6 +1784,11 @@ export interface AtlasAssistResponse {
   fix_card: FixCard | null;
   rc123_checklist: RC123Checklist | null;
   watchdog_result: WatchdogSweepResponse | null;
+  confirmation_card?: AtlasConfirmationCard | null;
+  import_preview?: AtlasImportPreview | null;
+  import_summary?: AtlasImportSummary | null;
+  draft_plots_review?: AtlasDraftPlotsReview | null;
+  proposed_pin?: AtlasProposedPin | null;
   degraded: boolean;
   used_fallback: boolean;
 }
@@ -1654,10 +1800,12 @@ export interface AtlasAssistOptions {
   screenContext?: Record<string, unknown>;
   history?: AtlasHistoryTurn[];
   actionResults?: AtlasClientActionResult[];
+  confirmationAction?: AtlasConfirmationAction | null;
   idToken?: string | null;
   audioFile?: Blob | null;
   audioFileName?: string;
   documentFile?: File | null;
+  files?: File[];
   signal?: AbortSignal;
 }
 
@@ -1671,16 +1819,32 @@ export async function assistWithAtlas(
     headers.Authorization = `Bearer ${options.idToken}`;
   }
 
-  const hasMedia = Boolean(options.audioFile || options.documentFile);
+  const allFiles: File[] = [...(options.files ?? [])];
+  if (options.documentFile) {
+    allFiles.push(options.documentFile);
+  }
+  const hasMedia = Boolean(options.audioFile || allFiles.length > 0);
   let body: BodyInit;
 
   if (hasMedia) {
-    const mediaBlob = options.audioFile ?? options.documentFile;
-    if (!mediaBlob || mediaBlob.size <= 0) {
-      throw new ApiError(400, "Attached audio or document is empty.");
+    if (allFiles.length + (options.audioFile ? 1 : 0) > 6) {
+      throw new ApiError(422, "Maximum of 6 attachments allowed per message.");
     }
-    if (mediaBlob.size > MAX_UPLOAD_BYTES) {
-      throw new ApiError(413, "Attachment exceeds the 5 MB RAM-only upload limit.");
+    if (options.audioFile) {
+      if (options.audioFile.size <= 0) {
+        throw new ApiError(400, "Attached audio clip is empty.");
+      }
+      if (options.audioFile.size > MAX_UPLOAD_BYTES) {
+        throw new ApiError(413, "Audio attachment exceeds the 5 MB RAM-only upload limit.");
+      }
+    }
+    for (const f of allFiles) {
+      if (f.size <= 0) {
+        throw new ApiError(400, `Attached file ${f.name} is empty.`);
+      }
+      if (f.size > MAX_UPLOAD_BYTES) {
+        throw new ApiError(413, `${f.name} exceeds the 5 MB RAM-only upload limit.`);
+      }
     }
     const formData = new FormData();
     formData.append("active_tab", options.activeTab);
@@ -1691,6 +1855,9 @@ export async function assistWithAtlas(
     }
     if (options.actionResults && options.actionResults.length > 0) {
       formData.append("action_results_json", JSON.stringify(options.actionResults));
+    }
+    if (options.confirmationAction) {
+      formData.append("confirmation_action_json", JSON.stringify(options.confirmationAction));
     }
     if (options.message && options.message.trim()) {
       formData.append("message", options.message.trim());
@@ -1704,8 +1871,9 @@ export async function assistWithAtlas(
               type: audioType,
             });
       formData.append("audio", fileObj);
-    } else if (options.documentFile) {
-      formData.append("file", options.documentFile);
+    }
+    for (const f of allFiles) {
+      formData.append("files", f);
     }
     body = formData;
   } else {
@@ -1718,6 +1886,9 @@ export async function assistWithAtlas(
       history: (options.history ?? []).slice(-10),
       ...(options.actionResults && options.actionResults.length > 0
         ? { action_results: options.actionResults }
+        : {}),
+      ...(options.confirmationAction
+        ? { confirmation_action: options.confirmationAction }
         : {}),
     });
   }

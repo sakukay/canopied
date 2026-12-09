@@ -39,6 +39,7 @@ from app.services.ai_gateway import (
 from app.services.atlas_agent import (
     AtlasAgentService,
     AtlasAssistResponse,
+    AtlasAttachment,
     BatchNotFoundError,
 )
 
@@ -46,6 +47,21 @@ router = APIRouter(prefix="/atlas", tags=["atlas"])
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 _ALLOWED_ATLAS_MIMES = ALLOWED_DOCUMENT_MIMES | ALLOWED_AUDIO_MIMES
+_STRUCTURED_EXT_RE = re.compile(r"\.(csv|geojson|json|kml)$", re.IGNORECASE)
+_ALLOWED_STRUCTURED_MIMES = frozenset(
+    {
+        "text/csv",
+        "application/csv",
+        "application/vnd.ms-excel",
+        "application/geo+json",
+        "application/json",
+        "application/vnd.google-earth.kml+xml",
+        "application/xml",
+        "text/xml",
+        "text/plain",
+        "application/octet-stream",
+    }
+)
 _BATCH_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
@@ -70,6 +86,16 @@ class AtlasClientActionResult(BaseModel):
     error: str | None = Field(default=None, max_length=500)
 
 
+class AtlasConfirmationAction(BaseModel):
+    """Explicit Yes/No confirmation payload clicked by the user."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmation_id: str = Field(..., min_length=1, max_length=64)
+    decision: Literal["yes", "no"]
+    card: dict[str, Any] | None = None
+
+
 class AtlasAssistJsonRequest(BaseModel):
     """JSON payload accepted by POST /api/v1/atlas/assist."""
 
@@ -81,6 +107,7 @@ class AtlasAssistJsonRequest(BaseModel):
     screen_context_json: dict[str, Any] = Field(default_factory=dict)
     history: list[AtlasHistoryTurn] = Field(default_factory=list, max_length=20)
     action_results: list[AtlasClientActionResult] = Field(default_factory=list, max_length=10)
+    confirmation_action: AtlasConfirmationAction | None = None
 
 
 def _parse_history_json(raw: Any) -> list[dict[str, str]]:
@@ -191,16 +218,66 @@ def _parse_screen_context(raw: Any) -> dict[str, Any]:
     )
 
 
+def _parse_confirmation_action_json(raw: Any) -> dict[str, Any] | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, dict):
+        parsed = raw
+    elif isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="confirmation_action_json must be valid JSON.",
+            ) from exc
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid confirmation_action_json format.",
+        )
+    try:
+        obj = AtlasConfirmationAction.model_validate(parsed)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid confirmation_action_json payload.",
+        ) from exc
+    return obj.model_dump(mode="json")
+
+
+def _classify_uploaded_attachment(
+    *,
+    field_name: str,
+    filename: str,
+    clean_mime: str,
+) -> Literal["document", "audio", "structured"] | None:
+    if field_name == "audio" or clean_mime in ALLOWED_AUDIO_MIMES:
+        if clean_mime in ALLOWED_AUDIO_MIMES:
+            return "audio"
+        return None
+    if _STRUCTURED_EXT_RE.search(filename or "") and (
+        not clean_mime or clean_mime in _ALLOWED_STRUCTURED_MIMES
+    ):
+        return "structured"
+    if clean_mime == "application/geo+json" or clean_mime == "application/vnd.google-earth.kml+xml":
+        return "structured"
+    if clean_mime in ALLOWED_DOCUMENT_MIMES:
+        return "document"
+    return None
+
+
 @router.post("/assist", response_model=AtlasAssistResponse)
 async def atlas_assist(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
 ) -> AtlasAssistResponse:
-    """Run embedded assistant with 8 ADK tools, 3 server hard blocks, and EN/SI/TA/Singlish/Tanglish support."""
+    """Run embedded assistant with ADK tools, 3 hard blocks, up to 6 RAM-only attachments, and confirmations."""
     settings: Settings = request.app.state.settings
     atlas_agent: AtlasAgentService = request.app.state.atlas_agent
     rate_limiter = _get_rate_limiter(request)
     max_bytes = int(settings.max_upload_bytes)
+    max_files = max(1, int(getattr(settings, "atlas_max_attachments", 6) or 6))
 
     content_type = normalize_mime(request.headers.get("content-type"))
     message: str | None = None
@@ -209,22 +286,20 @@ async def atlas_assist(
     screen_context: dict[str, Any] = {}
     history: list[dict[str, str]] = []
     action_results: list[dict[str, Any]] = []
-    attachment_bytes: bytes | None = None
-    attachment_mime: str | None = None
-    attachment_kind: Literal["document", "audio"] | None = None
-    raw_bytes: bytes | None = None
+    confirmation_action: dict[str, Any] | None = None
+    attachments: list[AtlasAttachment] = []
 
     atlas_bucket_key: str | None = None
     form: FormData | None = None
-    uploaded: UploadFile | None = None
+    uploaded_files: list[UploadFile] = []
+    ram_buffers: list[io.BytesIO] = []
     parser: RamOnlyMultiPartParser | None = None
-    buf = io.BytesIO()
 
     try:
         if content_type == "multipart/form-data":
             async def _bounded_stream():
                 total_stream_bytes = 0
-                max_total_stream = max_bytes + MULTIPART_FIELD_OVERHEAD_BYTES
+                max_total_stream = (max_bytes * max_files) + MULTIPART_FIELD_OVERHEAD_BYTES
                 try:
                     async for chunk in request.stream():
                         if not chunk:
@@ -232,7 +307,7 @@ async def atlas_assist(
                         total_stream_bytes += len(chunk)
                         if total_stream_bytes > max_total_stream:
                             raise UploadTooLargeError(
-                                f"Uploaded payload exceeds maximum allowed size of {max_bytes} bytes."
+                                f"Uploaded payload exceeds maximum allowed size of {max_bytes * max_files} bytes."
                             )
                         yield chunk
                 except ClientDisconnect as exc:
@@ -242,6 +317,8 @@ async def atlas_assist(
                 request.headers,
                 _bounded_stream(),
                 max_file_bytes=max_bytes,
+                max_files=max_files,
+                max_total_bytes=max_bytes * max_files,
             )
             form = await parser.parse()
 
@@ -272,43 +349,72 @@ async def atlas_assist(
             screen_context = _parse_screen_context(form.get("screen_context_json"))
             history = _parse_history_json(form.get("history_json"))
             action_results = _parse_action_results_json(form.get("action_results_json"))
+            confirmation_action = _parse_confirmation_action_json(form.get("confirmation_action_json"))
 
-            audio_field = form.get("audio")
-            file_field = form.get("file")
-            chosen_field = audio_field if isinstance(audio_field, UploadFile) else (
-                file_field if isinstance(file_field, UploadFile) else None
-            )
-            if chosen_field is not None:
-                uploaded = chosen_field
-                clean_mime = normalize_mime(uploaded.content_type)
-                if clean_mime not in _ALLOWED_ATLAS_MIMES:
+            raw_uploads: list[tuple[str, UploadFile]] = []
+            for field_name, value in form.multi_items():
+                if field_name in ("audio", "file", "files") and isinstance(value, UploadFile):
+                    raw_uploads.append((field_name, value))
+
+            if len(raw_uploads) > max_files:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail=f"Maximum of {max_files} attachments allowed per message.",
+                )
+
+            for idx, (field_name, up_file) in enumerate(raw_uploads):
+                uploaded_files.append(up_file)
+                clean_mime = normalize_mime(up_file.content_type)
+                fname = redact_pii_in_text(str(up_file.filename or f"attachment-{idx + 1}"))
+                att_kind = _classify_uploaded_attachment(
+                    field_name=field_name,
+                    filename=fname,
+                    clean_mime=clean_mime,
+                )
+                if att_kind is None:
                     raise HTTPException(
                         status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
                         detail=(
-                            f"Unsupported media type {clean_mime or uploaded.content_type!r}. "
-                            "Allowed: JPEG, PNG, WebP, PDF, WebM, MP4, WAV."
+                            f"Unsupported media type {clean_mime or up_file.content_type!r} for '{fname}'. "
+                            "Allowed: JPEG, PNG, WebP, PDF, WebM, MP4, WAV, CSV, GeoJSON, KML."
                         ),
                     )
+                if att_kind == "structured" and active_tab != "watch":
+                    raise HTTPException(
+                        status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                        detail=(
+                            f"Structured batch file '{fname}' is supported in Forest Watch. "
+                            "On Plot Check, attach JPEG, PNG, WebP, PDF, or audio."
+                        ),
+                    )
+                file_buf = io.BytesIO()
+                ram_buffers.append(file_buf)
                 total_read = 0
                 while True:
-                    chunk = await uploaded.read(CHUNK_SIZE)
+                    chunk = await up_file.read(CHUNK_SIZE)
                     if not chunk:
                         break
                     total_read += len(chunk)
                     if total_read > max_bytes:
                         raise UploadTooLargeError(
-                            f"Uploaded file exceeds maximum allowed size of {max_bytes} bytes."
+                            f"Uploaded file '{fname}' exceeds maximum allowed size of {max_bytes} bytes."
                         )
-                    buf.write(chunk)
-                raw_bytes = buf.getvalue()
+                    file_buf.write(chunk)
+                raw_bytes = file_buf.getvalue()
                 if not raw_bytes:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        detail="Uploaded attachment is empty.",
+                        detail=f"Uploaded attachment '{fname}' is empty.",
                     )
-                attachment_bytes = raw_bytes
-                attachment_mime = clean_mime
-                attachment_kind = "audio" if clean_mime in ALLOWED_AUDIO_MIMES else "document"
+                attachments.append(
+                    AtlasAttachment(
+                        index=idx,
+                        filename=redact_pii_in_text(fname),
+                        content_type=clean_mime or "application/octet-stream",
+                        kind=att_kind,
+                        data_bytes=raw_bytes,
+                    )
+                )
         else:
             try:
                 body_raw = await request.json()
@@ -341,11 +447,16 @@ async def atlas_assist(
                 for turn in parsed_body.history[-10:]
             ]
             action_results = [item.model_dump(mode="json") for item in parsed_body.action_results]
+            confirmation_action = (
+                parsed_body.confirmation_action.model_dump(mode="json")
+                if parsed_body.confirmation_action is not None
+                else None
+            )
 
-        if not message and attachment_bytes is None and not action_results:
+        if not message and not attachments and not action_results and not confirmation_action:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="Provide a text message or an attached document/audio clip.",
+                detail="Provide a text message, confirmation action, or attached file.",
             )
 
         tenant_uid: str | None = None
@@ -360,8 +471,9 @@ async def atlas_assist(
                         detail="Invalid batch_id in screen_context_json.",
                     )
 
+        has_media_attachment = any(att.kind in ("document", "audio") for att in attachments)
         if rate_limiter is not None:
-            if attachment_bytes is not None:
+            if has_media_attachment:
                 rate_limiter.check_daily_gemini_cap()
             atlas_bucket_key, _ = rate_limiter.reserve_hourly_quota(
                 "atlas",
@@ -377,15 +489,20 @@ async def atlas_assist(
             tenant_uid=tenant_uid,
             history=history,
             action_results=action_results,
-            attachment_bytes=attachment_bytes,
-            attachment_mime=attachment_mime,
-            attachment_kind=attachment_kind,
+            attachments=attachments,
+            confirmation_action=confirmation_action,
         )
-        if response.degraded and attachment_bytes is not None and rate_limiter is not None and atlas_bucket_key:
+        if response.degraded and has_media_attachment and rate_limiter is not None and atlas_bucket_key:
             rate_limiter.refund_hourly_quota(atlas_bucket_key)
         return response
     except MultiPartException as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        msg = str(exc)
+        if "Too many files" in msg:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Maximum of {max_files} attachments allowed per message.",
+            ) from exc
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=msg) from exc
     except UploadTooLargeError as exc:
         raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail=str(exc)) from exc
     except (RateLimitExceededError, DailyQuotaExceededError) as exc:
@@ -405,13 +522,23 @@ async def atlas_assist(
             rate_limiter.refund_hourly_quota(atlas_bucket_key)
         raise
     finally:
-        attachment_bytes = None
-        raw_bytes = None
-        buf.seek(0)
-        buf.truncate(0)
-        buf.close()
-        if uploaded is not None:
-            await uploaded.close()
+        for att in attachments:
+            att.wipe()
+        attachments.clear()
+        for rbuf in ram_buffers:
+            try:
+                if not rbuf.closed:
+                    rbuf.seek(0)
+                    rbuf.truncate(0)
+                    rbuf.close()
+            except Exception:
+                pass
+        ram_buffers.clear()
+        for up_file in uploaded_files:
+            try:
+                await up_file.close()
+            except Exception:
+                pass
         if parser is not None:
             parser.wipe_buffers()
         if form is not None:

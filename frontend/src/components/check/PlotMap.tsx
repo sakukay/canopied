@@ -41,6 +41,7 @@ interface PlotMapProps {
   geometry: GeoJsonGeometry | null;
   declaredAreaHa?: number | null;
   gpsAccuracyMeters?: number | null;
+  walkCorners?: [number, number][];
   reserves: ReserveFeatureCollection | null;
   focusTarget: MapFocusTarget | null;
   allowClickPin?: boolean;
@@ -136,6 +137,7 @@ export default function PlotMap({
   geometry,
   declaredAreaHa = null,
   gpsAccuracyMeters = null,
+  walkCorners = [],
   reserves,
   focusTarget,
   allowClickPin = true,
@@ -148,6 +150,7 @@ export default function PlotMap({
   const mapRef = useRef<L.Map | null>(null);
   const plotLayerGroupRef = useRef<L.FeatureGroup | null>(null);
   const drawLayerGroupRef = useRef<L.FeatureGroup | null>(null);
+  const walkLayerGroupRef = useRef<L.FeatureGroup | null>(null);
   const reserveLayerGroupRef = useRef<L.FeatureGroup | null>(null);
 
   const onGeometryChangeRef = useRef(onGeometryChange);
@@ -201,11 +204,13 @@ export default function PlotMap({
     const reserveGroup = L.featureGroup().addTo(map);
     const plotGroup = L.featureGroup().addTo(map);
     const drawGroup = L.featureGroup().addTo(map);
+    const walkGroup = L.featureGroup().addTo(map);
 
     mapRef.current = map;
     reserveLayerGroupRef.current = reserveGroup;
     plotLayerGroupRef.current = plotGroup;
     drawLayerGroupRef.current = drawGroup;
+    walkLayerGroupRef.current = walkGroup;
 
     const emitDrawState = () => {
       onDrawStateChangeRef.current?.({
@@ -406,6 +411,7 @@ export default function PlotMap({
       mapRef.current = null;
       plotLayerGroupRef.current = null;
       drawLayerGroupRef.current = null;
+      walkLayerGroupRef.current = null;
       reserveLayerGroupRef.current = null;
       lastSyncedJsonRef.current = "";
     };
@@ -492,6 +498,32 @@ export default function PlotMap({
     lastFocusSeqRef.current = focusTarget.seq;
     flyToPaddedLatLon(map, focusTarget.lat, focusTarget.lon, focusTarget.zoom ?? 15);
   }, [focusTarget]);
+
+  useEffect(() => {
+    const walkGroup = walkLayerGroupRef.current;
+    if (!walkGroup) return;
+    walkGroup.clearLayers();
+    if (!walkCorners || walkCorners.length === 0) return;
+
+    for (const pt of walkCorners) {
+      walkGroup.addLayer(
+        L.marker([pt[0], pt[1]], {
+          icon: createVertexIcon(),
+          interactive: false,
+        }),
+      );
+    }
+    if (walkCorners.length >= 2) {
+      walkGroup.addLayer(
+        L.polyline(walkCorners, {
+          color: "#C9F24B",
+          weight: 2.5,
+          dashArray: "5 5",
+          interactive: false,
+        }),
+      );
+    }
+  }, [walkCorners]);
 
   useEffect(() => {
     const reserveGroup = reserveLayerGroupRef.current;

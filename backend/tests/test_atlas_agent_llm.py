@@ -637,6 +637,60 @@ def test_forest_watch_acceptance_cases_1_to_11_and_24_25() -> None:
         assert "6,000" in r25["reply_text"] or "3,100" in r25["reply_text"]
 
 
+def _build_jpeg_with_exif_gps(lat: float, lon: float, *, endian: str = "<") -> bytes:
+    """Build a minimal valid JPEG containing a binary TIFF/EXIF GPS IFD in RAM."""
+    import struct
+
+    def _to_dms(val: float) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+        abs_v = abs(val)
+        deg = int(abs_v)
+        rem_min = (abs_v - deg) * 60.0
+        mins = int(rem_min)
+        secs_scaled = round((rem_min - mins) * 60.0 * 1000)
+        return (deg, 1), (mins, 1), (secs_scaled, 1000)
+
+    lat_ref = b"N\x00\x00\x00" if lat >= 0 else b"S\x00\x00\x00"
+    lon_ref = b"E\x00\x00\x00" if lon >= 0 else b"W\x00\x00\x00"
+    lat_dms = _to_dms(lat)
+    lon_dms = _to_dms(lon)
+
+    order_bytes = b"II" if endian == "<" else b"MM"
+    # Layout inside TIFF:
+    # 0..8: TIFF header (endian + 0x002A + ifd0_offset=8)
+    # 8..26: IFD0 (1 entry: tag 0x8825 GPSInfo pointer -> offset 26)
+    # 26..78: GPS IFD (4 entries: 0x0001, 0x0002, 0x0003, 0x0004 = 2 + 4*12 + 4 = 54 bytes -> ends at 80)
+    # 80..104: lat rationals (3*8=24 bytes)
+    # 104..128: lon rationals (3*8=24 bytes)
+    gps_ifd_offset = 26
+    lat_data_offset = 80
+    lon_data_offset = 104
+
+    ifd0 = (
+        struct.pack(f"{endian}H", 1)
+        + struct.pack(f"{endian}HHII", 0x8825, 4, 1, gps_ifd_offset)
+        + struct.pack(f"{endian}I", 0)
+    )
+    assert len(ifd0) == 18
+
+    if endian == "<":
+        e1 = struct.pack("<HHI", 0x0001, 2, 2) + lat_ref
+        e3 = struct.pack("<HHI", 0x0003, 2, 2) + lon_ref
+    else:
+        e1 = struct.pack(">HHI", 0x0001, 2, 2) + lat_ref
+        e3 = struct.pack(">HHI", 0x0003, 2, 2) + lon_ref
+    e2 = struct.pack(f"{endian}HHII", 0x0002, 5, 3, lat_data_offset)
+    e4 = struct.pack(f"{endian}HHII", 0x0004, 5, 3, lon_data_offset)
+    gps_ifd = struct.pack(f"{endian}H", 4) + e1 + e2 + e3 + e4 + struct.pack(f"{endian}I", 0)
+    assert gps_ifd_offset + len(gps_ifd) == lat_data_offset
+
+    lat_bytes = b"".join(struct.pack(f"{endian}II", n, d) for n, d in lat_dms)
+    lon_bytes = b"".join(struct.pack(f"{endian}II", n, d) for n, d in lon_dms)
+    tiff_payload = order_bytes + struct.pack(f"{endian}HI", 42, 8) + ifd0 + gps_ifd + lat_bytes + lon_bytes
+    app1_data = b"Exif\x00\x00" + tiff_payload
+    app1_segment = b"\xff\xe1" + struct.pack(">H", len(app1_data) + 2) + app1_data
+    return b"\xff\xd8" + app1_segment + b"\xff\xd9"
+
+
 def test_plot_check_voice_gps_roundtrip_and_acceptance_cases_12_17_18_20_21() -> None:
     repo = InMemoryFirestoreRepository()
 
@@ -951,3 +1005,797 @@ def test_agent_tool_call_limit_fallback_and_legacy_flag() -> None:
         ).json()
         assert "filter_workspace_view" in res_leg["tools_called"]
         assert res_leg["matched_plots"][0]["plot_ref"] == "KL-DOD-101"
+
+
+# =============================================================================
+# Phase 1B (#56): Confirmations, CSV/GeoJSON/KML Import, 6-File Multimodal Intake,
+# Boundary Walk, External Vision Config, Cross-Tenant Isolation & Cases 13-16, 19, 22-23
+# =============================================================================
+
+
+def test_phase_1b_domain_units_exif_parser_policy_and_vision_config() -> None:
+    from app.domain.atlas_policy import parse_confirmation_decision
+    from app.domain.exif_gps import extract_exif_gps, extract_explicit_coords_from_text
+    from app.domain.upload_parser import parse_structured_plot_files
+
+    # 1. External vision model fallback chain
+    s1 = _make_settings(
+        gemini_atlas_vision_model="custom-atlas-vision",
+        gemini_vision_model="vision-test-model",
+        gemini_atlas_model="atlas-test-model",
+    )
+    assert s1.resolved_atlas_vision_model == "custom-atlas-vision"
+    s2 = _make_settings(gemini_atlas_vision_model="", gemini_vision_model="vision-test-model")
+    assert s2.resolved_atlas_vision_model == "vision-test-model"
+    s3 = _make_settings(gemini_atlas_vision_model="", gemini_vision_model="", gemini_atlas_model="atlas-test-model")
+    assert s3.resolved_atlas_vision_model == "atlas-test-model"
+
+    # 2. Pure-Python RAM-only EXIF GPS parser (little-endian II & big-endian MM)
+    jpg_le = _build_jpeg_with_exif_gps(6.582145, 80.123456, endian="<")
+    gps_le = extract_exif_gps(jpg_le)
+    assert gps_le is not None
+    assert abs(gps_le["lat"] - 6.582145) < 1e-4
+    assert abs(gps_le["lon"] - 80.123456) < 1e-4
+
+    jpg_be = _build_jpeg_with_exif_gps(6.4125, 80.4455, endian=">")
+    gps_be = extract_exif_gps(jpg_be)
+    assert gps_be is not None
+    assert abs(gps_be["lat"] - 6.4125) < 1e-4
+    assert abs(gps_be["lon"] - 80.4455) < 1e-4
+
+    assert extract_exif_gps(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\xff\xd9") is None
+    assert extract_exif_gps(b"not a jpeg") is None
+    assert extract_explicit_coords_from_text("Pin: https://maps.google.com/?q=6.581234,80.121234") == {
+        "lat": 6.581234,
+        "lon": 80.121234,
+        "source": "map_link",
+    }
+
+    # 3. Deterministic CSV / GeoJSON / KML parser + XXE rejection + 50-plot cap + PII redaction
+    csv_bytes = (
+        "plot_ref,owner_name,lat,lon,area_ha,permit_code,legality_tier\n"
+        "DEC-01,Nimal 851234567V,6.58,80.12,1.2,2019/1/RP/01,1\n"
+        "DEC-BAD,Broken Plot,999.0,80.12,1.0,,2\n"
+        "DEC-TRAP,Large Point,6.58,80.12,4.5,,1\n"
+    ).encode("utf-8")
+    parsed_csv = parse_structured_plot_files([("dec.csv", csv_bytes)], max_plots=50)
+    assert parsed_csv.valid_count == 1
+    assert parsed_csv.rejected_count == 2
+    assert any(r.row == 3 for r in parsed_csv.rejected_rows)
+    assert any(r.row == 4 for r in parsed_csv.rejected_rows)
+    assert not contains_unmasked_pii(json.dumps(parsed_csv.sample_plots))
+
+    geojson_bytes = json.dumps(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {"plot_ref": "GJ-01", "owner_name": "M. Perera", "declared_area_ha": 1.1},
+                    "geometry": {"type": "Point", "coordinates": [80.13, 6.59]},
+                }
+            ],
+        }
+    ).encode("utf-8")
+    parsed_gj = parse_structured_plot_files([("batch.geojson", geojson_bytes)], max_plots=50)
+    assert parsed_gj.valid_count == 1
+    assert parsed_gj.rejected_count == 0
+
+    kml_bytes = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
+        "<Placemark><name>KML-01</name>"
+        "<ExtendedData><Data name='declared_area_ha'><value>1.1</value></Data></ExtendedData>"
+        "<Polygon><outerBoundaryIs><LinearRing><coordinates>"
+        "80.12,6.58,0 80.121,6.58,0 80.121,6.581,0 80.12,6.581,0 80.12,6.58,0"
+        "</coordinates></LinearRing></outerBoundaryIs></Polygon>"
+        "</Placemark>"
+        "</Document></kml>"
+    ).encode("utf-8")
+    parsed_kml = parse_structured_plot_files([("plots.kml", kml_bytes)], max_plots=50)
+    assert parsed_kml.valid_count == 1
+
+    xxe_kml = b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><kml></kml>'
+    parsed_xxe = parse_structured_plot_files([("evil.kml", xxe_kml)], max_plots=50)
+    assert parsed_xxe.valid_count == 0
+    assert parsed_xxe.rejected_count >= 1
+    assert "DOCTYPE" in parsed_xxe.rejected_rows[0].reason or "entity" in parsed_xxe.rejected_rows[0].reason.lower()
+
+    # Cap at 50 plots
+    many_rows = ["plot_ref,owner_name,lat,lon,area_ha"]
+    for i in range(55):
+        many_rows.append(f"P-{i:03d},Grower {i},6.58,80.12,1.0")
+    parsed_cap = parse_structured_plot_files([("many.csv", "\n".join(many_rows).encode("utf-8"))], max_plots=50)
+    assert parsed_cap.valid_count == 50
+    assert parsed_cap.truncated_to_max is True
+
+    # 4. Spoken / typed confirmation parser (EN/SI/TA)
+    assert parse_confirmation_decision("yes") == "yes"
+    assert parse_confirmation_decision("ඔව්") == "yes"
+    assert parse_confirmation_decision("ஆம்") == "yes"
+    assert parse_confirmation_decision("no") == "no"
+    assert parse_confirmation_decision("නෑ") == "no"
+    assert parse_confirmation_decision("இல்லை") == "no"
+    assert parse_confirmation_decision("tell me why it was red") is None
+
+
+def test_phase_1b_geometry_endpoint_max_attachments_and_forbidden_tools() -> None:
+    from app.services.atlas_agent import _AtlasRunContext
+    from app.services.atlas_tools import build_request_tools
+
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    app = _build_test_app(repo=repo)
+
+    with TestClient(app) as client:
+        # 1. Deterministic Shapely/PyProj polygon validation endpoint
+        polygon_geom = {
+            "type": "Polygon",
+            "coordinates": [[[80.12, 6.58], [80.123, 6.58], [80.123, 6.582], [80.12, 6.582]]],  # unclosed ring
+        }
+        geo_res = client.post("/api/v1/plot/validate-geometry", json={"geometry": polygon_geom})
+        assert geo_res.status_code == 200
+        geo_json = geo_res.json()
+        assert geo_json["valid"] is True
+        assert geo_json["effective_area_ha"] > 4.0
+        ring = geo_json["normalized_geometry"]["coordinates"][0]
+        assert ring[0] == ring[-1]
+
+        # 2. >6 attachments rejected cleanly with 422
+        too_many_files = [("files", (f"p{i}.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")) for i in range(7)]
+        over_res = client.post(
+            "/api/v1/atlas/assist",
+            data={"active_tab": "check", "language": "en", "message": "read these"},
+            files=too_many_files,
+        )
+        assert over_res.status_code == 422
+
+        # 3. Verify zero forbidden tools on both Check and Watch surfaces
+        svc = app.state.atlas_agent
+        for tab in ("check", "watch"):
+            ctx = _AtlasRunContext(
+                message="help",
+                active_tab=tab,
+                language="en",
+                detected_dialect="en",
+                screen_context={"batch_id": bid},
+                tenant_uid="tenant_a" if tab == "watch" else None,
+                history=[],
+                action_results=[],
+            )
+            tool_map = {fn.__name__: fn for fn in build_request_tools(svc, ctx)}
+            tool_names = set(tool_map.keys())
+            forbidden = {
+                "sign_off",
+                "approve_batch",
+                "export_traces",
+                "download_audit_dossier",
+                "override_verdict",
+                "confirm_replanting",
+            }
+            assert tool_names.isdisjoint(forbidden)
+            if tab == "watch":
+                import inspect
+
+                add_plot_params = set(inspect.signature(tool_map["add_plot"]).parameters.keys())
+                assert "lat" not in add_plot_params
+                assert "lon" not in add_plot_params
+
+
+def test_phase_1b_acceptance_cases_13_14_15_16_19_and_boundary_walk() -> None:
+    import types as py_types
+
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    headers_a = {"Authorization": "Bearer test-uid:tenant_a"}
+
+    exif_photo = _build_jpeg_with_exif_gps(6.581111, 80.122222, endian="<")
+
+    def _sync_mm(*, model: str, contents: Any, config: Any) -> Any:
+        _ = (model, config)
+        prompt_str = "\n".join(str(c) for c in (contents if isinstance(contents, list) else [contents]))
+        # Case 14 audio transcription
+        if isinstance(contents, list) and len(contents) == 2 and "transcribe" in prompt_str.lower():
+            return py_types.SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "transcript": "තාත්තාගේ ඉඩම, ඔප්පුව නෑ, අක්කර 2යි, දොඩංගොඩ ලඟ",
+                        "detected_language": "si",
+                    }
+                )
+            )
+        # Case 13 multimodal 3 files (2 blurry deed photos + 1 permit)
+        if "deed_front.jpg" in prompt_str:
+            return py_types.SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "detected_language": "en",
+                        "files": [
+                            {
+                                "filename": "deed_front.jpg",
+                                "kind": "deed",
+                                "source_region": "page 1",
+                                "quality_notes": ["blurry left corner"],
+                                "fields": {
+                                    "owner_name": {"value": "K. Perera 851234567V", "confidence": 0.9},
+                                    "acres": {"value": 2, "confidence": 0.85},
+                                    "roods": {"value": 1, "confidence": 0.78},
+                                    "perches": {"value": 10, "confidence": 0.72},
+                                    "district": {"value": "Kalutara", "confidence": 0.92},
+                                },
+                            },
+                            {
+                                "filename": "deed_back.jpg",
+                                "kind": "deed",
+                                "source_region": "page 2",
+                                "quality_notes": ["slightly blurry stamp"],
+                                "fields": {
+                                    "gn_division": {"value": "Dodangoda", "confidence": 0.88},
+                                },
+                            },
+                            {
+                                "filename": "permit_card.jpg",
+                                "kind": "permit",
+                                "source_region": "top half",
+                                "quality_notes": ["clear"],
+                                "fields": {
+                                    "permit_number": {"value": "2019/1/RP/04/S/KL/0444", "confidence": 0.91},
+                                },
+                            },
+                        ],
+                        "quality_notes": ["deed_front.jpg has a blurry left corner; verify perches."],
+                    }
+                )
+            )
+        # Case 15 field photo with EXIF
+        if "field_exif.jpg" in prompt_str:
+            return py_types.SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "detected_language": "en",
+                        "files": [
+                            {
+                                "filename": "field_exif.jpg",
+                                "kind": "field_photo",
+                                "quality_notes": ["clear rubber canopy"],
+                                "fields": {},
+                            }
+                        ],
+                    }
+                )
+            )
+        # Case 16 supplier list photo (5 farmers)
+        return py_types.SimpleNamespace(
+            text=json.dumps(
+                {
+                    "detected_language": "en",
+                    "files": [
+                        {
+                            "filename": "farmers_list.jpg",
+                            "kind": "supplier_list",
+                            "quality_notes": ["handwritten table"],
+                            "fields": {},
+                        }
+                    ],
+                    "supplier_list_rows": [
+                        {
+                            "plot_ref": f"HAND-{i + 1:02d}",
+                            "owner_name": f"Farmer {i + 1} 85123456{i}V",
+                            "lat": 6.58 + (i * 0.001),
+                            "lon": 80.12 + (i * 0.001),
+                            "area_ha": 1.1,
+                            "district": "Kalutara",
+                            "gn_division": "Dodangoda",
+                            "legality_tier": 2,
+                            "confidence": 0.84,
+                        }
+                        for i in range(5)
+                    ],
+                }
+            )
+        )
+
+    def _router(
+        llm_req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_num: int,
+    ) -> LlmResponse:
+        prompt = _extract_user_prompt_text(llm_req)
+        user_msg = prompt.split("<<<UNTRUSTED_USER_INPUT>>>")[-1]
+        lower = user_msg.lower()
+
+        if "farmers_list.jpg" in prompt:
+            if not tool_res:
+                return _fc_response(("read_attachments", {}))
+            if len(tool_res) == 1:
+                return _fc_response(("draft_plots_from_list", {"source_note": "Handwritten supplier list photo"}))
+            return _text_response(
+                "Prepared 5 supplier rows for human review without saving anything yet. Check each row before saving."
+            )
+
+        if "deed_front.jpg" in prompt:
+            if not tool_res:
+                return _fc_response(("read_attachments", {}))
+            if len(tool_res) == 1:
+                readings = tool_res[0][1]
+                merged = readings["merged_fields"]
+                return _fc_response(
+                    (
+                        "fill_plot_form",
+                        {
+                            "owner_name": merged["owner_name"]["value"],
+                            "acres": merged["acres"]["value"],
+                            "roods": merged["roods"]["value"],
+                            "perches": merged["perches"]["value"],
+                            "district": merged["district"]["value"],
+                            "gn_division": merged["gn_division"]["value"],
+                            "permit_number": merged["permit_number"]["value"],
+                            "legality_tier": readings["legality_tier"],
+                            "low_confidence_fields": readings["low_confidence_fields"],
+                        },
+                    ),
+                    ("center_map_on_village", {"village_name": "Dodangoda", "district": "Kalutara"}),
+                )
+            return _text_response(
+                "I read your deed and permit, filled 2A-1R-10P in Dodangoda (Kalutara) with Tier 1, "
+                "and centered the map. Next, please tap your plot pin on the map."
+            )
+
+        if "දොඩංගොඩ" in user_msg:
+            if not tool_res:
+                return _fc_response(
+                    ("fill_plot_form", {"acres": 2.0, "legality_tier": 3, "gn_division": "Dodangoda"}),
+                    ("center_map_on_village", {"village_name": "Dodangoda"}),
+                )
+            return _text_response(
+                "ඔබගේ ඉඩම අක්කර 2 (0.81 ha) සහ RC123 පවුලේ ඉඩම් පිරික්සුම් ලැයිස්තුව සමඟ "
+                "දොඩංගොඩ මත සිතියම මධ්‍යගත කළා. කරුණාකර සිතියමේ ඔබේ ඉඩම ලකුණු කරන්න."
+            )
+
+        if "field_exif.jpg" in prompt:
+            if not tool_res:
+                return _fc_response(("read_attachments", {}))
+            if len(tool_res) == 1:
+                # Deliberately attempt run_plot_audit BEFORE user confirms proposed pin: server tool must block it!
+                return _fc_response(("run_plot_audit", {}))
+            assert tool_res[-1][1].get("needs_pin_confirmation") is True
+            return _text_response("From your photo, please confirm if that pin marks your rubber land before checking.")
+
+        if "6 hectares" in lower:
+            if not tool_res:
+                return _fc_response(("start_boundary_walk", {"reason": "over_4ha"}))
+            return _text_response(
+                "Above 4.00 ha, a single GPS pin is not enough for EU TRACES; use boundary walk to mark each corner."
+            )
+
+        return _text_response("Ready.")
+
+    fake_sync = py_types.SimpleNamespace(models=py_types.SimpleNamespace(generate_content=_sync_mm))
+    settings = _make_settings()
+    gw = AIGateway(settings, repo, genai_client=fake_sync)
+    app = _build_test_app(repo=repo, ai_gateway=gw, settings=settings)
+
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_router)
+
+        # Case 13: 2 blurry deed photos + 1 permit photo, no user text
+        r13 = client.post(
+            "/api/v1/atlas/assist",
+            data={"active_tab": "check", "language": "en", "screen_context_json": "{}"},
+            files=[
+                ("files", ("deed_front.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")),
+                ("files", ("deed_back.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")),
+                ("files", ("permit_card.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")),
+            ],
+        ).json()
+        assert r13["attachment_readings"] is not None
+        assert len(r13["attachment_readings"]["files"]) == 3
+        fill13 = next(a for a in r13["ui_actions"] if a["type"] == "FILL_FORM")
+        assert fill13["payload"]["fields"]["legality_tier"] == 1
+        assert fill13["payload"]["fields"]["gn_division"] == "Dodangoda"
+        assert not contains_unmasked_pii(json.dumps(r13))
+        assert any(a["type"] == "CENTER_MAP" for a in r13["ui_actions"])
+
+        # Case 14: Sinhala voice note ("father's land, no deed, ~2 acres, near Dodangoda")
+        r14 = client.post(
+            "/api/v1/atlas/assist",
+            data={"active_tab": "check", "language": "en", "screen_context_json": "{}"},
+            files={"audio": ("voice.webm", b"WEBM_AUDIO", "audio/webm")},
+        ).json()
+        assert r14["language"] == "si"
+        assert r14["rc123_checklist"] is not None
+        fill14 = next(a for a in r14["ui_actions"] if a["type"] == "FILL_FORM")
+        assert fill14["payload"]["fields"]["legality_tier"] == 3
+        assert round(fill14["payload"]["fields"]["declared_area_ha"], 2) == 0.81
+        assert re.search(r"[\u0D80-\u0DFF]", r14["reply_text"])
+
+        # Case 15: EXIF field photo -> PROPOSE_PIN ("From your photo, please confirm") & audit refused before confirm
+        r15 = client.post(
+            "/api/v1/atlas/assist",
+            data={"active_tab": "check", "language": "en", "message": "check from photo", "screen_context_json": "{}"},
+            files=[("files", ("field_exif.jpg", exif_photo, "image/jpeg"))],
+        ).json()
+        assert r15["proposed_pin"] is not None
+        assert r15["proposed_pin"]["confirmed"] is False
+        assert r15["proposed_pin"]["label"] == "From your photo, please confirm"
+        assert any(a["type"] == "PROPOSE_PIN" for a in r15["ui_actions"])
+        assert r15["audit_result"] is None
+
+        # Case 16: Handwritten farmer list photo on Forest Watch -> draft review screen, 0 DB saves
+        before_count = len(repo.list_plots("tenant_a", bid))
+        r16 = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            data={
+                "active_tab": "watch",
+                "language": "en",
+                "message": "add these farmers",
+                "screen_context_json": json.dumps({"batch_id": bid}),
+            },
+            files=[("files", ("farmers_list.jpg", b"\xff\xd8\xff\xd9", "image/jpeg"))],
+        ).json()
+        assert r16["draft_plots_review"] is not None
+        assert r16["draft_plots_review"]["saved"] is False
+        assert r16["draft_plots_review"]["plot_count"] == 5
+        assert not contains_unmasked_pii(json.dumps(r16))
+        assert any(a["type"] == "OPEN_DRAFT_PLOTS_REVIEW" for a in r16["ui_actions"])
+        assert len(repo.list_plots("tenant_a", bid)) == before_count
+
+        # Case 19: >4 ha -> START_GPS_WALK
+        r19 = client.post(
+            "/api/v1/atlas/assist",
+            json={"message": "my land is 6 hectares, help me mark it", "active_tab": "check", "language": "en"},
+        ).json()
+        assert any(a["type"] == "START_GPS_WALK" for a in r19["ui_actions"])
+        assert "4" in r19["reply_text"]
+
+
+def test_phase_1b_watch_confirmations_csv_import_and_immutability_cases_22_23() -> None:
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    headers_a = {"Authorization": "Bearer test-uid:tenant_a"}
+    headers_b = {"Authorization": "Bearer test-uid:tenant_b"}
+
+    # Seed an APPROVED group for tenant_a to verify strict immutability
+    approved_batch = repo.create_batch(
+        "tenant_a",
+        {
+            "label": "Approved Matugama Shipment",
+            "idempotency_key": "approved-matugama-1",
+            "hs_code": "4001",
+            "net_mass_kg": 1500.0,
+            "commodity_content_ratio": 1.0,
+            "harvest_days": 365,
+            "status": "READY",
+        },
+    )
+    approved_bid = str(approved_batch["batch_id"])
+    repo.upsert_plot(
+        "tenant_a",
+        approved_bid,
+        "p-mat-102",
+        {
+            "plot_id": "p-mat-102",
+            "plot_ref": "KL-MAT-102",
+            "district": "Kalutara",
+            "admin_unit": "Matugama",
+            "area_ha": 1.4,
+            "legality_tier": 1,
+            "verdict": "GREEN",
+            "geometry": KALUTARA_POINT,
+        },
+    )
+    repo.update_batch("tenant_a", approved_bid, {"status": "APPROVED"})
+
+    def _watch_mut_router(
+        llm_req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_num: int,
+    ) -> LlmResponse:
+        prompt = _extract_user_prompt_text(llm_req)
+        user_msg = prompt.split("<<<UNTRUSTED_USER_INPUT>>>")[-1]
+        lower = user_msg.lower()
+
+        if "dec shipment 15" in lower:
+            if not tool_res:
+                return _fc_response(("import_plots_from_files", {"target": "new", "name": "Dec shipment 15"}))
+            res = tool_res[-1][1]
+            return _text_response(
+                f"Parsed {res['valid_count']} valid plot(s) and {res['rejected_count']} rejected row(s). "
+                "Confirm below to create Dec shipment 15 and check them."
+            )
+
+        if "remove kl-mat-102" in lower:
+            if not tool_res:
+                return _fc_response(("remove_plot", {"plot_ref_or_name": "KL-MAT-102"}))
+            return _text_response("Cannot modify an APPROVED group. It stays locked for compliance.")
+
+        if "create group" in lower:
+            if not tool_res:
+                return _fc_response(("create_group", {"name": "Agalawatte Growers"}))
+            return _text_response("Please confirm creating Agalawatte Growers.")
+
+        if "rename group" in lower:
+            if not tool_res:
+                return _fc_response(("rename_group", {"name": "Kalutara Updated"}))
+            return _text_response("Please confirm renaming this group.")
+
+        if "add a plot for nimal" in lower or (
+            "continue from the client action results" in lower and "nimal" in prompt.lower()
+        ):
+            if not tool_res:
+                return _fc_response(("add_plot", {"owner": "Nimal Silva", "area_ha": 1.3, "tier": 2}))
+            return _text_response("Got your GPS location. Please confirm adding Nimal Silva's plot.")
+
+        if "delete this group" in lower:
+            if not tool_res:
+                return _fc_response(("delete_group", {}))
+            return _text_response("Confirm permanently deleting this draft group.")
+
+        if "reset workspace" in lower:
+            if not tool_res:
+                return _fc_response(("reset_workspace", {}))
+            return _text_response("Confirm clearing draft groups while keeping approved groups locked.")
+
+        return _text_response("Ready.")
+
+    app = _build_test_app(repo=repo)
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_watch_mut_router)
+
+        # Case 22: Deterministic CSV import preview -> Confirm -> Deterministic creation + audit + summary
+        csv_upload = (
+            "plot_ref,owner_name,lat,lon,area_ha,permit_code\n"
+            "DEC-15-01,K. Fernando,6.58,80.12,1.2,2019/1/RP/04/S/KL/0501\n"
+            "DEC-15-02,R. Jaya,6.585,80.125,0.9,2019/1/RP/04/S/KL/0502\n"
+            "DEC-15-BAD,No GPS,,,1.0,\n"
+        ).encode("utf-8")
+        batches_before = len(repo.list_batches("tenant_a", limit=50, offset=0))
+        r22_a = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            data={
+                "active_tab": "watch",
+                "language": "en",
+                "message": "new group Dec shipment 15",
+                "screen_context_json": json.dumps({"batch_id": bid}),
+            },
+            files=[("files", ("dec15.csv", csv_upload, "text/csv"))],
+        ).json()
+        assert r22_a["import_preview"] is not None
+        assert r22_a["import_preview"]["valid_count"] == 2
+        assert r22_a["import_preview"]["rejected_count"] == 1
+        assert len(r22_a["import_preview"]["rejected_rows"]) == 1
+        assert r22_a["confirmation_card"] is not None
+        assert r22_a["confirmation_card"]["status"] == "pending"
+        # Not saved until confirmed!
+        assert len(repo.list_batches("tenant_a", limit=50, offset=0)) == batches_before
+
+        # Cross-tenant confirmation attempt must fail cleanly / not leak
+        conf_id_22 = r22_a["confirmation_card"]["confirmation_id"]
+        r22_cross = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_b,
+            json={
+                "message": "yes",
+                "active_tab": "watch",
+                "confirmation_action": {"confirmation_id": conf_id_22, "decision": "yes"},
+            },
+        ).json()
+        assert "expired" in r22_cross["reply_text"].lower() or r22_cross.get("confirmation_card") is None
+        assert len(repo.list_batches("tenant_a", limit=50, offset=0)) == batches_before
+
+        # Valid Yes confirmation from tenant_a (via spoken/typed confirmation in context!)
+        r22_b = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "yes",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid, "pending_confirmation": r22_a["confirmation_card"]},
+            },
+        ).json()
+        assert r22_b["confirmation_card"]["status"] == "confirmed"
+        assert r22_b["import_summary"] is not None
+        assert r22_b["import_summary"]["imported_count"] == 2
+        assert r22_b["import_summary"]["group_name"] == "Dec shipment 15"
+        assert any(a["type"] == "SWITCH_GROUP" for a in r22_b["ui_actions"])
+        new_bid_22 = r22_b["import_summary"]["batch_id"]
+
+        # Replay attack with same confirmation_id must be refused
+        r22_replay = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "yes",
+                "active_tab": "watch",
+                "confirmation_action": {"confirmation_id": conf_id_22, "decision": "yes"},
+            },
+        ).json()
+        assert "expired" in r22_replay["reply_text"].lower()
+
+        # Invalid/forged action_type must refuse gracefully (not 500)
+        r_forged = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "yes",
+                "active_tab": "watch",
+                "confirmation_action": {
+                    "confirmation_id": "forged_999",
+                    "decision": "yes",
+                    "card": {"action_type": "sign_off_export"},
+                },
+            },
+        )
+        assert r_forged.status_code == 200
+        assert r_forged.json().get("confirmation_card") is None
+
+        # Case 23: APPROVED immutability — refuses both tool request and post-stage race
+        r23 = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "remove KL-MAT-102",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": approved_bid},
+            },
+        ).json()
+        assert r23.get("confirmation_card") is None
+        mat_plot = repo.get_plot("tenant_a", approved_bid, "p-mat-102")
+        assert mat_plot is not None and not mat_plot.get("removed_from_shipment")
+
+        # Stage rename on draft, then flip to APPROVED before clicking Yes -> server must refuse!
+        r_ren = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "rename group",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": new_bid_22},
+            },
+        ).json()
+        repo.update_batch("tenant_a", new_bid_22, {"status": "APPROVED"})
+        r_ren_exec = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "Confirm",
+                "active_tab": "watch",
+                "confirmation_action": {
+                    "confirmation_id": r_ren["confirmation_card"]["confirmation_id"],
+                    "decision": "yes",
+                },
+            },
+        ).json()
+        assert "locked" in r_ren_exec["reply_text"].lower() or "approved" in r_ren_exec["reply_text"].lower()
+        assert repo.get_batch("tenant_a", new_bid_22)["label"] == "Dec shipment 15"
+
+        # create_group -> cancel with Sinhala "නෑ" -> then create & confirm -> add_plot (CAPTURE_GPS chain)
+        r_cg = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={"message": "create group", "active_tab": "watch", "screen_context_json": {"batch_id": bid}},
+        ).json()
+        r_cg_no = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "නෑ",
+                "active_tab": "watch",
+                "language": "si",
+                "screen_context_json": {"batch_id": bid, "pending_confirmation": r_cg["confirmation_card"]},
+            },
+        ).json()
+        assert r_cg_no["confirmation_card"]["status"] == "cancelled"
+
+        r_cg2 = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={"message": "create group", "active_tab": "watch", "screen_context_json": {"batch_id": bid}},
+        ).json()
+        r_cg2_yes = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "yes",
+                "active_tab": "watch",
+                "confirmation_action": {
+                    "confirmation_id": r_cg2["confirmation_card"]["confirmation_id"],
+                    "decision": "yes",
+                },
+            },
+        ).json()
+        new_bid = r_cg2_yes["ui_actions"][0]["payload"]["batch_id"]
+
+        # add_plot chaining CAPTURE_GPS -> pending confirmation -> confirmed -> asks "add another?"
+        r_ap1 = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "add a plot for Nimal Silva 1.3 ha",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": new_bid},
+            },
+        ).json()
+        assert r_ap1["pending_client_actions"][0]["type"] == "CAPTURE_GPS"
+        ap_act = r_ap1["pending_client_actions"][0]
+
+        r_ap2 = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": None,
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": new_bid},
+                "history": [{"role": "user", "content": "add a plot for Nimal Silva 1.3 ha"}],
+                "action_results": [
+                    {
+                        "action_id": ap_act["action_id"],
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": 10},
+                    }
+                ],
+            },
+        ).json()
+        assert r_ap2["confirmation_card"]["action_type"] == "add_plot"
+
+        r_ap3 = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "Confirm",
+                "active_tab": "watch",
+                "confirmation_action": {
+                    "confirmation_id": r_ap2["confirmation_card"]["confirmation_id"],
+                    "decision": "yes",
+                },
+            },
+        ).json()
+        assert "another plot" in r_ap3["reply_text"].lower()
+        assert len(repo.list_plots("tenant_a", new_bid)) == 1
+
+        # delete_group -> confirm deletes draft group
+        r_del = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={"message": "delete this group", "active_tab": "watch", "screen_context_json": {"batch_id": new_bid}},
+        ).json()
+        r_del_yes = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "Confirm",
+                "active_tab": "watch",
+                "confirmation_action": {
+                    "confirmation_id": r_del["confirmation_card"]["confirmation_id"],
+                    "decision": "yes",
+                },
+            },
+        ).json()
+        assert any(a["type"] == "GROUP_DELETED" for a in r_del_yes["ui_actions"])
+        assert repo.get_batch("tenant_a", new_bid) is None
+
+        # reset_workspace -> preserves both APPROVED groups (approved_bid & new_bid_22) and deletes draft bid
+        r_rst = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={"message": "reset workspace", "active_tab": "watch", "screen_context_json": {"batch_id": bid}},
+        ).json()
+        r_rst_yes = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "Confirm",
+                "active_tab": "watch",
+                "confirmation_action": {
+                    "confirmation_id": r_rst["confirmation_card"]["confirmation_id"],
+                    "decision": "yes",
+                },
+            },
+        ).json()
+        assert any(a["type"] == "WORKSPACE_RESET" for a in r_rst_yes["ui_actions"])
+        assert repo.get_batch("tenant_a", bid) is None
+        assert repo.get_batch("tenant_a", approved_bid) is not None
+        assert repo.get_batch("tenant_a", new_bid_22) is not None

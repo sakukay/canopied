@@ -17,9 +17,13 @@ from app.domain.batch import (
     effective_plot_verdict,
     evaluate_batch_volume_and_ledger,
 )
+from app.domain.exif_gps import extract_explicit_coords_from_text
+from app.domain.geometry import validate_traces_geometry
 from app.domain.pii import redact_pii, redact_pii_in_text
 from app.domain.remediation import build_rc123_checklist
 from app.domain.rrisl import DEFAULT_AMBER_MAX, DEFAULT_GREEN_MAX, evaluate_rrisl_yield
+from app.domain.upload_parser import parse_structured_plot_files
+from app.services.ai_gateway import DocumentIntakeResult
 
 if TYPE_CHECKING:
     from app.db.firestore_repo import FirestoreRepository
@@ -255,6 +259,15 @@ def build_agent_system_instruction(
             "- When asked to open, filter, switch view, run a sweep, prepare a volume check, "
             "switch group, load a sample, or open summary/upload/add-plot, call the action tool "
             "immediately and state clearly what you did.\n"
+            "- When the user attaches CSV, GeoJSON, or KML files, call import_plots_from_files(target, name) "
+            "immediately so the deterministic parser previews valid and rejected rows with a Yes/No card.\n"
+            "- When the user attaches photos/PDFs (such as a handwritten or printed supplier list), call "
+            "read_attachments() first, then draft_plots_from_list() for human review without saving.\n"
+            "- When asked to create/rename/delete a group, add/remove a plot, or reset draft workspace data, "
+            "call the matching tool (create_group, rename_group, add_plot, remove_plot, delete_group, "
+            "reset_workspace). Those tools queue a Yes/No confirmation card and NEVER save until confirmed.\n"
+            "- Strictly refuse rename_group, add_plot, remove_plot, delete_group, or importing into an "
+            "APPROVED (locked) group.\n"
             "- Chain steps when natural (for example: find_plots -> open_plot, or get_plot -> open_plot).\n"
             "- If asked to confirm replanting on a plot, call open_plot on that plot and explain clearly "
             "that only a human compliance officer can confirm replanting after checking evidence; "
@@ -264,6 +277,13 @@ def build_agent_system_instruction(
         else (
             "Current surface: Plot Check.\n"
             "- Help the farmer or field officer mark their land and fill required paper details by voice or text.\n"
+            "- When files/photos/PDFs are attached, call read_attachments() first, reconcile with user text "
+            "and live form state, call fill_plot_form() (flagging low-confidence fields) and center_map_on_village() "
+            "when GN/village is known, and ask ONE short question only for what is genuinely missing.\n"
+            "- If read_attachments() returned a proposed_pin from EXIF GPS or explicit document coordinates, "
+            "tell the user 'From your photo, please confirm' and NEVER call run_plot_audit() until they confirm.\n"
+            "- If they say their plot is over 4 ha or ask for help walking/marking corners, explain that a single "
+            "pin is not enough above 4.00 ha and call start_boundary_walk().\n"
             "- If they say they are standing on their land or want to use GPS, call use_device_location first "
             "and wait for the location result.\n"
             "- If GPS accuracy is worse than 30 m, warn them gently and suggest moving to open sky or "
@@ -413,6 +433,124 @@ def build_request_tools(
             ],
         }
 
+    async def read_attachments() -> dict[str, Any]:
+        """Classify and read up to 6 attached photos/PDFs in RAM, mask PII, and extract EXIF GPS if present."""
+        started = time.perf_counter()
+        if run_ctx.attachment_readings is not None:
+            res = run_ctx.attachment_readings
+            return {
+                "file_count": len(res.files),
+                "files": [f.model_dump(mode="json") for f in res.files],
+                "merged_fields": {
+                    k: v.model_dump(mode="json")
+                    for k, v in res.merged_fields.items()
+                    if v.value is not None
+                },
+                "low_confidence_fields": list(res.low_confidence_fields),
+                "legality_tier": res.legality_tier,
+                "deed_arp_formatted": res.deed_arp_formatted,
+                "deed_area_ha": res.deed_area_ha,
+                "proposed_pin": res.proposed_pin,
+                "supplier_list_rows_count": len(res.supplier_list_rows),
+                "quality_notes": list(res.quality_notes),
+                "degraded": res.degraded,
+            }
+
+        media_atts = [
+            {
+                "index": att.index,
+                "filename": att.filename,
+                "content_type": att.content_type,
+                "data_bytes": att.data_bytes,
+            }
+            for att in run_ctx.attachments
+            if att.kind == "document" and att.data_bytes
+        ]
+        if not media_atts:
+            return {"file_count": 0, "message": "No photo or PDF attachments found on this turn."}
+
+        res = await service._ai_gateway.read_multimodal_attachments(
+            media_atts,
+            active_tab=run_ctx.active_tab,
+            language=run_ctx.language,
+        )
+        for att in run_ctx.attachments:
+            if att.kind == "document":
+                att.wipe()
+
+        run_ctx.attachment_readings = res
+        if res.degraded:
+            run_ctx.degraded = True
+
+        # Bridge to DocumentIntakeResult so Check UI intake callbacks stay populated
+        gn_field = res.merged_fields.get("gn_division")
+        dist_field = res.merged_fields.get("district")
+        gn_centroid = None
+        if gn_field and gn_field.value and service._gis_index is not None:
+            gn_centroid = service._gis_index.find_gn_centroid(
+                str(gn_field.value),
+                str(dist_field.value) if dist_field and dist_field.value else None,
+            )
+        run_ctx.intake = DocumentIntakeResult(
+            fields=res.merged_fields,
+            low_confidence_fields=res.low_confidence_fields,
+            legality_tier=res.legality_tier,
+            detected_language=res.detected_language,
+            badge_text=res.badge_text,
+            deed_arp_formatted=res.deed_arp_formatted,
+            deed_area_ha=res.deed_area_ha,
+            gn_centroid=gn_centroid,
+            degraded=res.degraded,
+            degraded_reason=res.degraded_reason,
+            model_used=res.model_used,
+            latency_ms=res.latency_ms,
+        )
+
+        if res.proposed_pin and run_ctx.active_tab == "check":
+            from app.services.atlas_agent import AtlasProposedPin
+
+            pin_obj = AtlasProposedPin(
+                lat=float(res.proposed_pin["lat"]),
+                lon=float(res.proposed_pin["lon"]),
+                source=str(res.proposed_pin.get("source") or "exif"),
+                source_file=res.proposed_pin.get("source_file"),
+                label="From your photo, please confirm",
+                confirmed=False,
+            )
+            run_ctx.proposed_pin = pin_obj
+            _queue_action(run_ctx, action_type="PROPOSE_PIN", payload=pin_obj.model_dump(mode="json"))
+
+        _record_agent_step(
+            run_ctx,
+            tool="read_attachments",
+            title="Read Attached Documents & Photos",
+            summary=f"Read {len(res.files)} attachment(s) in RAM (tier={res.legality_tier}).",
+            started=started,
+            status="degraded" if res.degraded else ("warning" if res.low_confidence_fields else "ok"),
+            details={
+                "file_count": len(res.files),
+                "kinds": [f.kind for f in res.files],
+                "has_proposed_pin": bool(res.proposed_pin),
+            },
+        )
+        return {
+            "file_count": len(res.files),
+            "files": [f.model_dump(mode="json") for f in res.files],
+            "merged_fields": {
+                k: v.model_dump(mode="json")
+                for k, v in res.merged_fields.items()
+                if v.value is not None
+            },
+            "low_confidence_fields": list(res.low_confidence_fields),
+            "legality_tier": res.legality_tier,
+            "deed_arp_formatted": res.deed_arp_formatted,
+            "deed_area_ha": res.deed_area_ha,
+            "proposed_pin": res.proposed_pin,
+            "supplier_list_rows": res.supplier_list_rows,
+            "quality_notes": list(res.quality_notes),
+            "degraded": res.degraded,
+        }
+
     if run_ctx.active_tab == "watch":
         return _build_watch_tools(
             service=service,
@@ -420,12 +558,14 @@ def build_request_tools(
             active_batch=active_batch,
             active_plots=active_plots or [],
             search_eudr_rules_fn=search_eudr_rules,
+            read_attachments_fn=read_attachments,
         )
 
     return _build_check_tools(
         service=service,
         run_ctx=run_ctx,
         search_eudr_rules_fn=search_eudr_rules,
+        read_attachments_fn=read_attachments,
     )
 
 
@@ -436,6 +576,7 @@ def _build_watch_tools(
     active_batch: dict[str, Any] | None,
     active_plots: list[dict[str, Any]],
     search_eudr_rules_fn: Callable[..., Any],
+    read_attachments_fn: Callable[..., Any],
 ) -> list[Callable[..., Any]]:
     tenant_uid = run_ctx.tenant_uid
 
@@ -1045,6 +1186,592 @@ def _build_watch_tools(
         )
         return {"opened": True}
 
+    def _stage_card(
+        *,
+        action_type: Literal[
+            "create_group",
+            "rename_group",
+            "add_plot",
+            "remove_plot",
+            "delete_group",
+            "reset_workspace",
+            "import_plots_from_files",
+        ],
+        title: str,
+        summary: str,
+        details: list[str],
+        destructive: bool = False,
+        batch_id: str | None = None,
+        payload: dict[str, Any] | None = None,
+        staged_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from app.services.atlas_agent import AtlasConfirmationCard
+
+        conf_id = f"conf_{uuid4().hex[:10]}"
+        card = AtlasConfirmationCard(
+            confirmation_id=conf_id,
+            action_type=action_type,
+            title=sanitize_reply_text(title),
+            summary=sanitize_reply_text(summary),
+            details=[sanitize_reply_text(d) for d in details if str(d).strip()],
+            destructive=destructive,
+            status="pending",
+            batch_id=batch_id,
+            payload=redact_pii(payload or {}),
+        )
+        if tenant_uid:
+            card = service.stage_confirmation(
+                tenant_uid=tenant_uid,
+                card=card,
+                staged_data=staged_data,
+            )
+        run_ctx.confirmation_card = card
+        return {
+            "awaiting_confirmation": True,
+            "confirmation_id": conf_id,
+            "action_type": action_type,
+            "summary": card.summary,
+        }
+
+    def create_group(name: str) -> dict[str, Any]:
+        """Queue a Yes/No confirmation card to create a new draft supplier group and switch to it."""
+        started = time.perf_counter()
+        clean_name = redact_pii_in_text(" ".join((name or "").split())).strip()[:140]
+        if not clean_name:
+            return {"ok": False, "message": "Provide a group name."}
+        res = _stage_card(
+            action_type="create_group",
+            title="Create new supplier group?",
+            summary=f"Create draft group '{clean_name}' and switch to it.",
+            details=[f"Group name: {clean_name}", "Starts as an editable draft group."],
+            payload={"name": clean_name},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="create_group",
+            title="Create Supplier Group",
+            summary=f"Prepared confirmation card to create '{clean_name}'.",
+            started=started,
+        )
+        return res
+
+    def rename_group(name: str) -> dict[str, Any]:
+        """Queue a Yes/No confirmation card to rename the active draft group (refuses if APPROVED)."""
+        started = time.perf_counter()
+        batch, _ = _resolve_batch_and_plots()
+        if batch is None:
+            return {"ok": False, "message": "No active group loaded."}
+        if batch.get("status") == "APPROVED":
+            _record_agent_step(
+                run_ctx,
+                tool="rename_group",
+                title="Rename Supplier Group",
+                summary="Refused: group is APPROVED and locked.",
+                started=started,
+                status="blocked",
+            )
+            return {"ok": False, "locked": True, "message": "This group is APPROVED and locked."}
+
+        clean_name = redact_pii_in_text(" ".join((name or "").split())).strip()[:140]
+        if not clean_name:
+            return {"ok": False, "message": "Provide a new group name."}
+        old_name = str(batch.get("label") or "Current group")
+        res = _stage_card(
+            action_type="rename_group",
+            title="Rename supplier group?",
+            summary=f"Rename '{old_name}' to '{clean_name}'.",
+            details=[f"Current name: {old_name}", f"New name: {clean_name}"],
+            batch_id=str(batch.get("batch_id") or ""),
+            payload={"name": clean_name, "batch_id": str(batch.get("batch_id") or "")},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="rename_group",
+            title="Rename Supplier Group",
+            summary=f"Prepared confirmation card to rename '{old_name}' to '{clean_name}'.",
+            started=started,
+        )
+        return res
+
+    def add_plot(
+        owner: str,
+        area_ha: float,
+        tier: int = 2,
+        permit: str | None = None,
+        plot_ref: str | None = None,
+        district: str | None = None,
+        gn_division: str | None = None,
+    ) -> dict[str, Any]:
+        """Queue Yes/No confirmation to add a plot using verified device/map/EXIF GPS (captures GPS if absent)."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None:
+            return {"ok": False, "message": "No active group loaded. Create a group first."}
+        if batch.get("status") == "APPROVED":
+            _record_agent_step(
+                run_ctx,
+                tool="add_plot",
+                title="Add Plot to Group",
+                summary="Refused: group is APPROVED and locked.",
+                started=started,
+                status="blocked",
+            )
+            return {"ok": False, "locked": True, "message": "This group is APPROVED and locked."}
+        total_batch_plots = (
+            service._repo.list_plots(tenant_uid, str(batch.get("batch_id") or ""))
+            if tenant_uid
+            else plots
+        )
+        if len(total_batch_plots) >= 50:
+            return {"ok": False, "message": "Group already has 50 plots, the Phase 1 limit."}
+
+        area_val = float(area_ha or 0.0)
+        if area_val < 0.1:
+            return {"ok": False, "message": "Plot area must be at least 0.10 ha."}
+
+        resolved_geom: dict[str, Any] | None = None
+        if isinstance(run_ctx.screen_context.get("geometry"), dict):
+            resolved_geom = run_ctx.screen_context["geometry"]
+        elif run_ctx.proposed_pin is not None:
+            resolved_geom = {
+                "type": "Point",
+                "coordinates": [
+                    round(float(run_ctx.proposed_pin.lon), 6),
+                    round(float(run_ctx.proposed_pin.lat), 6),
+                ],
+            }
+        else:
+            explicit_coords = extract_explicit_coords_from_text(run_ctx.message or "")
+            if explicit_coords is not None:
+                resolved_geom = {
+                    "type": "Point",
+                    "coordinates": [
+                        round(float(explicit_coords["lon"]), 6),
+                        round(float(explicit_coords["lat"]), 6),
+                    ],
+                }
+
+        if resolved_geom is None:
+            action_id = _queue_action(
+                run_ctx,
+                action_type="CAPTURE_GPS",
+                payload={"accuracy_needed_m": 20},
+                await_client_result=True,
+            )
+            _record_agent_step(
+                run_ctx,
+                tool="add_plot",
+                title="Capture Device GPS for Plot",
+                summary="Requested device GPS coordinates before confirming new plot.",
+                started=started,
+            )
+            return {
+                "status": "awaiting_client_gps",
+                "action_id": action_id,
+                "instruction": (
+                    "Client GPS capture has been queued. Stop calling tools now and wait for "
+                    "action_results with lat and lon, then call add_plot again."
+                ),
+            }
+
+        if area_val > 4.0 and resolved_geom.get("type") == "Point":
+            return {
+                "ok": False,
+                "requires_polygon": True,
+                "message": "Plots over 4.00 ha require a closed polygon boundary rather than a single pin.",
+            }
+
+        geom_check = validate_traces_geometry(
+            resolved_geom,
+            declared_area_ha=area_val,
+            auto_repair=True,
+            rule_pack=service._rule_pack,
+        )
+        if not geom_check.valid or geom_check.normalized_geometry is None:
+            return {
+                "ok": False,
+                "message": "; ".join(e.message for e in geom_check.errors) or "Invalid plot coordinates.",
+            }
+
+        clean_owner = redact_pii_in_text(" ".join((owner or "").split())).strip() or "Unnamed grower"
+        clean_permit = redact_pii_in_text(permit.strip()) if permit and permit.strip() else None
+        clean_ref = redact_pii_in_text(plot_ref.strip()) if plot_ref and plot_ref.strip() else None
+        safe_tier = tier if tier in (1, 2, 3) else 2
+        feature = {
+            "type": "Feature",
+            "properties": redact_pii(
+                {
+                    "plot_ref": clean_ref,
+                    "owner_name": clean_owner,
+                    "declared_area_ha": round(area_val, 4),
+                    "legality_tier": safe_tier,
+                    "permit_code": clean_permit,
+                    "deed_district": district.strip() if district and district.strip() else None,
+                    "deed_gn": gn_division.strip() if gn_division and gn_division.strip() else None,
+                    "country_iso": "LK",
+                }
+            ),
+            "geometry": geom_check.normalized_geometry,
+        }
+        bid = str(batch.get("batch_id") or "")
+        res = _stage_card(
+            action_type="add_plot",
+            title="Add plot to group?",
+            summary=f"Add {clean_ref or 'new plot'} ({area_val:.2f} ha, owner {clean_owner}) to {batch.get('label')}.",
+            details=[
+                f"Area: {area_val:.2f} ha | Tier {safe_tier}",
+                f"Permit: {clean_permit or 'Not provided'}",
+            ],
+            batch_id=bid,
+            payload={"batch_id": bid, "feature": feature},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="add_plot",
+            title="Add Plot to Group",
+            summary=f"Prepared confirmation card to add plot ({area_val:.2f} ha).",
+            started=started,
+        )
+        return res
+
+    def remove_plot(plot_ref_or_name: str, reason: str = "Removed via assistant") -> dict[str, Any]:
+        """Queue a Yes/No confirmation card to remove a plot from a draft group (refuses if APPROVED)."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None or not plots:
+            return {"ok": False, "message": "No active plots in this group."}
+        if batch.get("status") == "APPROVED":
+            _record_agent_step(
+                run_ctx,
+                tool="remove_plot",
+                title="Remove Plot from Group",
+                summary="Refused: group is APPROVED and locked.",
+                started=started,
+                status="blocked",
+            )
+            return {"ok": False, "locked": True, "message": "Refused: this group is APPROVED and locked."}
+
+        found = fuzzy_find_plot(plots, plot_ref_or_name)
+        if found is None:
+            return {"ok": False, "found": False, "query": plot_ref_or_name}
+
+        pref = str(found.get("plot_ref") or found.get("plot_id") or plot_ref_or_name)
+        pid = str(found.get("plot_id") or "")
+        bid = str(batch.get("batch_id") or "")
+        clean_reason = redact_pii_in_text(" ".join((reason or "Removed via assistant").split())).strip()
+        res = _stage_card(
+            action_type="remove_plot",
+            title=f"Remove {pref} from shipment?",
+            summary=f"Remove plot {pref} ({found.get('area_ha', 0):.2f} ha) from '{batch.get('label')}'.",
+            details=[f"Reason: {clean_reason}", f"Current status: {effective_plot_verdict(found)}"],
+            destructive=True,
+            batch_id=bid,
+            payload={"batch_id": bid, "plot_id": pid, "plot_ref": pref, "reason": clean_reason},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="remove_plot",
+            title="Remove Plot from Group",
+            summary=f"Prepared confirmation card to remove {pref}.",
+            started=started,
+        )
+        return res
+
+    def delete_group() -> dict[str, Any]:
+        """Queue a destructive Yes/No confirmation card to delete the active draft group (refuses if APPROVED)."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None:
+            return {"ok": False, "message": "No active group loaded."}
+        if batch.get("status") == "APPROVED":
+            _record_agent_step(
+                run_ctx,
+                tool="delete_group",
+                title="Delete Draft Group",
+                summary="Refused: group is APPROVED and locked.",
+                started=started,
+                status="blocked",
+            )
+            return {"ok": False, "locked": True, "message": "Refused: APPROVED groups cannot be deleted."}
+
+        bid = str(batch.get("batch_id") or "")
+        label = str(batch.get("label") or "Draft group")
+        res = _stage_card(
+            action_type="delete_group",
+            title=f"Delete draft group '{label}'?",
+            summary=f"Permanently delete draft group '{label}' and its {len(plots)} plot(s).",
+            details=["Approved groups in your workspace are never affected.", "This cannot be undone."],
+            destructive=True,
+            batch_id=bid,
+            payload={"batch_id": bid, "group_label": label},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="delete_group",
+            title="Delete Draft Group",
+            summary=f"Prepared destructive confirmation card for '{label}'.",
+            started=started,
+        )
+        return res
+
+    def reset_workspace() -> dict[str, Any]:
+        """Queue a destructive Yes/No confirmation card to clear draft/demo groups while preserving APPROVED groups."""
+        started = time.perf_counter()
+        if not tenant_uid:
+            return {"ok": False, "message": "Sign in required."}
+        all_batches = service._repo.list_batches(tenant_uid, limit=100, offset=0)
+        draft_count = sum(1 for b in all_batches if b.get("status") != "APPROVED")
+        approved_count = sum(1 for b in all_batches if b.get("status") == "APPROVED")
+        if draft_count == 0:
+            return {
+                "ok": False,
+                "draft_count": 0,
+                "approved_count": approved_count,
+                "message": (
+                    f"No draft or sample groups to clear. {approved_count} approved group(s) stay locked."
+                ),
+            }
+
+        res = _stage_card(
+            action_type="reset_workspace",
+            title="Clear draft and sample groups?",
+            summary=f"Delete {draft_count} draft/sample group(s). {approved_count} approved group(s) will stay locked.",
+            details=[
+                f"Draft/sample groups removed: {draft_count}",
+                f"Approved groups preserved: {approved_count}",
+            ],
+            destructive=True,
+            payload={"draft_count": draft_count, "approved_count": approved_count},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="reset_workspace",
+            title="Reset Draft Workspace",
+            summary=f"Prepared confirmation card to clear {draft_count} draft group(s).",
+            started=started,
+        )
+        return res
+
+    def import_plots_from_files(target: str = "current", name: str | None = None) -> dict[str, Any]:
+        """Deterministically parse attached CSV/GeoJSON/KML files (never via LLM) and queue Yes/No import preview."""
+        from app.services.atlas_agent import AtlasImportPreview
+
+        started = time.perf_counter()
+        structured = [
+            (att.filename, att.data_bytes)
+            for att in run_ctx.attachments
+            if att.kind == "structured" and att.data_bytes
+        ]
+        if not structured:
+            return {
+                "ok": False,
+                "message": "No CSV, GeoJSON, or KML file is attached. Attach one using the paperclip or drop it here.",
+            }
+
+        norm_target: Literal["current", "new"] = "new" if str(target or "").strip().lower() == "new" else "current"
+        batch, existing_plots = _resolve_batch_and_plots()
+        if norm_target == "current":
+            if batch is None:
+                norm_target = "new"
+            elif batch.get("status") == "APPROVED":
+                _record_agent_step(
+                    run_ctx,
+                    tool="import_plots_from_files",
+                    title="Parse Attached Plot Files",
+                    summary="Refused adding to APPROVED group; ask to import into a new group.",
+                    started=started,
+                    status="blocked",
+                )
+                return {
+                    "ok": False,
+                    "locked": True,
+                    "message": "Current group is APPROVED and locked. Import into a new group instead.",
+                }
+
+        all_batch_plots = (
+            service._repo.list_plots(tenant_uid, str(batch.get("batch_id") or ""))
+            if (norm_target == "current" and batch and tenant_uid)
+            else existing_plots
+        )
+        remaining_cap = 50 if norm_target == "new" else max(0, 50 - len(all_batch_plots))
+        if norm_target == "current" and remaining_cap <= 0:
+            _record_agent_step(
+                run_ctx,
+                tool="import_plots_from_files",
+                title="Parse Attached Plot Files",
+                summary="Group already has 50 plots; ask to import into a new group.",
+                started=started,
+                status="warning",
+            )
+            return {
+                "ok": False,
+                "message": "This group already has 50 plots, the Phase 1 limit. Import into a new group instead.",
+            }
+        parsed = parse_structured_plot_files(
+            structured,
+            max_plots=remaining_cap,
+            rule_pack=service._rule_pack,
+        )
+        group_label = (
+            redact_pii_in_text(" ".join((name or "").split())).strip()[:140]
+            or (
+                structured[0][0].rsplit(".", 1)[0]
+                if norm_target == "new"
+                else str((batch or {}).get("label") or "Current group")
+            )
+        )
+        preview = AtlasImportPreview(
+            target=norm_target,
+            group_name=group_label,
+            valid_count=parsed.valid_count,
+            rejected_count=parsed.rejected_count,
+            rejected_rows=[r.model_dump(mode="json") for r in parsed.rejected_rows],
+            file_summaries=parsed.file_summaries,
+            sample_plots=parsed.sample_plots,
+            bounds=parsed.bounds,
+            truncated_to_max=parsed.truncated_to_max,
+        )
+        run_ctx.import_preview = preview
+
+        for att in run_ctx.attachments:
+            if att.kind == "structured":
+                att.wipe()
+
+        if parsed.valid_count == 0:
+            _record_agent_step(
+                run_ctx,
+                tool="import_plots_from_files",
+                title="Parse Attached Plot Files",
+                summary=f"0 valid plots found ({parsed.rejected_count} rejected).",
+                started=started,
+                status="warning",
+            )
+            return {
+                "ok": False,
+                "valid_count": 0,
+                "rejected_count": parsed.rejected_count,
+                "rejected_rows": preview.rejected_rows,
+            }
+
+        bid = str(batch.get("batch_id") or "") if (norm_target == "current" and batch) else None
+        details = [
+            f"Target: {'New group ' + group_label if norm_target == 'new' else group_label}",
+            f"Valid plots ready: {parsed.valid_count}",
+        ]
+        if parsed.rejected_count > 0:
+            details.append(f"Rejected rows skipped: {parsed.rejected_count}")
+
+        stage_res = _stage_card(
+            action_type="import_plots_from_files",
+            title=f"Import {parsed.valid_count} plot(s)?",
+            summary=(
+                f"Create '{group_label}' and check {parsed.valid_count} valid plot(s)"
+                if norm_target == "new"
+                else f"Add and check {parsed.valid_count} valid plot(s) in '{group_label}'"
+            )
+            + (f" ({parsed.rejected_count} rejected row(s) shown in preview)." if parsed.rejected_count else "."),
+            details=details,
+            batch_id=bid,
+            payload={
+                "target": norm_target,
+                "group_name": group_label,
+                "batch_id": bid,
+                "valid_count": parsed.valid_count,
+                "rejected_count": parsed.rejected_count,
+            },
+            staged_data={"plots_geojson": parsed.plots_geojson},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="import_plots_from_files",
+            title="Parse Attached Plot Files",
+            summary=f"Parsed {parsed.valid_count} valid and {parsed.rejected_count} rejected plot row(s).",
+            started=started,
+            status="warning" if parsed.rejected_count > 0 else "ok",
+        )
+        return {
+            **stage_res,
+            "target": norm_target,
+            "group_name": group_label,
+            "valid_count": parsed.valid_count,
+            "rejected_count": parsed.rejected_count,
+            "rejected_rows": preview.rejected_rows[:10],
+        }
+
+    def draft_plots_from_list(source_note: str = "Extracted from attached supplier list") -> dict[str, Any]:
+        """Open a pre-filled Add/Upload review draft from an extracted supplier list without saving anything."""
+        from app.services.atlas_agent import AtlasDraftPlotsReview
+
+        started = time.perf_counter()
+        rows = (
+            list(run_ctx.attachment_readings.supplier_list_rows)
+            if run_ctx.attachment_readings is not None
+            else []
+        )
+        if not rows:
+            return {
+                "ok": False,
+                "saved": False,
+                "message": "No supplier list rows were extracted yet. Call read_attachments() first.",
+            }
+
+        safe_rows: list[dict[str, Any]] = []
+        for idx, row in enumerate(rows[:50]):
+            lat_v = row.get("lat")
+            lon_v = row.get("lon")
+            if lat_v is None or lon_v is None:
+                continue
+            try:
+                lat_f = round(float(lat_v), 6)
+                lon_f = round(float(lon_v), 6)
+                area_f = round(max(0.01, float(row.get("area_ha") or 1.0)), 4)
+            except (TypeError, ValueError):
+                continue
+            if not (-90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0) or (lat_f == 0.0 and lon_f == 0.0):
+                continue
+            safe_rows.append(
+                redact_pii(
+                    {
+                        "plot_ref": row.get("plot_ref") or f"LIST-{idx + 1:03d}",
+                        "owner_name": row.get("owner_name") or "Unnamed grower",
+                        "lat": lat_f,
+                        "lon": lon_f,
+                        "area_ha": area_f,
+                        "district": row.get("district"),
+                        "gn_division": row.get("gn_division"),
+                        "permit_code": row.get("permit_code"),
+                        "legality_tier": row.get("legality_tier") or 2,
+                        "confidence": row.get("confidence", 0.75),
+                    }
+                )
+            )
+
+        review = AtlasDraftPlotsReview(
+            saved=False,
+            source_note=redact_pii_in_text(source_note),
+            plot_count=len(safe_rows),
+            plots=safe_rows,
+        )
+        run_ctx.draft_plots_review = review
+        _queue_action(
+            run_ctx,
+            action_type="OPEN_DRAFT_PLOTS_REVIEW",
+            payload=review.model_dump(mode="json"),
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="draft_plots_from_list",
+            title="Prepare Draft Plots for Review",
+            summary=f"Opened pre-filled review screen with {len(safe_rows)} draft plot(s); nothing saved.",
+            started=started,
+        )
+        return {
+            "ok": True,
+            "saved": False,
+            "plot_count": len(safe_rows),
+            "plots": safe_rows[:10],
+        }
+
     return [
         get_group_overview,
         find_plots,
@@ -1062,6 +1789,15 @@ def _build_watch_tools(
         switch_group,
         load_sample,
         print_audit_report,
+        create_group,
+        rename_group,
+        add_plot,
+        remove_plot,
+        delete_group,
+        reset_workspace,
+        import_plots_from_files,
+        read_attachments_fn,
+        draft_plots_from_list,
     ]
 
 
@@ -1070,6 +1806,7 @@ def _build_check_tools(
     service: AtlasAgentService,
     run_ctx: _AtlasRunContext,
     search_eudr_rules_fn: Callable[..., Any],
+    read_attachments_fn: Callable[..., Any],
 ) -> list[Callable[..., Any]]:
     def get_form_state() -> dict[str, Any]:
         """Inspect live Plot Check form fields, wizard step, geometry status, and missing slots."""
@@ -1197,6 +1934,7 @@ def _build_check_tools(
         gn_division: str | None = None,
         permit_number: str | None = None,
         rdd_reference_id: str | None = None,
+        low_confidence_fields: list[str] | None = None,
     ) -> dict[str, Any]:
         """Fill Plot Check paper and extent fields (converts A-R-P to hectares deterministically and masks PII)."""
         started = time.perf_counter()
@@ -1256,12 +1994,21 @@ def _build_check_tools(
                 run_ctx.screen_context[k] = v
 
         badge_text = f"Filled by {service._settings.assistant_name}. Please check."
+        safe_low_conf = [
+            str(f)
+            for f in (
+                low_confidence_fields
+                if low_confidence_fields is not None
+                else (list(run_ctx.intake.low_confidence_fields) if run_ctx.intake else [])
+            )
+            if str(f) in safe_fields
+        ]
         _queue_action(
             run_ctx,
             action_type="FILL_FORM",
             payload={
                 "fields": safe_fields,
-                "low_confidence_fields": [],
+                "low_confidence_fields": safe_low_conf,
                 "badge_text": badge_text,
             },
         )
@@ -1331,9 +2078,40 @@ def _build_check_tools(
             ),
         }
 
+    def start_boundary_walk(reason: str = "over_4ha") -> dict[str, Any]:
+        """Start guided GPS boundary walk mode on Plot Check (for >4 ha plots or when asked to walk corners)."""
+        started = time.perf_counter()
+        _queue_action(
+            run_ctx,
+            action_type="START_GPS_WALK",
+            payload={"min_corners": 3, "reason": str(reason or "over_4ha")},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="start_boundary_walk",
+            title="Start GPS Boundary Walk",
+            summary="Started guided GPS boundary walk mode on the map.",
+            started=started,
+        )
+        return {"started": True, "min_corners": 3, "reason": reason}
+
     async def run_plot_audit() -> dict[str, Any]:
         """Run the deterministic 3-level Plot Check audit on existing user-supplied map geometry."""
         started = time.perf_counter()
+        if run_ctx.proposed_pin is not None and not run_ctx.proposed_pin.confirmed:
+            _record_agent_step(
+                run_ctx,
+                tool="run_plot_audit",
+                title="Await Pin Confirmation",
+                summary="Waiting for user to confirm the proposed photo pin before checking.",
+                started=started,
+                status="warning",
+            )
+            return {
+                "ok": False,
+                "needs_pin_confirmation": True,
+                "message": "Ask the user to confirm the proposed photo pin before running the check.",
+            }
         await service._tool_run_plot_audit(run_ctx)
         audit_res = run_ctx.audit_result
         if audit_res is None:
@@ -1517,6 +2295,8 @@ def _build_check_tools(
         fill_plot_form,
         go_to_step,
         use_device_location,
+        start_boundary_walk,
+        read_attachments_fn,
         run_plot_audit,
         show_fix_card,
         save_for_later,
