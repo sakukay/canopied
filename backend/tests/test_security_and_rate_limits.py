@@ -185,6 +185,8 @@ def test_cross_tenant_isolation_and_signoff_enforcement() -> None:
         # 1. Unauthenticated caller receives 401 on every workspace route
         for method, path in [
             ("GET", "/api/v1/workspace/me"),
+            ("GET", "/api/v1/workspace/profile"),
+            ("PATCH", "/api/v1/workspace/profile"),
             ("POST", "/api/v1/workspace/bootstrap"),
             ("GET", "/api/v1/workspace/batches"),
             ("GET", f"/api/v1/workspace/batches/{bid}"),
@@ -857,3 +859,89 @@ def test_cross_tenant_and_unauth_isolation_on_group_crud_and_append() -> None:
         fetched = client.get(f"/api/v1/workspace/batches/{bid}", headers=tenant_a)
         assert fetched.status_code == 200
         assert fetched.json()["label"] == "Tenant A Group"
+
+
+def test_workspace_profile_get_patch_validation_pii_and_tenant_isolation() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings()
+    app = create_app(settings=settings, repo=repo, kb_store=KnowledgeBaseStore(KB_DB_PATH))
+
+    tenant_a = {"Authorization": "Bearer test-uid:prof_tenant_a"}
+    tenant_b = {"Authorization": "Bearer test-uid:prof_tenant_b"}
+
+    b_approved = repo.create_batch(
+        "prof_tenant_a",
+        {"label": "Approved Batch", "idempotency_key": "prof-a-1"},
+    )
+    repo.approve_batch("prof_tenant_a", b_approved["batch_id"], "Officer", "sha256-test")
+    repo.create_batch(
+        "prof_tenant_a",
+        {"label": "Active Draft", "idempotency_key": "prof-a-2"},
+    )
+    repo.record_annual_ledger("prof_tenant_a", 2026, "KL-1", 1200.0, 1.0, b_approved["batch_id"])
+
+    with TestClient(app) as client:
+        # Initial GET initializes workspace and returns summary counts
+        get_a = client.get("/api/v1/workspace/profile", headers=tenant_a)
+        assert get_a.status_code == 200
+        data_a = get_a.json()
+        assert data_a["workspace"]["tenant_uid"] == "prof_tenant_a"
+        assert data_a["workspace"]["org_name"] == "Workspace"
+        assert data_a["workspace"]["org_type"] == "exporter"
+        assert data_a["summary"]["total_groups"] == 2
+        assert data_a["summary"]["active_groups"] == 1
+        assert data_a["summary"]["approved_groups"] == 1
+
+        # Reject invalid payloads: empty update, blank name, bad org_type, privilege escalation
+        assert client.patch("/api/v1/workspace/profile", headers=tenant_a, json={}).status_code == 422
+        assert client.patch("/api/v1/workspace/profile", headers=tenant_a, json={"org_name": "   "}).status_code == 422
+        assert (
+            client.patch(
+                "/api/v1/workspace/profile",
+                headers=tenant_a,
+                json={"org_type": "invalid"},
+            ).status_code
+            == 422
+        )
+        assert client.patch(
+            "/api/v1/workspace/profile",
+            headers=tenant_a,
+            json={"org_name": "X", "role": "super_admin"},
+        ).status_code == 422
+        assert client.patch(
+            "/api/v1/workspace/profile",
+            headers=tenant_a,
+            json={"org_name": "X", "tenant_uid": "prof_tenant_b"},
+        ).status_code == 422
+
+        # Valid PATCH persists and masks NIC/phone PII
+        patch_a = client.patch(
+            "/api/v1/workspace/profile",
+            headers=tenant_a,
+            json={"org_name": "Ceylon Rubber Co 0771234567", "org_type": "auditor"},
+        )
+        assert patch_a.status_code == 200
+        patched_ws = patch_a.json()["workspace"]
+        assert patched_ws["org_type"] == "auditor"
+        assert "0771234567" not in patched_ws["org_name"]
+        assert not contains_unmasked_pii(patched_ws["org_name"])
+
+        # Subsequent GET reflects persisted update
+        get_a2 = client.get("/api/v1/workspace/profile", headers=tenant_a)
+        assert get_a2.status_code == 200
+        assert get_a2.json()["workspace"]["org_type"] == "auditor"
+        assert get_a2.json()["workspace"]["org_name"] == patched_ws["org_name"]
+
+        # Tenant B update never affects Tenant A
+        patch_b = client.patch(
+            "/api/v1/workspace/profile",
+            headers=tenant_b,
+            json={"org_name": "Forest Watch NGO", "org_type": "ngo"},
+        )
+        assert patch_b.status_code == 200
+        assert patch_b.json()["workspace"]["tenant_uid"] == "prof_tenant_b"
+        assert patch_b.json()["summary"]["total_groups"] == 0
+
+        get_a_after_b = client.get("/api/v1/workspace/profile", headers=tenant_a)
+        assert get_a_after_b.json()["workspace"]["org_name"] == patched_ws["org_name"]
+        assert get_a_after_b.json()["workspace"]["org_type"] == "auditor"

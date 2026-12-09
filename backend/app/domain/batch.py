@@ -623,6 +623,9 @@ def build_watchdog_sweep(
                 "plot_id": plot.get("plot_id"),
                 "plot_ref": plot_ref,
                 "severity": severity,
+                "is_buffer_monitoring": bool(
+                    verdict == "GREEN" and not wdpa_overlap and loss_ha <= 0 and within_buffer
+                ),
                 "district": district,
                 "gn_division": gn_division,
                 "wdpa_overlap": wdpa_overlap,

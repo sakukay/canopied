@@ -8,6 +8,7 @@ import type { GeoJsonGeometry, ReserveFeatureCollection } from "@/lib/api";
 import {
   buildPointGeometry,
   buildPolygonGeometry,
+  computePaddedPixelOffset,
   estimatePolygonAreaHa,
   roundCoord6,
 } from "@/lib/geo";
@@ -73,9 +74,15 @@ function getSmartPadding(): {
     return { paddingTopLeft: [540, 80], paddingBottomRight: [90, 80] };
   }
   if (window.innerWidth <= 760) {
+    const wzEl = document.querySelector(".wz");
+    const sheetHeight = wzEl
+      ? Math.round(wzEl.getBoundingClientRect().height) || Math.round(window.innerHeight * 0.58)
+      : Math.round(window.innerHeight * 0.58);
+    const maxBottomPad = Math.max(80, window.innerHeight - 68 - 120);
+    const bottomPad = Math.min(sheetHeight + 24, maxBottomPad);
     return {
-      paddingTopLeft: [24, 72],
-      paddingBottomRight: [24, Math.round(window.innerHeight * 0.56)],
+      paddingTopLeft: [24, 68],
+      paddingBottomRight: [24, bottomPad],
     };
   }
   const railWide = document.body.classList.contains("rail-wide");
@@ -85,6 +92,26 @@ function getSmartPadding(): {
     paddingTopLeft: [Math.min(leftOffset, Math.round(window.innerWidth * 0.58)), 80],
     paddingBottomRight: [88, 80],
   };
+}
+
+function flyToPaddedLatLon(
+  map: L.Map,
+  lat: number,
+  lon: number,
+  zoom: number,
+): void {
+  const pad = getSmartPadding();
+  const { dx, dy } = computePaddedPixelOffset(
+    pad.paddingTopLeft,
+    pad.paddingBottomRight,
+  );
+  const projected = map.project([lat, lon], zoom);
+  const offsetCenter = map.unproject(projected.add(L.point(dx, dy)), zoom);
+  if (prefersReducedMotion()) {
+    map.setView(offsetCenter, zoom, { animate: false });
+  } else {
+    map.flyTo(offsetCenter, zoom, { duration: 0.7 });
+  }
 }
 
 function createPrototypePinIcon(): L.DivIcon {
@@ -286,7 +313,8 @@ export default function PlotMap({
       const padding = getSmartPadding();
       const dur = prefersReducedMotion() ? 0 : 0.7;
       if (bounds.getNorthEast().equals(bounds.getSouthWest())) {
-        map.flyTo(bounds.getCenter(), 15, { duration: dur });
+        const center = bounds.getCenter();
+        flyToPaddedLatLon(map, center.lat, center.lng, 15);
       } else {
         map.flyToBounds(bounds.pad(0.8), {
           duration: dur,
@@ -462,9 +490,7 @@ export default function PlotMap({
     if (!map || !focusTarget) return;
     if (focusTarget.seq === lastFocusSeqRef.current) return;
     lastFocusSeqRef.current = focusTarget.seq;
-    map.flyTo([focusTarget.lat, focusTarget.lon], focusTarget.zoom ?? 15, {
-      duration: prefersReducedMotion() ? 0 : 0.7,
-    });
+    flyToPaddedLatLon(map, focusTarget.lat, focusTarget.lon, focusTarget.zoom ?? 15);
   }, [focusTarget]);
 
   useEffect(() => {

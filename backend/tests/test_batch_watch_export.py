@@ -321,6 +321,7 @@ def test_integrity_watchdog_photo_inspection_and_cumulative_ledger_flow() -> Non
         assert sweep_data["total_alerts"] >= 2
         assert sweep_data["alerts"][0]["plot_ref"] == "RT-SINH-03"
         assert sweep_data["alerts"][0]["severity"] == "RED"
+        assert sweep_data["alerts"][0]["is_buffer_monitoring"] is False
         assert sweep_data["alerts"][0]["wa_me_url"].startswith("https://wa.me/?text=")
         card_json = json.dumps(sweep_data["alerts"][0]["anonymized_incident_card"])
         assert "Jayawardena" not in card_json

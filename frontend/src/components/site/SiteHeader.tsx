@@ -21,7 +21,7 @@ import { useToast } from "@/components/kit/ToastProvider";
 import { subscribeAuthState } from "@/lib/firebaseAuth";
 import { interpolate } from "@/lib/i18n";
 
-export type SitePageId = "home" | "how" | "accuracy" | "contact" | "privacy";
+export type SitePageId = "home" | "how" | "accuracy" | "contact" | "privacy" | "profile";
 
 interface SiteHeaderProps {
   activePage: SitePageId;

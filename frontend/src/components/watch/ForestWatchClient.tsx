@@ -46,6 +46,7 @@ import {
   Trash,
   TreeEvergreen,
   UploadSimple,
+  UserCircle,
   WarningCircle,
   WarningOctagon,
   WhatsappLogo,
@@ -64,6 +65,7 @@ import { SegmentedControl } from "@/components/kit/SegmentedControl";
 import { StatusBanner } from "@/components/kit/StatusBanner";
 import { useToast } from "@/components/kit/ToastProvider";
 import { BottomSheetHandle, useBottomSheet } from "@/components/kit/useBottomSheet";
+import { ProfileOrganisationCard } from "@/components/profile/ProfileOrganisationCard";
 import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
 import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
 import {
@@ -112,6 +114,7 @@ import {
   type WatchdogAlertItem,
   type WorkspaceOrgType,
   type WorkspaceProfile,
+  type WorkspaceProfileSummary,
 } from "@/lib/api";
 import {
   buildSampleBatchAuditRequest,
@@ -367,6 +370,8 @@ export default function ForestWatchClient() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [summaryOpen, setSummaryOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [profileSummary, setProfileSummary] = useState<WorkspaceProfileSummary | null>(null);
   const [dialogBusy, setDialogBusy] = useState(false);
 
   const [addWay, setAddWay] = useState<"gps" | "pin" | "draw" | "file">("pin");
@@ -703,32 +708,79 @@ export default function ForestWatchClient() {
   const displayedAlerts = useMemo<WatchdogAlertItem[]>(() => {
     if (watchdogAlerts !== null) return watchdogAlerts;
     if (!batch) return [];
-    return deriveWatchdogAlerts(batch.plots).map((a) => ({
-      alert_id: a.id,
-      batch_id: batch.id,
-      batch_label: batch.batchLabel,
-      plot_id: a.id.replace(/^alert-/, ""),
-      plot_ref: a.plotRef,
-      severity: a.severity,
-      district: a.district,
-      gn_division: a.gnDivision,
-      wdpa_overlap: a.severity === "RED",
-      nearest_reserve_name: a.nearestReserveName,
-      nearest_reserve_km: a.nearestReserveKm,
-      post_2020_loss_ha: a.post2020LossHa,
-      loss_year: null,
-      summary: a.summary,
-      wa_me_url: `https://wa.me/?text=${encodeURIComponent(
-        `Forest Watch Alert (${a.severity}): ${a.summary} No farmer personal data included.`,
-      )}`,
-      anonymized_incident_card: {
+    return deriveWatchdogAlerts(batch.plots).map((a) => {
+      const plotId = a.id.replace(/^alert-/, "");
+      const targetPlot = batch.plots.find((p) => p.id === plotId || p.plotRef === a.plotRef);
+      const isGreenBuffer =
+        a.severity !== "RED" &&
+        a.post2020LossHa <= 0 &&
+        Boolean(targetPlot && !targetPlot.wdpaOverlap && effectiveVerdict(targetPlot) === "GREEN");
+      return {
         alert_id: a.id,
+        batch_id: batch.id,
+        batch_label: batch.batchLabel,
+        plot_id: plotId,
+        plot_ref: a.plotRef,
         severity: a.severity,
+        is_buffer_monitoring: isGreenBuffer,
         district: a.district,
         gn_division: a.gnDivision,
-      },
-    }));
+        wdpa_overlap: a.severity === "RED",
+        nearest_reserve_name: a.nearestReserveName,
+        nearest_reserve_km: a.nearestReserveKm,
+        post_2020_loss_ha: a.post2020LossHa,
+        loss_year: null,
+        summary: a.summary,
+        wa_me_url: `https://wa.me/?text=${encodeURIComponent(
+          `Forest Watch Alert (${a.severity}): ${a.summary} No farmer personal data included.`,
+        )}`,
+        anonymized_incident_card: {
+          alert_id: a.id,
+          severity: a.severity,
+          district: a.district,
+          gn_division: a.gnDivision,
+        },
+      };
+    });
   }, [batch, watchdogAlerts]);
+
+  const computedProfileSummary = useMemo<WorkspaceProfileSummary>(() => {
+    if (profileSummary) return profileSummary;
+    const approved = workspaceBatches.filter((b) => b.status === "APPROVED").length;
+    const active = Math.max(0, workspaceBatches.length - approved);
+    const totalDryKg = ledgerEntries.reduce(
+      (acc, entry) => acc + (Number(entry.total_approved_dry_kg) || 0),
+      0,
+    );
+    return {
+      total_groups: workspaceBatches.length,
+      active_groups: active,
+      approved_groups: approved,
+      ledger_year: ledgerYear,
+      ledger_plot_count: ledgerEntries.length,
+      ledger_total_approved_dry_kg: Math.round(totalDryKg * 100) / 100,
+    };
+  }, [ledgerEntries, ledgerYear, profileSummary, workspaceBatches]);
+
+  const alertsHeaderVariant = useMemo<"block" | "review" | "default">(() => {
+    let hasAmberBlocker = false;
+    for (const alert of displayedAlerts) {
+      if (alert.severity === "RED") return "block";
+      const targetPlot = activePlots.find(
+        (p) => p.id === alert.plot_id || p.plotRef === alert.plot_ref,
+      );
+      const isBufferMonitoring =
+        !alert.wdpa_overlap &&
+        (Boolean(alert.is_buffer_monitoring) ||
+          (targetPlot
+            ? effectiveVerdict(targetPlot) === "GREEN"
+            : alert.post_2020_loss_ha <= 0 &&
+              alert.nearest_reserve_km !== null &&
+              alert.nearest_reserve_km <= 3.0));
+      if (!isBufferMonitoring) hasAmberBlocker = true;
+    }
+    return hasAmberBlocker ? "review" : "default";
+  }, [activePlots, displayedAlerts]);
 
   const flaggedCount = useMemo(
     () => activePlots.filter((p) => effectiveVerdict(p) !== "GREEN").length,
@@ -1590,6 +1642,7 @@ export default function ForestWatchClient() {
           org: workspaceProfile?.org_type || "exporter",
           email: authUser.email || "",
         }}
+        onOpenProfile={() => setProfileOpen(true)}
         onSignOut={() => void signOutUser()}
         hideMobileTools
       />
@@ -1658,6 +1711,22 @@ export default function ForestWatchClient() {
             <span id="btitle">{batch?.batchLabel || "No group selected"}</span>
             <CaretDown size={16} weight="regular" className="bname-caret" aria-hidden="true" />
           </button>
+
+          {batch && !isLocked ? (
+            <button
+              type="button"
+              id="renameGroupInline"
+              className="icon-btn sm gl rename-btn"
+              aria-label={wm.renameGroupTitle}
+              title={wm.renameGroupTitle}
+              onClick={() => {
+                setRenameInput(batch.batchLabel);
+                setRenameOpen(true);
+              }}
+            >
+              <PencilSimple size={15} weight="light" aria-hidden="true" />
+            </button>
+          ) : null}
 
           <button
             ref={moreBtnWorkRef}
@@ -1758,9 +1827,10 @@ export default function ForestWatchClient() {
         <div className="mh">Your groups</div>
         {groupSwitcherList.map((item) => {
           const active = item.batch_id === batch?.id;
-          return (
+          const canRenameItem = active && item.status !== "APPROVED";
+          const switchButton = (
             <button
-              key={item.batch_id}
+              key={canRenameItem ? undefined : item.batch_id}
               type="button"
               role="menuitem"
               onClick={() => {
@@ -1793,6 +1863,28 @@ export default function ForestWatchClient() {
               ) : null}
               {item.is_sample ? <span className="small">sample</span> : null}
             </button>
+          );
+
+          if (!canRenameItem) return switchButton;
+
+          return (
+            <div key={item.batch_id} className="gitem-row">
+              {switchButton}
+              <button
+                type="button"
+                role="menuitem"
+                className="gitem-edit"
+                aria-label={wm.renameGroupTitle}
+                title={wm.renameGroupTitle}
+                onClick={() => {
+                  setGroupMenuOpen(false);
+                  setRenameInput(item.label);
+                  setRenameOpen(true);
+                }}
+              >
+                <PencilSimple size={15} weight="light" aria-hidden="true" />
+              </button>
+            </div>
           );
         })}
         <div className="divider my-1.5" />
@@ -1862,6 +1954,17 @@ export default function ForestWatchClient() {
           <span>{messages.common.language}</span>
         </button>
         <div className="divider my-1.5" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMobileMenuOpen(false);
+            setProfileOpen(true);
+          }}
+        >
+          <UserCircle size={17} weight="light" aria-hidden="true" />
+          <span>{messages.rail.profileOrg}</span>
+        </button>
         <button
           type="button"
           role="menuitem"
@@ -2539,7 +2642,7 @@ export default function ForestWatchClient() {
             <h3>
               <Siren size={19} weight="light" className="ph-light" aria-hidden="true" />
               <span>{wm.alertsTitle}</span>
-              <Chip variant="block" className="h-[22px]">
+              <Chip variant={alertsHeaderVariant} className="h-[22px]">
                 {displayedAlerts.length}
               </Chip>
             </h3>
@@ -2563,17 +2666,39 @@ export default function ForestWatchClient() {
                   const targetPlot = activePlots.find(
                     (p) => p.id === alert.plot_id || p.plotRef === alert.plot_ref,
                   );
+                  const isBufferMonitoring =
+                    alert.severity !== "RED" &&
+                    !alert.wdpa_overlap &&
+                    (Boolean(alert.is_buffer_monitoring) ||
+                      (targetPlot
+                        ? effectiveVerdict(targetPlot) === "GREEN"
+                        : alert.post_2020_loss_ha <= 0 &&
+                          alert.nearest_reserve_km !== null &&
+                          alert.nearest_reserve_km <= 3.0));
+                  const alertClass =
+                    alert.severity === "RED"
+                      ? "alert"
+                      : isBufferMonitoring
+                        ? "alert info"
+                        : "alert amber";
+
                   return (
-                    <div
-                      key={alert.alert_id}
-                      className={`alert ${alert.severity === "AMBER" ? "amber" : ""}`}
-                    >
+                    <div key={alert.alert_id} className={alertClass}>
                       <div className="ah">
-                        <WarningOctagon size={16} weight="fill" aria-hidden="true" />
+                        {isBufferMonitoring ? (
+                          <ShieldCheck size={16} weight="fill" aria-hidden="true" />
+                        ) : (
+                          <WarningOctagon size={16} weight="fill" aria-hidden="true" />
+                        )}
                         <span>
                           {alert.plot_ref} | {alert.gn_division}
                         </span>
                       </div>
+                      {isBufferMonitoring ? (
+                        <span className="chip st-pass self-start text-[11.5px]">
+                          {wm.bufferMonitoringBadge}
+                        </span>
+                      ) : null}
                       <p>{alert.summary}</p>
                       <div className="ab">
                         {targetPlot ? (
@@ -3104,6 +3229,32 @@ export default function ForestWatchClient() {
             </ul>
           </>
         ) : null}
+      </DialogModal>
+
+      {/* Profile and Organisation Dialog */}
+      <DialogModal
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        title={messages.profile.title}
+        subtitle={messages.profile.subtitle}
+        wide
+      >
+        <ProfileOrganisationCard
+          idToken={idToken}
+          email={authUser.email}
+          displayName={authUser.displayName}
+          workspace={workspaceProfile}
+          summary={computedProfileSummary}
+          compact
+          onProfileUpdated={(nextWorkspace, nextSummary) => {
+            setWorkspaceProfile(nextWorkspace);
+            setProfileSummary(nextSummary);
+          }}
+          onSignOut={async () => {
+            setProfileOpen(false);
+            await signOutUser();
+          }}
+        />
       </DialogModal>
 
       <AssistantPanel

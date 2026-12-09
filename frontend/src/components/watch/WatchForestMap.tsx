@@ -8,6 +8,7 @@ import type { GeoJsonGeometry, ReserveFeatureCollection, VerdictType } from "@/l
 import {
   buildPointGeometry,
   buildPolygonGeometry,
+  computePaddedPixelOffset,
   estimatePolygonAreaHa,
 } from "@/lib/geo";
 import type { WatchPlotRecord } from "@/lib/sampleWatchData";
@@ -125,10 +126,12 @@ function buildHoverTipNode(plot: WatchPlotRecord): HTMLElement {
   wrap.className = "ht";
 
   const addStat = (val: string, label: string) => {
-    const cell = document.createElement("span");
+    const cell = document.createElement("div");
+    cell.className = "ht-col";
     const b = document.createElement("b");
     b.textContent = val;
     const sub = document.createElement("span");
+    sub.className = "ht-lbl";
     sub.textContent = label;
     cell.appendChild(b);
     cell.appendChild(sub);
@@ -142,6 +145,26 @@ function buildHoverTipNode(plot: WatchPlotRecord): HTMLElement {
   );
   addStat(plot.post2020LossHa.toFixed(2), "ha lost since 2020");
   return wrap;
+}
+
+function flyToPaddedWatchLatLon(
+  map: L.Map,
+  lat: number,
+  lon: number,
+  zoom: number,
+): void {
+  const pad = getWatchPadding();
+  const { dx, dy } = computePaddedPixelOffset(
+    pad.paddingTopLeft,
+    pad.paddingBottomRight,
+  );
+  const projected = map.project([lat, lon], zoom);
+  const offsetCenter = map.unproject(projected.add(L.point(dx, dy)), zoom);
+  if (prefersReducedMotion()) {
+    map.setView(offsetCenter, zoom, { animate: false });
+  } else {
+    map.flyTo(offsetCenter, zoom, { duration: 0.8 });
+  }
 }
 
 export default function WatchForestMap({
@@ -280,6 +303,9 @@ export default function WatchForestMap({
         draftGroup.clearLayers();
         draftGroup.addLayer(L.marker([lat, lon], { icon: createDraftPinIcon() }));
         onDraftChangeRef.current?.(buildPointGeometry(lon, lat), null, 1);
+        if (typeof window !== "undefined" && window.innerWidth <= 760) {
+          flyToPaddedWatchLatLon(map, lat, lon, Math.max(map.getZoom(), 15));
+        }
         return;
       }
       if (mode === "draw") {
@@ -333,11 +359,7 @@ export default function WatchForestMap({
         }
       },
       flyToLatLon: (lat: number, lon: number, zoom = 14) => {
-        if (prefersReducedMotion()) {
-          map.setView([lat, lon], zoom, { animate: false });
-        } else {
-          map.flyTo([lat, lon], zoom, { duration: 0.8 });
-        }
+        flyToPaddedWatchLatLon(map, lat, lon, zoom);
       },
       undoDraftVertex: () => {
         if (drawVertsRef.current.length === 0) return;

@@ -29,6 +29,7 @@ test("All 6 website routes and app routes export metadata + openGraph", () => {
     "src/app/accuracy/page.tsx",
     "src/app/contact/page.tsx",
     "src/app/privacy/page.tsx",
+    "src/app/profile/page.tsx",
     "src/app/check/page.tsx",
     "src/app/watch/page.tsx",
   ];
@@ -141,11 +142,15 @@ test("Website images, contact wiring, and Slice 4 copy hygiene pass", () => {
     "src/app/accuracy/page.tsx",
     "src/app/contact/page.tsx",
     "src/app/privacy/page.tsx",
+    "src/app/profile/page.tsx",
     "src/app/check/page.tsx",
     "src/app/watch/page.tsx",
     "src/styles/site.css",
     "src/components/watch/WatchAuthGate.tsx",
     ...walkFiles(path.join(FRONTEND_DIR, "src", "components", "site")).map((abs) =>
+      path.relative(FRONTEND_DIR, abs),
+    ),
+    ...walkFiles(path.join(FRONTEND_DIR, "src", "components", "profile")).map((abs) =>
       path.relative(FRONTEND_DIR, abs),
     ),
   ];

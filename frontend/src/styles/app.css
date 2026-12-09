@@ -104,9 +104,12 @@
   .voice.on{opacity:1;pointer-events:auto}
   .voice .vt{font-size:17px;line-height:1.55;text-align:center;max-width:320px;min-height:80px;color:var(--ink-2)}
   .voice .vs{font-size:13px;font-weight:500;color:var(--forest-3);display:flex;gap:8px;align-items:center}
-  .voice .vb{display:flex;gap:56px}
-  .voice .vb .icon-btn{width:60px;height:60px;font-size:24px;background:var(--surface-2);box-shadow:none}
-  .voice .vb .icon-btn.rec{background:var(--forest);color:var(--lime)}
+  .voice .vb{display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center}
+  .voice .vb .icon-btn{width:52px;height:52px;font-size:22px;background:var(--surface-2);box-shadow:none;flex:none}
+  .voice .vb .voice-send{display:inline-flex;align-items:center;gap:10px;min-height:52px;padding:0 20px;border:0;border-radius:var(--pill);background:var(--surface-2);color:var(--ink);font-size:14.5px;font-weight:600;transition:background var(--t-fast),color var(--t-fast),transform var(--t-fast)}
+  .voice .vb .voice-send:hover{transform:translateY(-1px)}
+  .voice .vb .voice-send.rec{background:var(--forest);color:var(--lime)}
+  .voice .vb .voice-send[disabled]{opacity:.55;pointer-events:none}
   .hist{position:absolute;inset:61px 0 0 0;z-index:4;background:#fff;padding:14px;transform:translateX(100%);transition:transform var(--t-norm) var(--ease-out);overflow:auto}
   .hist.on{transform:none}
   .hist button{display:grid;width:100%;text-align:left;gap:2px;padding:12px;border:0;background:transparent;border-radius:12px}

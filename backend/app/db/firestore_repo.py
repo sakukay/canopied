@@ -62,6 +62,16 @@ class FirestoreRepository(ABC):
         """Get or initialize /workspaces/{tenant_uid} with safe Phase 1 defaults."""
 
     @abstractmethod
+    def update_workspace_profile(
+        self,
+        tenant_uid: str,
+        *,
+        org_name: str | None = None,
+        org_type: str | None = None,
+    ) -> dict[str, Any]:
+        """Update mutable organisation profile fields on /workspaces/{tenant_uid}."""
+
+    @abstractmethod
     def create_batch(self, tenant_uid: str, batch_data: dict[str, Any]) -> dict[str, Any]:
         """Create a tenant-scoped batch, enforcing idempotency_key uniqueness."""
 
@@ -207,6 +217,23 @@ class InMemoryFirestoreRepository(FirestoreRepository):
                 "created_at": _utc_now_iso(),
             }
         return deepcopy(self._workspaces[tenant_uid])
+
+    def update_workspace_profile(
+        self,
+        tenant_uid: str,
+        *,
+        org_name: str | None = None,
+        org_type: str | None = None,
+    ) -> dict[str, Any]:
+        ws = self.ensure_workspace(tenant_uid)
+        record = self._workspaces[tenant_uid]
+        if org_name is not None:
+            record["org_name"] = _sanitize_org_name(org_name)
+        if org_type is not None:
+            record["org_type"] = _normalize_org_type(org_type)
+        record["updated_at"] = _utc_now_iso()
+        ws.update(record)
+        return deepcopy(record)
 
     def create_batch(self, tenant_uid: str, batch_data: dict[str, Any]) -> dict[str, Any]:
         self.ensure_workspace(tenant_uid)
@@ -466,6 +493,25 @@ class CloudFirestoreRepository(FirestoreRepository):
         }
         ref.set(payload)
         return payload
+
+    def update_workspace_profile(
+        self,
+        tenant_uid: str,
+        *,
+        org_name: str | None = None,
+        org_type: str | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_workspace(tenant_uid)
+        client = self._get_client()
+        ref = client.collection("workspaces").document(tenant_uid)
+        updates: dict[str, Any] = {"updated_at": _utc_now_iso()}
+        if org_name is not None:
+            updates["org_name"] = _sanitize_org_name(org_name)
+        if org_type is not None:
+            updates["org_type"] = _normalize_org_type(org_type)
+        ref.update(updates)
+        snap = ref.get()
+        return snap.to_dict() or {}
 
     def create_batch(self, tenant_uid: str, batch_data: dict[str, Any]) -> dict[str, Any]:
         self.ensure_workspace(tenant_uid)

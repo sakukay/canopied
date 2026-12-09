@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   ArrowsOutSimple,
@@ -107,9 +107,13 @@ export default function PlotDetailPanel({
   onRemoveFromGroup,
   onInspectPhoto,
 }: PlotDetailPanelProps) {
-  const { lang } = useLanguage();
+  const { lang, messages } = useLanguage();
   const { showToast } = useToast();
   const [enlargeOpen, setEnlargeOpen] = useState(false);
+  const [failedThumbs, setFailedThumbs] = useState<{ "2020": boolean; today: boolean }>({
+    "2020": false,
+    today: false,
+  });
   const [photoMenuOpen, setPhotoMenuOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -120,6 +124,10 @@ export default function PlotDetailPanel({
 
   const photoBtnRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setFailedThumbs({ "2020": false, today: false });
+  }, [plot.id, plot.thumb2020Url, plot.thumb2026Url]);
 
   const effVerdict =
     plot.replantingConfirmed && plot.verdict === "AMBER" ? "GREEN" : plot.verdict;
@@ -187,15 +195,28 @@ export default function PlotDetailPanel({
     }
   }
 
+  const clearingChipLabel =
+    plot.wdpaOverlap && plot.post2020LossHa === 0
+      ? messages.result.insideReserveZeroClearedChip
+      : messages.result.clearedPost2020Chip.replace(
+          "{loss}",
+          plot.post2020LossHa.toFixed(2),
+        );
+
   function renderSatelliteFigure(kind: "2020" | "today") {
     const url = kind === "2020" ? plot.thumb2020Url : plot.thumb2026Url;
+    const isBroken = failedThumbs[kind];
     const stroke = kind === "2020" ? "#FFFFFF" : STROKE_BY_STATUS[statusKey];
     return (
       <figure key={`${plot.id}-${kind}-${url || "none"}`}>
-        {url ? (
+        {url && !isBroken ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
             src={url}
+            referrerPolicy="no-referrer"
+            onError={() =>
+              setFailedThumbs((prev) => ({ ...prev, [kind]: true }))
+            }
             alt={
               kind === "2020"
                 ? `Satellite view of ${plot.plotRef} in 2020`
@@ -238,9 +259,7 @@ export default function PlotDetailPanel({
         </svg>
         <figcaption>
           <span>{kind === "2020" ? "2020" : "Today"}</span>
-          {kind === "today" ? (
-            <span>{plot.post2020LossHa.toFixed(2)} ha lost</span>
-          ) : null}
+          {kind === "today" ? <span>{clearingChipLabel}</span> : null}
         </figcaption>
         {kind === "today" ? (
           <button

@@ -261,6 +261,15 @@ export default function VerdictResultPanel({
       ? sat.post_2020_loss_ha.toFixed(2)
       : "--";
 
+  const clearingChipLabel =
+    sat && sat.post_2020_loss_ha !== null
+      ? Boolean(wdpa?.wdpa_overlap) && sat.post_2020_loss_ha === 0
+        ? m.result.insideReserveZeroClearedChip
+        : interpolate(m.result.clearedPost2020Chip, {
+            loss: sat.post_2020_loss_ha.toFixed(2),
+          })
+      : sat?.window_2026 || "Last 6 months";
+
   const cloudAvg =
     sat && sat.cloud_pct_2020 !== null && sat.cloud_pct_2026 !== null
       ? Math.round((sat.cloud_pct_2020 + sat.cloud_pct_2026) / 2)
@@ -437,7 +446,7 @@ export default function VerdictResultPanel({
             <SatelliteFigure
               key={`2026-${sat.thumb_2026_url ?? "none"}`}
               badgeLeft={m.result.recent2026}
-              badgeRight={sat.window_2026 || "Last 6 months"}
+              badgeRight={clearingChipLabel}
               alt={m.result.recent2026}
               imageUrl={sat.thumb_2026_url}
               strokeColor="#C9F24B"
@@ -643,6 +652,7 @@ export default function VerdictResultPanel({
         >
           <div className="rsat">
             <SatelliteFigure
+              key={`enlarge-2020-${sat.thumb_2020_url ?? "none"}`}
               badgeLeft={m.result.baseline2020}
               badgeRight={sat.window_2020 || undefined}
               alt={m.result.baseline2020}
@@ -653,8 +663,9 @@ export default function VerdictResultPanel({
               fallbackMessage={satFallbackText}
             />
             <SatelliteFigure
+              key={`enlarge-2026-${sat.thumb_2026_url ?? "none"}`}
               badgeLeft={m.result.recent2026}
-              badgeRight={sat.window_2026 || undefined}
+              badgeRight={clearingChipLabel}
               alt={m.result.recent2026}
               imageUrl={sat.thumb_2026_url}
               strokeColor="#C9F24B"

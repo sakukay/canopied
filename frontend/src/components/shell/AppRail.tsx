@@ -20,7 +20,6 @@ import {
 } from "@phosphor-icons/react";
 import { BRAND } from "@/config/brand";
 import { useLanguage } from "@/components/i18n/LanguageProvider";
-import { DesignOnlyBadge } from "@/components/kit/Chip";
 import { LogoMark } from "@/components/kit/LogoMark";
 import { PopoverMenu } from "@/components/kit/PopoverMenu";
 import { useToast } from "@/components/kit/ToastProvider";
@@ -58,6 +57,8 @@ export interface AppRailProps {
   onOpenAssistant?: () => void;
   user?: AppRailUser | null;
   signInHref?: string;
+  profileHref?: string;
+  onOpenProfile?: () => void;
   onSignOut?: () => void;
   hideMobileTools?: boolean;
 }
@@ -90,6 +91,8 @@ export function AppRail({
   onOpenAssistant,
   user = null,
   signInHref = "/signin",
+  profileHref = "/profile",
+  onOpenProfile,
   onSignOut,
   hideMobileTools = false,
 }: AppRailProps) {
@@ -395,20 +398,28 @@ export function AppRail({
         ariaLabel={rl.account}
       >
         {user ? <div className="mh">{user.email}</div> : null}
-        <button
-          type="button"
-          role="menuitem"
-          onClick={() => {
-            setUserMenuOpen(false);
-            showToast(rl.profileDesignOnly, "info");
-          }}
-        >
-          <UserCircle size={18} weight="light" aria-hidden="true" />
-          <span>{rl.profileOrg}</span>
-          <span className="ml-auto">
-            <DesignOnlyBadge />
-          </span>
-        </button>
+        {onOpenProfile ? (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setUserMenuOpen(false);
+              onOpenProfile();
+            }}
+          >
+            <UserCircle size={18} weight="light" aria-hidden="true" />
+            <span>{rl.profileOrg}</span>
+          </button>
+        ) : (
+          <Link
+            href={profileHref}
+            role="menuitem"
+            onClick={() => setUserMenuOpen(false)}
+          >
+            <UserCircle size={18} weight="light" aria-hidden="true" />
+            <span>{rl.profileOrg}</span>
+          </Link>
+        )}
         <button
           type="button"
           role="menuitem"
