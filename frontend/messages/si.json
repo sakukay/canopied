@@ -582,7 +582,13 @@
     "walkUndoBtn": "ආපසු",
     "walkCancelBtn": "අවලංගු කරන්න",
     "walkVoiceNextHint": "'ඊළඟ' කියන්න",
-    "walkCornersLabel": "කොන්"
+    "walkCornersLabel": "කොන්",
+    "askingAboutPlot": "{plot} ගැන විමසමින්",
+    "clearPlotFocus": "තෝරාගත් ඉඩම ඉවත් කරන්න",
+    "plotQuickWhy": "හේතුව කුමක්ද?",
+    "plotQuickFix": "මම නිවැරදි කළ යුත්තේ කුමක්ද?",
+    "plotQuickReserve": "රක්ෂිත වනාන්තරයට කොපමණ දුරද?",
+    "streamingStatusFallback": "නීති සහ ඉඩම් තොරතුරු පරීක්ෂා කරමින්..."
   },
   "camera": {
     "title": "ඡායාරූපයක් ගන්න",
@@ -658,7 +664,8 @@
     "addShortBtn": "එකතු",
     "navMapShort": "සිතියම",
     "navVolumeShort": "ප්‍රමාණය",
-    "navExportShort": "අපනයනය"
+    "navExportShort": "අපනයනය",
+    "askAboutPlotBtn": "මෙම ඉඩම ගැන අසන්න"
   },
   "profile": {
     "title": "පැතිකඩ සහ ආයතනය",

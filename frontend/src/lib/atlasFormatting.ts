@@ -2,7 +2,9 @@ import {
   ALLOWED_DOCUMENT_MIMES,
   MAX_UPLOAD_BYTES,
   type AtlasHistoryTurn,
+  type AtlasLiveStepEvent,
   type LanguageCode,
+  type VerdictType,
 } from "./api";
 
 export interface InlineToken {
@@ -198,4 +200,195 @@ export function getSpeechRecognitionLang(lang: LanguageCode): string {
   if (lang === "si") return "si-LK";
   if (lang === "ta") return "ta-LK";
   return "en-US";
+}
+
+export interface AtlasLiveStepItem {
+  step_id: string;
+  tool: string;
+  state: "running" | "done";
+  status?: string;
+  label: string;
+  summary?: string;
+}
+
+export function mergeLiveStep(
+  prev: readonly AtlasLiveStepItem[],
+  incoming: AtlasLiveStepEvent,
+): AtlasLiveStepItem[] {
+  const key = (incoming.step_id || incoming.tool || "").trim();
+  if (!key) return [...prev];
+  const item: AtlasLiveStepItem = {
+    step_id: key,
+    tool: incoming.tool,
+    state: incoming.state,
+    status: incoming.status,
+    label: incoming.label,
+    summary: incoming.summary,
+  };
+  const existingIdx = prev.findIndex(
+    (s) => s.step_id === key || (s.tool === incoming.tool && s.state === "running"),
+  );
+  if (existingIdx >= 0) {
+    const next = [...prev];
+    next[existingIdx] = item;
+    return next;
+  }
+  return [...prev, item];
+}
+
+export interface LocalWatchOpenerInputPlot {
+  plotRef: string;
+  verdict: VerdictType;
+  replantingConfirmed?: boolean;
+  wdpaOverlap?: boolean;
+  nearestReserveKm?: number | null;
+  nearestReserveName?: string | null;
+}
+
+export function buildLocalWatchOpener(
+  plots: readonly LocalWatchOpenerInputPlot[],
+  groupLabel: string | null | undefined,
+  isLocked: boolean,
+  lang: LanguageCode = "en",
+): { opener_text: string; suggestions: string[] } {
+  const label = (groupLabel || "").trim() || "Current group";
+  if (plots.length === 0) {
+    if (lang === "si") {
+      return {
+        opener_text: `${label} කණ්ඩායමේ තවම සක්‍රීය ඉඩම් නොමැත. ඉඩම් එක් කිරීමට හෝ උඩුගත කිරීමට අවශ්‍යද?`,
+        suggestions: [
+          "ඉඩම් උඩුගත කිරීම අරින්න",
+          "සිතියමේ ඉඩමක් එක් කරන්න",
+          "නියැදි කණ්ඩායමක් පූරණය කරන්න",
+        ],
+      };
+    }
+    if (lang === "ta") {
+      return {
+        opener_text: `${label} குழுவில் இன்னும் செயலில் உள்ள நிலங்கள் இல்லை. நிலங்களைச் சேர்க்கவோ பதிவேற்றவோ வேண்டுமா?`,
+        suggestions: [
+          "நிலப் பதிவேற்றத்தைத் திற",
+          "வரைபடத்தில் நிலம் சேர்",
+          "மாதிரி குழுவை ஏற்று",
+        ],
+      };
+    }
+    return {
+      opener_text: `${label} has no active plots yet. Want to add or upload plots?`,
+      suggestions: [
+        "Open Upload plots",
+        "Add a plot on the map",
+        "Load a sample group",
+      ],
+    };
+  }
+
+  const flagged = plots.filter((p) => {
+    const eff = p.verdict === "AMBER" && p.replantingConfirmed ? "GREEN" : p.verdict;
+    return eff !== "GREEN";
+  });
+
+  if (flagged.length > 0) {
+    const closest = [...flagged].sort((a, b) => {
+      const aO = a.wdpaOverlap ? 0 : 1;
+      const bO = b.wdpaOverlap ? 0 : 1;
+      if (aO !== bO) return aO - bO;
+      const aKm = typeof a.nearestReserveKm === "number" ? a.nearestReserveKm : 9999;
+      const bKm = typeof b.nearestReserveKm === "number" ? b.nearestReserveKm : 9999;
+      return aKm - bKm;
+    })[0];
+    const ref = closest?.plotRef || "";
+
+    if (lang === "si") {
+      return {
+        opener_text: `ඉඩම් ${flagged.length} ක අවධානය යොමු කළ යුතු ගැටළු ඇත. රක්ෂිතයට ආසන්නතම ඉඩම විවෘත කරන්නද?`,
+        suggestions: [
+          ref ? `${ref} විවෘත කර හේතුව පැහැදිලි කරන්න` : "අවධානය අවශ්‍ය ඉඩම් පෙන්වන්න",
+          "සැලකිය යුතු ඉඩම් පෙරන්න",
+          "වන විනාශ පරීක්ෂාව අරඹන්න",
+        ],
+      };
+    }
+    if (lang === "ta") {
+      return {
+        opener_text: `${flagged.length} நிலங்களுக்கு கவனம் தேவை. காட்டுக்கு மிக அருகில் உள்ள நிலத்தைத் திறக்கட்டுமா?`,
+        suggestions: [
+          ref ? `${ref} திறந்து காரணத்தை விளக்கு` : "கவனம் தேவையான நிலங்களைக் காட்டு",
+          "கவனம் தேவையானவற்றை மட்டும் காட்டு",
+          "காடு அழிப்புச் சோதனை நடத்து",
+        ],
+      };
+    }
+    return {
+      opener_text:
+        flagged.length === 1
+          ? "1 plot needs attention. Want me to open the closest to a reserve?"
+          : `${flagged.length} plots need attention. Want me to open the closest to a reserve?`,
+      suggestions: [
+        ref ? `Open ${ref} and explain why` : "Show plots that need review",
+        "Show only plots that need attention",
+        "Scan for forest clearing",
+      ],
+    };
+  }
+
+  if (isLocked) {
+    if (lang === "si") {
+      return {
+        opener_text: `${label} හි සියලු ඉඩම් ${plots.length} ම අනුමත කර EU අපනයනය සඳහා අගුළු දමා ඇත.`,
+        suggestions: [
+          "වාර්ෂික රබර් ප්‍රමාණ සීමාව බලන්න",
+          "විගණන වාර්තාව මුද්‍රණය කරන්න",
+          "EU අපනයන පිටුව පෙන්වන්න",
+        ],
+      };
+    }
+    if (lang === "ta") {
+      return {
+        opener_text: `${label} குழுவின் அனைத்து ${plots.length} நிலங்களும் அங்கீகரிக்கப்பட்டு EU ஏற்றுமதிக்குப் பூட்டப்பட்டுள்ளன.`,
+        suggestions: [
+          "ஆண்டு இறப்பர் வரம்பைச் சரிபார்",
+          "தணிக்கை அறிக்கை அச்சிடு",
+          "EU ஏற்றுமதிப் பகுதியைக் காட்டு",
+        ],
+      };
+    }
+    return {
+      opener_text: `All ${plots.length} plots in ${label} are approved and locked for EU export.`,
+      suggestions: [
+        "Check yearly rubber headroom",
+        "Print audit report",
+        "Show Export for EU",
+      ],
+    };
+  }
+
+  if (lang === "si") {
+    return {
+      opener_text: `සියලු ඉඩම් ${plots.length} ම වන හානියෙන් තොරව සූදානම්. රබර් පරිමා සීමාව හෝ අපනයන පිටුව පරීක්ෂා කරන්නද?`,
+      suggestions: [
+        "රබර් පරිමා සීමාව පරීක්ෂා කරන්න",
+        "EU අපනයන පිටුව අරින්න",
+        "වන විනාශ පරීක්ෂාව අරඹන්න",
+      ],
+    };
+  }
+  if (lang === "ta") {
+    return {
+      opener_text: `அனைத்து ${plots.length} நிலங்களும் காடழிப்பு இல்லாமல் தயாராக உள்ளன. இறப்பர் அளவு வரம்பு அல்லது ஏற்றுமதியைச் சரிபார்க்கட்டுமா?`,
+      suggestions: [
+        "இறப்பர் அளவு வரம்பைச் சரிபார்",
+        "EU ஏற்றுமதியைத் திற",
+        "காடு அழிப்புச் சோதனை நடத்து",
+      ],
+    };
+  }
+  return {
+    opener_text: `All ${plots.length} plots are forest-free and ready. Want to check rubber volume headroom or open Export?`,
+    suggestions: [
+      "Check rubber volume headroom",
+      "Open Export for EU",
+      "Scan for forest clearing",
+    ],
+  };
 }

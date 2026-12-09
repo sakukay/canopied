@@ -582,7 +582,13 @@
     "walkUndoBtn": "செயல்தவிர்",
     "walkCancelBtn": "ரத்து செய்",
     "walkVoiceNextHint": "'அடுத்தது' சொல்லவும்",
-    "walkCornersLabel": "மூலைகள்"
+    "walkCornersLabel": "மூலைகள்",
+    "askingAboutPlot": "{plot} குறித்து கேட்கிறது",
+    "clearPlotFocus": "நிலத் தேர்வை நீக்கு",
+    "plotQuickWhy": "ஏன்?",
+    "plotQuickFix": "நான் என்ன சரிசெய்ய வேண்டும்?",
+    "plotQuickReserve": "பாதுகாக்கப்பட்ட காட்டிற்கு எவ்வளவு தூரம்?",
+    "streamingStatusFallback": "விதிகள் மற்றும் நில விவரங்களைச் சரிபார்க்கிறது..."
   },
   "camera": {
     "title": "புகைப்படம் எடு",
@@ -658,7 +664,8 @@
     "addShortBtn": "சேர்",
     "navMapShort": "வரைபடம்",
     "navVolumeShort": "அளவு",
-    "navExportShort": "ஏற்றுமதி"
+    "navExportShort": "ஏற்றுமதி",
+    "askAboutPlotBtn": "இந்த நிலம் குறித்துக் கேள்"
   },
   "profile": {
     "title": "சுயவிவரம் மற்றும் நிறுவனம்",

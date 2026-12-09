@@ -70,6 +70,8 @@ import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
 import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
 import {
   AssistantPanel,
+  type AssistantFocusedPlot,
+  type AssistantProactiveOpener,
   type AssistantSuggestion,
 } from "@/components/shell/AssistantPanel";
 import AddPlotPanel from "@/components/watch/AddPlotPanel";
@@ -93,6 +95,7 @@ import {
   duplicateWorkspaceBatch,
   exportBatchDossier,
   exportBatchTraces,
+  fetchAtlasGroupOpener,
   fetchBatchReserves,
   fetchBatchStatus,
   fetchNearbyReserves,
@@ -108,10 +111,12 @@ import {
   updateBatchCustoms,
   type AnnualLedgerEntry,
   type AtlasDraftPlotsReview,
+  type AtlasGroupOpenerResponse,
   type AtlasUiAction,
   type BatchAuditRequestPayload,
   type BatchSummaryItem,
   type GeoJsonGeometry,
+  type LanguageCode,
   type PhotoInspectionResponse,
   type ReserveFeatureCollection,
   type WatchdogAlertItem,
@@ -145,6 +150,7 @@ import {
   captureBestGpsReading,
   type ClientActionRegistry,
 } from "@/lib/atlasActionExecutor";
+import { buildLocalWatchOpener } from "@/lib/atlasFormatting";
 import { getGeometryCenter } from "@/lib/geo";
 import { interpolate } from "@/lib/i18n";
 import {
@@ -409,6 +415,12 @@ export default function ForestWatchClient() {
   const [assistantInitialPrompt, setAssistantInitialPrompt] = useState<string | null>(
     null,
   );
+  const [assistantFocusedPlotId, setAssistantFocusedPlotId] = useState<string | null>(null);
+  const [plotFocusDismissed, setPlotFocusDismissed] = useState(false);
+  const [groupOpener, setGroupOpener] = useState<{
+    lang: LanguageCode;
+    data: AtlasGroupOpenerResponse;
+  } | null>(null);
   const [assistantOrbState, setAssistantOrbState] =
     useState<AssistantOrbState>("idle");
 
@@ -750,6 +762,56 @@ export default function ForestWatchClient() {
     () => activePlots.find((p) => p.id === selectedPlotId) ?? null,
     [activePlots, selectedPlotId],
   );
+
+  const flaggedPlotsCount = useMemo(
+    () => activePlots.filter((p) => effectiveVerdict(p) !== "GREEN").length,
+    [activePlots],
+  );
+
+  useEffect(() => {
+    setPlotFocusDismissed(false);
+  }, [selectedPlotId, batch?.id]);
+
+  useEffect(() => {
+    if (assistantFocusedPlotId && !activePlots.some((p) => p.id === assistantFocusedPlotId)) {
+      setAssistantFocusedPlotId(null);
+    }
+  }, [activePlots, assistantFocusedPlotId]);
+
+  useEffect(() => {
+    setGroupOpener(null);
+  }, [batch?.id, lang]);
+
+  useEffect(() => {
+    if (!assistantOpen || !batch || !batch.isBackendSynced || isOffline || !idToken) {
+      return;
+    }
+    const controller = new AbortController();
+    void fetchAtlasGroupOpener(idToken, {
+      batchId: batch.id,
+      language: lang,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!controller.signal.aborted && mountedRef.current) {
+          setGroupOpener({ lang, data: res });
+        }
+      })
+      .catch(() => {
+        // Non-blocking: local opener fallback handles transient errors cleanly.
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [
+    assistantOpen,
+    batch,
+    activePlots.length,
+    flaggedPlotsCount,
+    isOffline,
+    idToken,
+    lang,
+  ]);
 
   const filteredPlots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -2705,10 +2767,16 @@ export default function ForestWatchClient() {
               setLeftMode("list");
               mapHandleRef.current?.fitPlots();
             }}
-            onAskWhy={(plot) => {
-              setAssistantInitialPrompt(
-                `Why is ${plot.plotRef} ${statusLabelOf(statusKeyOf(plot)).toLowerCase()}?`,
-              );
+            onAskAboutPlot={(plot) => {
+              setSelectedPlotId(plot.id);
+              setAssistantFocusedPlotId(plot.id);
+              setPlotFocusDismissed(false);
+              screenContextRef.current = {
+                ...screenContextRef.current,
+                selected_plot_id: plot.id,
+                selected_plot_ref: plot.plotRef,
+              };
+              setAssistantInitialPrompt(null);
               setAssistantOpen(true);
             }}
             onConfirmReplanting={handleConfirmReplanting}
@@ -3785,12 +3853,60 @@ export default function ForestWatchClient() {
       </DialogModal>
 
       {(() => {
+        const focusedRecord =
+          (assistantFocusedPlotId
+            ? activePlots.find((p) => p.id === assistantFocusedPlotId) ?? null
+            : null) ?? (!plotFocusDismissed ? selectedPlot : null);
+        const focusedPlotProp: AssistantFocusedPlot | null = focusedRecord
+          ? {
+              plotId: focusedRecord.id,
+              plotRef: focusedRecord.plotRef,
+              status: statusKeyOf(focusedRecord),
+              statusLabel: statusLabelOf(statusKeyOf(focusedRecord)),
+              village: focusedRecord.gnDivision || focusedRecord.district,
+            }
+          : null;
+
+        const localOpener = buildLocalWatchOpener(
+          activePlots.map((p) => ({
+            plotRef: p.plotRef,
+            verdict: p.verdict,
+            replantingConfirmed: p.replantingConfirmed,
+            wdpaOverlap: p.wdpaOverlap,
+            nearestReserveKm: p.nearestReserveKm,
+            nearestReserveName: p.nearestReserveName,
+          })),
+          batch?.batchLabel,
+          Boolean(isLocked),
+          lang,
+        );
+        const useBackendOpener =
+          Boolean(batch?.isBackendSynced) &&
+          Boolean(groupOpener) &&
+          groupOpener?.lang === lang &&
+          groupOpener?.data.batch_id === batch?.id &&
+          groupOpener?.data.active_plot_count === activePlots.length;
+        const openerPayload =
+          useBackendOpener && groupOpener
+            ? {
+                opener_text: groupOpener.data.opener_text,
+                suggestions: groupOpener.data.suggestions,
+              }
+            : localOpener;
+        const proactiveOpenerProp: AssistantProactiveOpener = {
+          text: openerPayload.opener_text,
+          suggestions: openerPayload.suggestions.map((label) => ({
+            label,
+            query: label,
+          })),
+        };
+
         const liveWatchScreenContext = {
           batch_id: batch?.isBackendSynced ? batch.id : null,
           batch_label: batch?.batchLabel ?? null,
           batch_status: batch?.status ?? null,
-          selected_plot_id: selectedPlot?.id ?? null,
-          selected_plot_ref: selectedPlot?.plotRef ?? null,
+          selected_plot_id: focusedRecord?.id ?? null,
+          selected_plot_ref: focusedRecord?.plotRef ?? null,
           active_view: activeView,
           plot_filter: plotFilter,
           is_sample: batch?.isSample ?? false,
@@ -3828,6 +3944,17 @@ export default function ForestWatchClient() {
             question="How can I help with this group?"
             hint={`${BRAND.assistantName} reads your group and the EU rules, and explains results. It never changes a result, signs off or exports.`}
             suggestions={suggestions}
+            proactiveOpener={proactiveOpenerProp}
+            focusedPlot={focusedPlotProp}
+            onClearFocusedPlot={() => {
+              setAssistantFocusedPlotId(null);
+              setPlotFocusDismissed(true);
+              screenContextRef.current = {
+                ...screenContextRef.current,
+                selected_plot_id: null,
+                selected_plot_ref: null,
+              };
+            }}
             screenContext={liveWatchScreenContext}
             getScreenContext={() => screenContextRef.current}
             actionRegistry={watchActionRegistry}

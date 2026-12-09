@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from app.domain.arp import convert_arp_to_ha
-from app.domain.atlas_policy import FORBIDDEN_FORM_KEYS, sanitize_reply_text
+from app.domain.atlas_policy import FORBIDDEN_FORM_KEYS, extract_plot_ref, sanitize_reply_text
 from app.domain.batch import (
     derive_plot_ledger_key,
     effective_plot_verdict,
@@ -21,7 +21,7 @@ from app.domain.batch import (
 from app.domain.exif_gps import extract_explicit_coords_from_text
 from app.domain.geometry import validate_traces_geometry
 from app.domain.pii import redact_pii, redact_pii_in_text
-from app.domain.remediation import build_rc123_checklist
+from app.domain.remediation import LanguageCode, build_rc123_checklist
 from app.domain.rrisl import DEFAULT_AMBER_MAX, DEFAULT_GREEN_MAX, evaluate_rrisl_yield
 from app.domain.upload_parser import parse_structured_plot_files
 from app.services.ai_gateway import DocumentIntakeResult
@@ -241,6 +241,290 @@ def build_compact_group_snapshot(
     return target_batch, active_plots, redact_pii_in_text("\n".join(lines))
 
 
+def build_group_overview_data(
+    batch: dict[str, Any] | None,
+    plots: list[dict[str, Any]],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Deterministically summarize active group counts, clearing area, and closest-to-reserve plot."""
+    if batch is None:
+        return {"has_group": False, "message": "No active supplier group is loaded yet."}, []
+
+    green = [p for p in plots if effective_plot_verdict(p) == "GREEN"]
+    amber = [p for p in plots if effective_plot_verdict(p) == "AMBER"]
+    red = [p for p in plots if effective_plot_verdict(p) == "RED"]
+    total_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in plots), 2)
+    green_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in green), 2)
+    clearing_ha = round(sum(max(0.0, float(p.get("post_2020_loss_ha") or 0.0)) for p in plots), 2)
+    flagged = [_plot_state_snapshot(p) for p in (red + amber)[:10]]
+
+    pool_for_closest = (red + amber) or plots
+    closest_summary: dict[str, Any] | None = None
+    with_reserve = [
+        p
+        for p in pool_for_closest
+        if p.get("wdpa_overlap") or p.get("nearest_reserve_km") is not None
+    ]
+    if with_reserve:
+        closest_raw = min(
+            with_reserve,
+            key=lambda p: (
+                0 if p.get("wdpa_overlap") else 1,
+                float(p.get("nearest_reserve_km") if p.get("nearest_reserve_km") is not None else 9999.0),
+            ),
+        )
+        km_val = closest_raw.get("nearest_reserve_km")
+        closest_summary = redact_pii(
+            {
+                "plot_ref": str(closest_raw.get("plot_ref") or closest_raw.get("plot_id") or ""),
+                "nearest_reserve_name": closest_raw.get("nearest_reserve_name"),
+                "nearest_reserve_km": (
+                    0.0
+                    if closest_raw.get("wdpa_overlap")
+                    else (round(float(km_val), 1) if km_val is not None else None)
+                ),
+                "wdpa_overlap": bool(closest_raw.get("wdpa_overlap")),
+                "verdict": effective_plot_verdict(closest_raw),
+            }
+        )
+
+    overview = redact_pii(
+        {
+            "has_group": True,
+            "batch_id": str(batch.get("batch_id") or ""),
+            "group_label": str(batch.get("label") or "Current group"),
+            "status": str(batch.get("status") or "READY"),
+            "is_locked": batch.get("status") == "APPROVED",
+            "active_plot_count": len(plots),
+            "ready_green_count": len(green),
+            "review_amber_count": len(amber),
+            "not_ready_red_count": len(red),
+            "total_area_ha": total_ha,
+            "forest_free_verified_ha": green_ha,
+            "post_2020_clearing_ha": clearing_ha,
+            "closest_reserve_plot": closest_summary,
+            "flagged_plots": [
+                {
+                    "plot_ref": p.get("plot_ref"),
+                    "admin_unit": p.get("admin_unit"),
+                    "district": p.get("district"),
+                    "verdict": p.get("verdict"),
+                    "nearest_reserve_name": p.get("nearest_reserve_name"),
+                    "nearest_reserve_km": p.get("nearest_reserve_km"),
+                    "post_2020_loss_ha": p.get("post_2020_loss_ha"),
+                    "ui_label": p.get("ui_label"),
+                }
+                for p in flagged
+            ],
+        }
+    )
+    return overview, flagged
+
+
+def build_proactive_group_opener(
+    *,
+    repo: FirestoreRepository,
+    tenant_uid: str,
+    batch_id: str | None = None,
+    language: LanguageCode = "en",
+) -> dict[str, Any]:
+    """Build a concise one-line proactive group opener and 2-3 tap-able chips from deterministic overview data."""
+    lang: LanguageCode = language if language in ("en", "si", "ta") else "en"
+    target_batch, active_plots, _ = build_compact_group_snapshot(repo, tenant_uid, batch_id)
+    overview, _ = build_group_overview_data(target_batch, active_plots)
+
+    if not overview.get("has_group"):
+        opener_map = {
+            "en": "No supplier group loaded yet. Upload plots or load a sample group to start.",
+            "si": "තවම සැපයුම් කණ්ඩායමක් පූරණය කර නැත. ආරම්භ කිරීමට ඉඩම් උඩුගත කරන්න හෝ නියැදි කණ්ඩායමක් පූරණය කරන්න.",
+            "ta": "விநியோகக் குழு இன்னும் ஏற்றப்படவில்லை. தொடங்க நிலங்களைப் பதிவேற்றவும் அல்லது மாதிரி குழுவை ஏற்றவும்.",
+        }
+        sug_map = {
+            "en": ["Load a sample group", "Upload supplier plots", "What does EUDR require?"],
+            "si": ["නියැදි කණ්ඩායමක් පූරණය කරන්න", "ඉඩම් ගොනුවක් උඩුගත කරන්න", "EUDR නීති මොනවාද?"],
+            "ta": ["மாதிரி குழுவை ஏற்று", "நிலங்களைப் பதிவேற்று", "EUDR விதிகள் என்ன?"],
+        }
+        return {
+            "has_group": False,
+            "batch_id": None,
+            "group_label": None,
+            "opener_text": sanitize_reply_text(opener_map[lang]),
+            "suggestions": [sanitize_reply_text(s) for s in sug_map[lang]],
+            "active_plot_count": 0,
+            "ready_green_count": 0,
+            "review_amber_count": 0,
+            "not_ready_red_count": 0,
+            "closest_reserve_plot_ref": None,
+            "closest_reserve_name": None,
+            "closest_reserve_km": None,
+        }
+
+    bid = str(overview.get("batch_id") or "")
+    label = str(overview.get("group_label") or "Current group")
+    total = int(overview.get("active_plot_count") or 0)
+    green_c = int(overview.get("ready_green_count") or 0)
+    amber_c = int(overview.get("review_amber_count") or 0)
+    red_c = int(overview.get("not_ready_red_count") or 0)
+    flagged_c = amber_c + red_c
+    is_locked = bool(overview.get("is_locked"))
+    closest = overview.get("closest_reserve_plot") if isinstance(overview.get("closest_reserve_plot"), dict) else None
+    closest_ref = str(closest.get("plot_ref") or "").strip() if closest else ""
+    closest_res = str(closest.get("nearest_reserve_name") or "").strip() if closest else ""
+    closest_km = closest.get("nearest_reserve_km") if closest else None
+
+    if total == 0:
+        opener_map = {
+            "en": f"{label} has no active plots yet. Want to add or upload plots?",
+            "si": f"{label} කණ්ඩායමේ තවම සක්‍රීය ඉඩම් නොමැත. ඉඩම් එක් කිරීමට හෝ උඩුගත කිරීමට අවශ්‍යද?",
+            "ta": f"{label} குழுவில் இன்னும் செயலில் உள்ள நிலங்கள் இல்லை. நிலங்களைச் சேர்க்கவோ பதிவேற்றவோ வேண்டுமா?",
+        }
+        sug_map = {
+            "en": ["Open Upload plots", "Add a plot on the map", "Load a sample group"],
+            "si": ["ඉඩම් උඩුගත කිරීම අරින්න", "සිතියමේ ඉඩමක් එක් කරන්න", "නියැදි කණ්ඩායමක් පූරණය කරන්න"],
+            "ta": ["நிலப் பதிவேற்றத்தைத் திற", "வரைபடத்தில் நிலம் சேர்", "மாதிரி குழுவை ஏற்று"],
+        }
+    elif flagged_c > 0:
+        if closest_ref and (closest_res or closest_km is not None):
+            opener_map = {
+                "en": (
+                    f"{flagged_c} plot needs attention. Want me to open the closest to a reserve?"
+                    if flagged_c == 1
+                    else f"{flagged_c} plots need attention. Want me to open the closest to a reserve?"
+                ),
+                "si": f"ඉඩම් {flagged_c} ක අවධානය යොමු කළ යුතු ගැටළු ඇත. රක්ෂිතයට ආසන්නතම ඉඩම විවෘත කරන්නද?",
+                "ta": f"{flagged_c} நிலங்களுக்கு கவனம் தேவை. காட்டுக்கு மிக அருகில் உள்ள நிலத்தைத் திறக்கட்டுமா?",
+            }
+        else:
+            opener_map = {
+                "en": (
+                    "1 plot needs attention. Want me to inspect it?"
+                    if flagged_c == 1
+                    else f"{flagged_c} plots need attention. Want me to show only flagged plots?"
+                ),
+                "si": f"ඉඩම් {flagged_c} ක අවධානය යොමු කළ යුතු ගැටළු ඇත. එම ඉඩම් පමණක් පෙන්වන්නද?",
+                "ta": f"{flagged_c} நிலங்களுக்கு கவனம் தேவை. அவற்றை மட்டும் காட்டட்டுமா?",
+            }
+        if lang == "si":
+            first_chip = f"{closest_ref} විවෘත කර හේතුව පැහැදිලි කරන්න" if closest_ref else "අවධානය අවශ්‍ය ඉඩම් පෙන්වන්න"
+            sug_list = [first_chip, "සැලකිය යුතු ඉඩම් පෙරන්න", "වන විනාශ පරීක්ෂාව අරඹන්න"]
+        elif lang == "ta":
+            first_chip = f"{closest_ref} திறந்து காரணத்தை விளக்கு" if closest_ref else "கவனம் தேவையான நிலங்களைக் காட்டு"
+            sug_list = [first_chip, "கவனம் தேவையானவற்றை மட்டும் காட்டு", "காடு அழிப்புச் சோதனை நடத்து"]
+        else:
+            first_chip = f"Open {closest_ref} and explain why" if closest_ref else "Show plots that need review"
+            second_chip = "Show only plots that need attention" if red_c and amber_c else (
+                "Show only not ready plots" if red_c > 0 else "Show only plots needing review"
+            )
+            sug_list = [first_chip, second_chip, "Scan for forest clearing"]
+        sug_map = {lang: sug_list}
+    elif is_locked:
+        opener_map = {
+            "en": f"All {total} plots in {label} are approved and locked for EU export.",
+            "si": f"{label} හි සියලු ඉඩම් {total} ම අනුමත කර EU අපනයනය සඳහා අගුළු දමා ඇත.",
+            "ta": f"{label} குழுவின் அனைத்து {total} நிலங்களும் அங்கீகரிக்கப்பட்டு EU ஏற்றுமதிக்குப் பூட்டப்பட்டுள்ளன.",
+        }
+        sug_map = {
+            "en": ["Check yearly rubber headroom", "Print audit report", "Show Export for EU"],
+            "si": ["වාර්ෂික රබර් ප්‍රමාණ සීමාව බලන්න", "විගණන වාර්තාව මුද්‍රණය කරන්න", "EU අපනයන පිටුව පෙන්වන්න"],
+            "ta": ["ஆண்டு இறப்பர் வரம்பைச் சரிபார்", "தணிக்கை அறிக்கை அச்சிடு", "EU ஏற்றுமதிப் பகுதியைக் காட்டு"],
+        }
+    else:
+        opener_map = {
+            "en": f"All {total} plots are forest-free and ready. Want to check rubber volume headroom or open Export?",
+            "si": f"සියලු ඉඩම් {total} ම වන හානියෙන් තොරව සූදානම්. රබර් පරිමා සීමාව හෝ අපනයන පිටුව පරීක්ෂා කරන්නද?",
+            "ta": f"அனைத்து {total} நிலங்களும் காடழிப்பு இல்லாமல் தயாராக உள்ளன. இறப்பர் அளவு வரம்பு அல்லது ஏற்றுமதியைச் சரிபார்க்கட்டுமா?",
+        }
+        sug_map = {
+            "en": ["Check rubber volume headroom", "Open Export for EU", "Scan for forest clearing"],
+            "si": ["රබර් පරිමා සීමාව පරීක්ෂා කරන්න", "EU අපනයන පිටුව අරින්න", "වන විනාශ පරීක්ෂාව අරඹන්න"],
+            "ta": ["இறப்பர் அளவு வரம்பைச் சரிபார்", "EU ஏற்றுமதியைத் திற", "காடு அழிப்புச் சோதனை நடத்து"],
+        }
+
+    clean_suggestions = [s for s in (sanitize_reply_text(x) for x in sug_map[lang]) if s][:3]
+    return {
+        "has_group": True,
+        "batch_id": bid or None,
+        "group_label": sanitize_reply_text(label),
+        "opener_text": sanitize_reply_text(opener_map[lang]),
+        "suggestions": clean_suggestions,
+        "active_plot_count": total,
+        "ready_green_count": green_c,
+        "review_amber_count": amber_c,
+        "not_ready_red_count": red_c,
+        "closest_reserve_plot_ref": closest_ref or None,
+        "closest_reserve_name": closest_res or None,
+        "closest_reserve_km": closest_km,
+    }
+
+
+def format_live_step_label(
+    tool: str,
+    *,
+    args: dict[str, Any] | None = None,
+    step_summary: str | None = None,
+    active_plot_count: int | None = None,
+    state: Literal["running", "done"] = "running",
+) -> str:
+    """Format a concise, PII-masked human step chip label for live streaming progress."""
+    _ = state
+    safe_args = args or {}
+    summary_text = str(step_summary or "")
+    tool_key = (tool or "").strip()
+    label = ""
+
+    if tool_key == "get_group_overview":
+        if active_plot_count and active_plot_count > 0:
+            label = f"Reading your {active_plot_count} plots"
+        else:
+            label = "Reading your group"
+    elif tool_key == "find_plots":
+        if (
+            safe_args.get("max_km_to_reserve") is not None
+            or safe_args.get("reserve_name")
+            or "reserve" in summary_text.lower()
+        ):
+            label = "Measuring distance to reserves"
+        else:
+            label = "Searching group plots"
+    elif tool_key == "open_plot":
+        ref = str(safe_args.get("plot_ref_or_name") or "").strip() or (extract_plot_ref(summary_text) or "")
+        label = f"Opening {ref}" if ref else "Opening plot on map"
+    elif tool_key == "get_plot":
+        ref = str(safe_args.get("plot_ref_or_name") or "").strip() or (extract_plot_ref(summary_text) or "")
+        label = f"Inspecting {ref}" if ref else "Inspecting plot details"
+    elif tool_key == "get_yield_headroom":
+        label = "Checking yearly rubber limit"
+    elif tool_key in {"search_eudr_rules", "search_eudr_knowledge_base"}:
+        label = "Checking official EUDR rules"
+    elif tool_key in {"run_forest_sweep", "run_watchdog_sweep"}:
+        label = "Scanning for forest clearing"
+    elif tool_key == "filter_plots":
+        label = "Filtering plots on map"
+    elif tool_key == "switch_view":
+        label = "Switching view"
+    elif tool_key == "read_attachments":
+        label = "Reading attached photos and documents"
+    elif tool_key == "run_plot_audit":
+        label = "Running full plot check"
+    elif tool_key == "center_map_on_village":
+        label = "Centering map on village"
+    elif tool_key == "fill_plot_form":
+        label = "Filling plot form fields"
+    elif tool_key == "use_device_location":
+        label = "Reading device GPS"
+    elif tool_key == "transcribe_audio":
+        label = "Listening to voice recording"
+    elif tool_key == "import_plots_from_files":
+        label = "Parsing attached plot files"
+    else:
+        cleaned = tool_key.replace("_", " ").strip()
+        label = (cleaned[:1].upper() + cleaned[1:]) if cleaned else "Checking details"
+
+    safe = sanitize_reply_text(redact_pii_in_text(label)).strip()
+    if len(safe) > 72:
+        safe = safe[:69].rstrip() + "..."
+    return safe or "Checking details"
+
+
 def build_agent_system_instruction(
     *,
     active_tab: Literal["check", "watch"],
@@ -270,6 +554,10 @@ def build_agent_system_instruction(
             "- Strictly refuse rename_group, add_plot, remove_plot, delete_group, or importing into an "
             "APPROVED (locked) group.\n"
             "- Chain steps when natural (for example: find_plots -> open_plot, or get_plot -> open_plot).\n"
+            "- If a 'Currently selected plot' section is present in the live context and the user asks a "
+            "short contextual question (such as 'why?', 'what do I need to fix?', 'is it ready?', or "
+            "'how far is the reserve?'), answer specifically about that selected plot right away "
+            "(calling get_plot if needed) without asking which plot they mean.\n"
             "- If asked to confirm replanting on a plot, call open_plot on that plot and explain clearly "
             "that only a human compliance officer can confirm replanting after checking evidence; "
             "never confirm it yourself.\n"
@@ -608,50 +896,21 @@ def _build_watch_tools(
             )
             return {"has_group": False, "message": "No active supplier group is loaded yet."}
 
-        green = [p for p in plots if effective_plot_verdict(p) == "GREEN"]
-        amber = [p for p in plots if effective_plot_verdict(p) == "AMBER"]
-        red = [p for p in plots if effective_plot_verdict(p) == "RED"]
-        total_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in plots), 2)
-        green_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in green), 2)
-        clearing_ha = round(sum(max(0.0, float(p.get("post_2020_loss_ha") or 0.0)) for p in plots), 2)
-        flagged = [_plot_state_snapshot(p) for p in (red + amber)[:10]]
+        overview, flagged = build_group_overview_data(batch, plots)
         if flagged:
             run_ctx.matched_plots = flagged
 
-        overview = redact_pii(
-            {
-                "has_group": True,
-                "group_label": batch.get("label") or "Current group",
-                "status": batch.get("status") or "READY",
-                "is_locked": batch.get("status") == "APPROVED",
-                "active_plot_count": len(plots),
-                "ready_green_count": len(green),
-                "review_amber_count": len(amber),
-                "not_ready_red_count": len(red),
-                "total_area_ha": total_ha,
-                "forest_free_verified_ha": green_ha,
-                "post_2020_clearing_ha": clearing_ha,
-                "flagged_plots": [
-                    {
-                        "plot_ref": p.get("plot_ref"),
-                        "admin_unit": p.get("admin_unit"),
-                        "district": p.get("district"),
-                        "verdict": p.get("verdict"),
-                        "nearest_reserve_name": p.get("nearest_reserve_name"),
-                        "nearest_reserve_km": p.get("nearest_reserve_km"),
-                        "post_2020_loss_ha": p.get("post_2020_loss_ha"),
-                        "ui_label": p.get("ui_label"),
-                    }
-                    for p in flagged
-                ],
-            }
-        )
         run_ctx.tool_results["get_group_overview"] = overview
         _record_agent_step(
             run_ctx,
             tool="get_group_overview",
             title="Inspect Group Overview",
-            summary=f"Read {len(plots)} plot(s): {len(green)} Ready, {len(amber)} Review, {len(red)} Not ready.",
+            summary=(
+                f"Read {overview['active_plot_count']} plot(s): "
+                f"{overview['ready_green_count']} Ready, "
+                f"{overview['review_amber_count']} Review, "
+                f"{overview['not_ready_red_count']} Not ready."
+            ),
             started=started,
         )
         return overview
@@ -733,23 +992,34 @@ def _build_watch_tools(
         )
         return {"count": len(matched), "plots": summaries[:10]}
 
-    def get_plot(plot_ref_or_name: str) -> dict[str, Any]:
-        """Get compliance details, satellite stats, reserve distance, and explanation by ref, owner, or village."""
+    def get_plot(plot_ref_or_name: str = "") -> dict[str, Any]:
+        """Get compliance details, satellite stats, and reserve distance by ref, owner, village, or selected plot."""
         started = time.perf_counter()
         batch, plots = _resolve_batch_and_plots()
         if batch is None or not plots:
             return {"found": False, "message": "No plots in the active group."}
-        found = fuzzy_find_plot(plots, plot_ref_or_name)
+        raw_query = (plot_ref_or_name or "").strip()
+        selected_aliases = {"", "this plot", "current", "current plot", "selected", "selected plot", "it"}
+        found: dict[str, Any] | None = None
+        if raw_query.lower() in selected_aliases:
+            sel_id = str(run_ctx.screen_context.get("selected_plot_id") or "").strip()
+            sel_ref = str(run_ctx.screen_context.get("selected_plot_ref") or "").strip()
+            if sel_id:
+                found = fuzzy_find_plot(plots, sel_id)
+            if found is None and sel_ref:
+                found = fuzzy_find_plot(plots, sel_ref)
+        else:
+            found = fuzzy_find_plot(plots, raw_query)
         if found is None:
             _record_agent_step(
                 run_ctx,
                 tool="get_plot",
                 title="Inspect Plot Details",
-                summary=f"Could not find plot matching '{plot_ref_or_name}'.",
+                summary=f"Could not find plot matching '{raw_query or 'selected plot'}'.",
                 started=started,
                 status="warning",
             )
-            return {"found": False, "query": plot_ref_or_name}
+            return {"found": False, "query": raw_query}
 
         summary = _plot_state_snapshot(found)
         run_ctx.matched_plots = [summary]

@@ -1822,6 +1822,36 @@ export interface AtlasAssistResponse {
   used_fallback: boolean;
 }
 
+export interface AtlasLiveStepEvent {
+  step_id: string;
+  tool: string;
+  state: "running" | "done";
+  status?: string;
+  label: string;
+  summary?: string;
+  step?: TraceStep;
+}
+
+export interface AtlasDeltaEvent {
+  text: string;
+  delta: string;
+}
+
+export interface AtlasGroupOpenerResponse {
+  has_group: boolean;
+  batch_id: string | null;
+  group_label: string | null;
+  opener_text: string;
+  suggestions: string[];
+  active_plot_count: number;
+  ready_green_count: number;
+  review_amber_count: number;
+  not_ready_red_count: number;
+  closest_reserve_plot_ref: string | null;
+  closest_reserve_name: string | null;
+  closest_reserve_km: number | null;
+}
+
 export interface AtlasAssistOptions {
   message?: string | null;
   activeTab: AtlasActiveTab;
@@ -1838,11 +1868,12 @@ export interface AtlasAssistOptions {
   signal?: AbortSignal;
 }
 
-export async function assistWithAtlas(
+function buildAtlasRequestInit(
   options: AtlasAssistOptions,
-): Promise<AtlasAssistResponse> {
+  acceptHeader: string,
+): { headers: Record<string, string>; body: BodyInit } {
   const headers: Record<string, string> = {
-    Accept: "application/json",
+    Accept: acceptHeader,
   };
   if (options.idToken) {
     headers.Authorization = `Bearer ${options.idToken}`;
@@ -1922,6 +1953,14 @@ export async function assistWithAtlas(
     });
   }
 
+  return { headers, body };
+}
+
+export async function assistWithAtlas(
+  options: AtlasAssistOptions,
+): Promise<AtlasAssistResponse> {
+  const { headers, body } = buildAtlasRequestInit(options, "application/json");
+
   const response = await fetch(`${API_BASE_URL}/atlas/assist`, {
     method: "POST",
     headers,
@@ -1938,6 +1977,170 @@ export async function assistWithAtlas(
   }
 
   return (await response.json()) as AtlasAssistResponse;
+}
+
+export async function assistWithAtlasStream(
+  options: AtlasAssistOptions & {
+    onStep?: (step: AtlasLiveStepEvent) => void;
+    onDelta?: (delta: AtlasDeltaEvent) => void;
+  },
+): Promise<AtlasAssistResponse> {
+  const signal = options.signal;
+  const allowFallbackRetry = !options.confirmationAction;
+  const { headers, body } = buildAtlasRequestInit(options, "text/event-stream");
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/atlas/assist/stream`, {
+      method: "POST",
+      headers,
+      body,
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted || !allowFallbackRetry) {
+      throw err;
+    }
+    return assistWithAtlas(options);
+  }
+
+  if (!response.ok) {
+    if (
+      allowFallbackRetry &&
+      (response.status === 404 || response.status === 405 || response.status === 501)
+    ) {
+      return assistWithAtlas(options);
+    }
+    const detail = await parseErrorDetail(
+      response,
+      `Assistant request failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  if (!response.body || (!contentType.includes("text/event-stream") && contentType.includes("application/json"))) {
+    if (contentType.includes("application/json")) {
+      return (await response.json()) as AtlasAssistResponse;
+    }
+    if (allowFallbackRetry) {
+      return assistWithAtlas(options);
+    }
+    throw new ApiError(500, "Assistant stream was unavailable.");
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResult: AtlasAssistResponse | null = null;
+  let streamErrorDetail: string | null = null;
+
+  const handleFrame = (parsed: { event: string; data: string } | null) => {
+    if (!parsed) return;
+    if (parsed.event === "step") {
+      try {
+        const stepEv = JSON.parse(parsed.data) as AtlasLiveStepEvent;
+        options.onStep?.(stepEv);
+      } catch {
+        // Ignore malformed partial step frame.
+      }
+    } else if (parsed.event === "delta") {
+      try {
+        const deltaEv = JSON.parse(parsed.data) as AtlasDeltaEvent;
+        options.onDelta?.(deltaEv);
+      } catch {
+        // Ignore malformed partial delta frame.
+      }
+    } else if (parsed.event === "result") {
+      finalResult = JSON.parse(parsed.data) as AtlasAssistResponse;
+    } else if (parsed.event === "error") {
+      try {
+        const errObj = JSON.parse(parsed.data) as { detail?: string };
+        streamErrorDetail = errObj.detail || "Assistant stream interrupted.";
+      } catch {
+        streamErrorDetail = "Assistant stream interrupted.";
+      }
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: !done });
+        const normalized = buffer.replace(/\r\n/g, "\n");
+        const parts = normalized.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          handleFrame(parseSseEventBlock(part));
+        }
+      }
+      if (done) {
+        if (buffer.trim()) {
+          handleFrame(parseSseEventBlock(buffer));
+        }
+        break;
+      }
+    }
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
+    if (!finalResult && allowFallbackRetry) {
+      return assistWithAtlas(options);
+    }
+    if (!finalResult) {
+      throw err;
+    }
+  }
+
+  if (finalResult) {
+    return finalResult;
+  }
+  if (streamErrorDetail && !allowFallbackRetry) {
+    throw new ApiError(500, streamErrorDetail);
+  }
+  if (allowFallbackRetry) {
+    return assistWithAtlas(options);
+  }
+  throw new ApiError(500, streamErrorDetail || "Assistant stream ended without a response.");
+}
+
+export async function fetchAtlasGroupOpener(
+  idToken: string,
+  options?: {
+    batchId?: string | null;
+    language?: LanguageCode;
+    signal?: AbortSignal;
+  },
+): Promise<AtlasGroupOpenerResponse> {
+  const params = new URLSearchParams();
+  if (options?.batchId && options.batchId.trim()) {
+    params.set("batch_id", options.batchId.trim());
+  }
+  if (options?.language) {
+    params.set("language", options.language);
+  }
+  const query = params.toString() ? `?${params.toString()}` : "";
+  const response = await fetch(`${API_BASE_URL}/atlas/opener${query}`, {
+    method: "GET",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      Accept: "application/json",
+    },
+    cache: "no-store",
+    signal: options?.signal,
+  });
+
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to load assistant group opener (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+
+  return (await response.json()) as AtlasGroupOpenerResponse;
 }
 
 export interface BenchmarkCategoryScore {

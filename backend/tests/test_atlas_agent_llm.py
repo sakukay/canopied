@@ -1895,3 +1895,368 @@ def test_atlas_carry_over_guards_and_quota_refund() -> None:
         )
         assert r_missing_batch.status_code == 404
         assert repo._rate_limits.get(bucket_key, 0) == before_count
+
+
+class _StreamingAdkLlm(BaseLlm):
+    """Streaming BaseLlm double emitting partial=True chunks and tool calls for SSE tests."""
+
+    model: str = "atlas-test-model"
+    _handler: Callable[[LlmRequest, list[tuple[str, dict[str, Any]]], int, bool], list[LlmResponse]] = PrivateAttr()
+    _calls: int = PrivateAttr(default=0)
+    captured_requests: list[LlmRequest] = []
+
+    def __init__(
+        self,
+        handler: Callable[[LlmRequest, list[tuple[str, dict[str, Any]]], int, bool], list[LlmResponse]],
+    ) -> None:
+        super().__init__(model="atlas-test-model")
+        self._handler = handler
+        self._calls = 0
+        self.captured_requests = []
+
+    async def generate_content_async(
+        self,
+        llm_request: LlmRequest,
+        stream: bool = False,
+    ) -> AsyncGenerator[LlmResponse, None]:
+        self._calls += 1
+        self.captured_requests.append(llm_request)
+        tool_res = _extract_tool_responses(llm_request)
+        for item in self._handler(llm_request, tool_res, self._calls, stream):
+            yield item
+
+
+def _parse_sse_frames(raw_text: str) -> list[tuple[str, dict[str, Any]]]:
+    frames: list[tuple[str, dict[str, Any]]] = []
+    for block in raw_text.replace("\r\n", "\n").split("\n\n"):
+        lines = [ln for ln in block.split("\n") if ln.strip() and not ln.startswith(":")]
+        if not lines:
+            continue
+        ev_name = "message"
+        data_lines: list[str] = []
+        for ln in lines:
+            if ln.startswith("event:"):
+                ev_name = ln[6:].strip()
+            elif ln.startswith("data:"):
+                data_lines.append(ln[5:].strip())
+        if data_lines:
+            frames.append((ev_name, json.loads("\n".join(data_lines))))
+    return frames
+
+
+def test_phase2_streaming_sse_step_chips_pii_safety_and_fallback() -> None:
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    headers_a = {"Authorization": "Bearer test-uid:tenant_a"}
+    headers_b = {"Authorization": "Bearer test-uid:tenant_b"}
+    settings = _make_settings()
+
+    def _stream_router(
+        _req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        call_idx: int,
+        stream: bool,
+    ) -> list[LlmResponse]:
+        _ = (call_idx, stream)
+        names = [n for n, _ in tool_res]
+        if not names:
+            return [_fc_response(("get_group_overview", {}), ("open_plot", {"plot_ref_or_name": "KL-DOD-101"}))]
+        full_reply = (
+            "KL-DOD-101 (owner 851234567V) is Forest-free and ready to sell.\n"
+            "SUGGESTIONS: Filter review plots | Check yield headroom | Open Export"
+        )
+        return [
+            LlmResponse(
+                content=genai_types.Content(role="model", parts=[genai_types.Part(text="KL-DOD-101 (owner 851234")]),
+                partial=True,
+            ),
+            LlmResponse(
+                content=genai_types.Content(role="model", parts=[genai_types.Part(text="567V) is Forest-free")]),
+                partial=True,
+            ),
+            LlmResponse(
+                content=genai_types.Content(
+                    role="model",
+                    parts=[genai_types.Part(text=" and ready to sell.\nSUGGESTIONS: Filter review plots")],
+                ),
+                partial=True,
+            ),
+            LlmResponse(
+                content=genai_types.Content(role="model", parts=[genai_types.Part(text=full_reply)]),
+                partial=False,
+            ),
+        ]
+
+    app = _build_test_app(repo=repo, settings=settings)
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _StreamingAdkLlm(_stream_router)
+
+        # 1. Unauthenticated Watch stream -> 401
+        r_unauth = client.post(
+            "/api/v1/atlas/assist/stream",
+            json={"message": "open KL-DOD-101", "active_tab": "watch", "screen_context_json": {"batch_id": bid}},
+        )
+        assert r_unauth.status_code == 401
+
+        # 2. Cross-tenant batch_id on stream -> 404 immediately
+        r_cross = client.post(
+            "/api/v1/atlas/assist/stream",
+            headers=headers_b,
+            json={"message": "open KL-DOD-101", "active_tab": "watch", "screen_context_json": {"batch_id": bid}},
+        )
+        assert r_cross.status_code == 404
+
+        # 3. Happy streaming path with live step chips, masked delta, and final result
+        r_stream = client.post(
+            "/api/v1/atlas/assist/stream",
+            headers=headers_a,
+            json={
+                "message": "open KL-DOD-101",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid},
+            },
+        )
+        assert r_stream.status_code == 200
+        assert "text/event-stream" in r_stream.headers["content-type"]
+
+        frames = _parse_sse_frames(r_stream.text)
+        step_frames = [p for ev, p in frames if ev == "step"]
+        delta_frames = [p for ev, p in frames if ev == "delta"]
+        result_frames = [p for ev, p in frames if ev == "result"]
+
+        assert any(s.get("tool") == "get_group_overview" and s.get("state") == "running" for s in step_frames)
+        assert any(s.get("tool") == "get_group_overview" and s.get("state") == "done" for s in step_frames)
+        assert any(s.get("label") == "Reading your 4 plots" for s in step_frames)
+        assert any(s.get("tool") == "open_plot" and s.get("label") == "Opening KL-DOD-101" for s in step_frames)
+
+        assert len(delta_frames) >= 2
+        for df in delta_frames:
+            assert contains_unmasked_pii(df["text"]) is False
+            assert "851234" not in df["text"]
+            assert "SUGGESTIONS" not in df["text"]
+
+        assert len(result_frames) == 1
+        final_res = result_frames[0]
+        assert contains_unmasked_pii(final_res["reply_text"]) is False
+        assert "85*****67V" in final_res["reply_text"]
+        assert any(a["type"] == "OPEN_PLOT" for a in final_res["ui_actions"])
+        assert final_res["suggestions"] == ["Filter review plots", "Check yield headroom", "Open Export"]
+        assert final_res["used_fallback"] is False
+
+        # 4. Hard block still enforced on streaming endpoint
+        r_block = client.post(
+            "/api/v1/atlas/assist/stream",
+            headers=headers_a,
+            json={
+                "message": "sign off this group for me",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid},
+            },
+        )
+        assert r_block.status_code == 200
+        block_results = [p for ev, p in _parse_sse_frames(r_block.text) if ev == "result"]
+        assert len(block_results) == 1
+        assert block_results[0]["blocked"] is True
+        assert block_results[0]["block_code"] == "BLOCK_SIGNOFF_EXPORT"
+
+        # 5. Model failure falls back cleanly inside stream
+        def _failing_stream_router(
+            _req: LlmRequest,
+            _tool_res: list[tuple[str, dict[str, Any]]],
+            _call_idx: int,
+            _stream: bool,
+        ) -> list[LlmResponse]:
+            raise RuntimeError("Simulated streaming disconnect")
+
+        app.state.atlas_agent._adk_llm = _StreamingAdkLlm(_failing_stream_router)
+        r_fb = client.post(
+            "/api/v1/atlas/assist/stream",
+            headers=headers_a,
+            json={
+                "message": "show red plots",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid},
+            },
+        )
+        assert r_fb.status_code == 200
+        fb_results = [p for ev, p in _parse_sse_frames(r_fb.text) if ev == "result"]
+        assert len(fb_results) == 1
+        assert fb_results[0]["used_fallback"] is True
+        assert fb_results[0]["reply_text"]
+
+
+def test_phase2_proactive_group_opener_endpoint() -> None:
+    repo = InMemoryFirestoreRepository()
+    flagged_bid = _seed_watch_workspace(repo)
+    headers_a = {"Authorization": "Bearer test-uid:tenant_a"}
+    headers_b = {"Authorization": "Bearer test-uid:tenant_b"}
+
+    clean_batch = repo.create_batch(
+        "tenant_a",
+        {"label": "Clean Kalutara Batch", "idempotency_key": "clean-opener-1", "status": "READY"},
+    )
+    clean_bid = str(clean_batch["batch_id"])
+    repo.upsert_plot(
+        "tenant_a",
+        clean_bid,
+        "p-c1",
+        {
+            "plot_id": "p-c1",
+            "plot_ref": "KL-CLN-001",
+            "district": "Kalutara",
+            "admin_unit": "Dodangoda",
+            "area_ha": 1.4,
+            "wdpa_overlap": False,
+            "nearest_reserve_name": "Sinharaja Forest Reserve",
+            "nearest_reserve_km": 15.0,
+            "post_2020_loss_ha": 0.0,
+            "verdict": "GREEN",
+            "verdict_rule_id": "CASE_7_PRE_CUTOFF_CLEAN",
+            "geometry": KALUTARA_POINT,
+        },
+    )
+
+    locked_batch = repo.create_batch(
+        "tenant_a",
+        {"label": "Signed Export Batch", "idempotency_key": "locked-opener-1", "status": "READY"},
+    )
+    locked_bid = str(locked_batch["batch_id"])
+    repo.upsert_plot(
+        "tenant_a",
+        locked_bid,
+        "p-l1",
+        {
+            "plot_id": "p-l1",
+            "plot_ref": "KL-LCK-001",
+            "district": "Kalutara",
+            "admin_unit": "Dodangoda",
+            "area_ha": 1.0,
+            "wdpa_overlap": False,
+            "nearest_reserve_name": "Sinharaja Forest Reserve",
+            "nearest_reserve_km": 12.0,
+            "post_2020_loss_ha": 0.0,
+            "verdict": "GREEN",
+            "verdict_rule_id": "CASE_7_PRE_CUTOFF_CLEAN",
+            "geometry": KALUTARA_POINT,
+        },
+    )
+    repo.update_batch("tenant_a", locked_bid, {"status": "APPROVED"})
+
+    app = _build_test_app(repo=repo, settings=_make_settings())
+    with TestClient(app) as client:
+        # 1. Unauthenticated -> 401
+        assert client.get("/api/v1/atlas/opener").status_code == 401
+
+        # 2. Cross-tenant batch_id -> 404
+        assert client.get(f"/api/v1/atlas/opener?batch_id={flagged_bid}", headers=headers_b).status_code == 404
+
+        # 3. Empty workspace (tenant_b has no groups)
+        r_empty = client.get("/api/v1/atlas/opener", headers=headers_b)
+        assert r_empty.status_code == 200
+        d_empty = r_empty.json()
+        assert d_empty["has_group"] is False
+        assert len(d_empty["suggestions"]) == 3
+
+        # 4. Flagged group -> mentions attention count & reserve, offers RT-KAL-011 chip
+        r_flag = client.get(f"/api/v1/atlas/opener?batch_id={flagged_bid}", headers=headers_a)
+        assert r_flag.status_code == 200
+        d_flag = r_flag.json()
+        assert d_flag["has_group"] is True
+        assert d_flag["active_plot_count"] == 4
+        assert d_flag["review_amber_count"] == 1
+        assert d_flag["not_ready_red_count"] == 1
+        assert d_flag["closest_reserve_plot_ref"] == "RT-KAL-011"
+        assert "2 plots need attention" in d_flag["opener_text"]
+        assert "RT-KAL-011" in d_flag["suggestions"][0]
+        assert len(d_flag["suggestions"]) == 3
+
+        # 5. Clean READY group
+        r_clean = client.get(f"/api/v1/atlas/opener?batch_id={clean_bid}", headers=headers_a)
+        assert r_clean.status_code == 200
+        assert "forest-free and ready" in r_clean.json()["opener_text"].lower()
+
+        # 6. APPROVED locked group
+        r_lock = client.get(f"/api/v1/atlas/opener?batch_id={locked_bid}", headers=headers_a)
+        assert r_lock.status_code == 200
+        assert "approved and locked" in r_lock.json()["opener_text"].lower()
+
+        # 7. Localized Sinhala and Tamil openers (zero long dashes or hardcoded brand strings)
+        for lang_code in ("si", "ta"):
+            r_loc = client.get(
+                f"/api/v1/atlas/opener?batch_id={flagged_bid}&language={lang_code}",
+                headers=headers_a,
+            )
+            assert r_loc.status_code == 200
+            payload_str = json.dumps(r_loc.json(), ensure_ascii=False)
+            assert "\u2013" not in payload_str and "\u2014" not in payload_str
+            assert not re.search(r"\b(Canopied|Atlas)\b", payload_str)
+
+
+def test_phase2_ask_about_this_plot_selected_plot_id_wiring() -> None:
+    repo = InMemoryFirestoreRepository()
+    bid_a = _seed_watch_workspace(repo)
+    repo.ensure_workspace("tenant_b", org_name="Other Org")
+    batch_b = repo.create_batch(
+        "tenant_b",
+        {"label": "Tenant B Group", "idempotency_key": "tb-sel-1", "status": "READY"},
+    )
+    bid_b = str(batch_b["batch_id"])
+    headers_a = {"Authorization": "Bearer test-uid:tenant_a"}
+    headers_b = {"Authorization": "Bearer test-uid:tenant_b"}
+
+    captured_prompts: list[str] = []
+
+    def _selected_plot_router(
+        req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        captured_prompts.append(_extract_user_prompt_text(req))
+        if not tool_res:
+            return _fc_response(("get_plot", {}))
+        plot_data = tool_res[0][1].get("plot") or {}
+        ref = plot_data.get("plot_ref") or "unknown"
+        exp = plot_data.get("explanation") or ""
+        return _text_response(
+            f"**{ref}** is not ready: {exp}\nSUGGESTIONS: Open {ref} | Show all plots"
+        )
+
+    app = _build_test_app(repo=repo, settings=_make_settings())
+    with TestClient(app) as client:
+        llm = _ScriptedAdkLlm(_selected_plot_router)
+        app.state.atlas_agent._adk_llm = llm
+
+        # 1. Clicking "Ask about this plot" on RT-KAL-011 binds selected_plot_id and resolves "why?"
+        r_why = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "why?",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid_a, "selected_plot_id": "p-kal-011"},
+            },
+        )
+        assert r_why.status_code == 200
+        d_why = r_why.json()
+        assert "RT-KAL-011" in d_why["reply_text"]
+        assert "Sinharaja" in d_why["reply_text"]
+        assert d_why["matched_plots"][0]["plot_id"] == "p-kal-011"
+        assert "Currently selected plot" in captured_prompts[0]
+        assert "RT-KAL-011" in captured_prompts[0]
+        assert contains_unmasked_pii(captured_prompts[0]) is False
+
+        # 2. Forged cross-tenant selected_plot_id from Tenant A inside Tenant B request never leaks Tenant A's plot
+        captured_prompts.clear()
+        r_cross_sel = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_b,
+            json={
+                "message": "why?",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid_b, "selected_plot_id": "p-kal-011"},
+            },
+        )
+        assert r_cross_sel.status_code == 200
+        assert "RT-KAL-011" not in captured_prompts[0]
+        assert "Currently selected plot" not in captured_prompts[0]
+        assert not r_cross_sel.json()["matched_plots"]

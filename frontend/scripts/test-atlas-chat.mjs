@@ -153,8 +153,10 @@ test("trilingual atlas dictionary keys match and chat UI uses zero dangerouslySe
   }
 
   const enAtlasKeys = Object.keys(loaded.en.atlas).sort();
+  const enWatchKeys = Object.keys(loaded.en.watch).sort();
   for (const lang of ["si", "ta"]) {
     assert.deepEqual(Object.keys(loaded[lang].atlas).sort(), enAtlasKeys);
+    assert.deepEqual(Object.keys(loaded[lang].watch).sort(), enWatchKeys);
   }
 
   for (const rel of [
@@ -163,6 +165,7 @@ test("trilingual atlas dictionary keys match and chat UI uses zero dangerouslySe
     "src/components/shell/AssistantResultCard.tsx",
     "src/components/check/PlotCheckClient.tsx",
     "src/components/watch/ForestWatchClient.tsx",
+    "src/components/watch/PlotDetailPanel.tsx",
   ]) {
     const content = fs.readFileSync(path.join(FRONTEND_DIR, rel), "utf8");
     assert.equal(
@@ -290,5 +293,194 @@ test("Phase 1B: 6-attachment limit, structured CSV/GeoJSON/KML composer validati
     "draft_plots_from_list",
   ]) {
     assert.ok(labelsSource.includes(toolName), `humanLabels.ts missing Phase 1B tool ${toolName}`);
+  }
+});
+
+test("Phase 2: mergeLiveStep, buildLocalWatchOpener (EN/SI/TA), and assistWithAtlasStream SSE + disconnect fallback", async () => {
+  const { mergeLiveStep, buildLocalWatchOpener } = loadAtlasFormattingModule();
+
+  // 1. mergeLiveStep updates running -> done in place without duplicates
+  let steps = [];
+  steps = mergeLiveStep(steps, {
+    step_id: "ATLAS_GET_GROUP_OVERVIEW",
+    tool: "get_group_overview",
+    state: "running",
+    label: "Reading your 4 plots",
+  });
+  steps = mergeLiveStep(steps, {
+    step_id: "ATLAS_GET_GROUP_OVERVIEW",
+    tool: "get_group_overview",
+    state: "done",
+    status: "ok",
+    label: "Reading your 4 plots",
+  });
+  steps = mergeLiveStep(steps, {
+    step_id: "ATLAS_OPEN_PLOT",
+    tool: "open_plot",
+    state: "running",
+    label: "Opening KL-DOD-101",
+  });
+  assert.equal(steps.length, 2);
+  assert.equal(steps[0].state, "done");
+  assert.equal(steps[1].state, "running");
+
+  // 2. buildLocalWatchOpener covers flagged, clean, approved, empty across EN/SI/TA cleanly
+  const flaggedPlots = [
+    { plotRef: "KL-DOD-101", verdict: "GREEN", nearestReserveKm: 18.4, wdpaOverlap: false },
+    { plotRef: "KL-KOB-021", verdict: "AMBER", nearestReserveKm: 2.4, wdpaOverlap: false },
+    { plotRef: "RT-KAL-011", verdict: "RED", nearestReserveKm: 0.0, wdpaOverlap: true },
+  ];
+  for (const lang of ["en", "si", "ta"]) {
+    const fRes = buildLocalWatchOpener(flaggedPlots, "Dec Group", false, lang);
+    assert.equal(fRes.suggestions.length, 3);
+    assert.ok(fRes.suggestions[0].includes("RT-KAL-011"));
+    assert.equal(/[\u2013\u2014]/.test(fRes.opener_text), false);
+    assert.equal(/\b(Canopied|Atlas)\b/.test(fRes.opener_text), false);
+
+    const cRes = buildLocalWatchOpener(
+      [{ plotRef: "KL-DOD-101", verdict: "GREEN", nearestReserveKm: 15, wdpaOverlap: false }],
+      "Clean Group",
+      false,
+      lang,
+    );
+    assert.equal(cRes.suggestions.length, 3);
+
+    const lRes = buildLocalWatchOpener(
+      [{ plotRef: "KL-DOD-101", verdict: "GREEN", nearestReserveKm: 15, wdpaOverlap: false }],
+      "Signed Group",
+      true,
+      lang,
+    );
+    assert.equal(lRes.suggestions.length, 3);
+
+    const eRes = buildLocalWatchOpener([], "Empty Group", false, lang);
+    assert.equal(eRes.suggestions.length, 3);
+  }
+
+  // 3. assistWithAtlasStream parses SSE step/delta/result and handles disconnect fallback safely
+  const apiPath = path.join(FRONTEND_DIR, "src", "lib", "api.ts");
+  const apiTranspiled = ts.transpileModule(fs.readFileSync(apiPath, "utf8"), {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      esModuleInterop: true,
+    },
+    fileName: apiPath,
+  });
+  const apiMod = { exports: {} };
+  new Function("exports", "require", "module", "__filename", "__dirname", apiTranspiled.outputText)(
+    apiMod.exports,
+    createRequire(apiPath),
+    apiMod,
+    apiPath,
+    path.dirname(apiPath),
+  );
+
+  const origFetch = globalThis.fetch;
+  try {
+    // 3a. Happy SSE stream
+    const encoder = new TextEncoder();
+    globalThis.fetch = async (url) => {
+      assert.ok(String(url).endsWith("/atlas/assist/stream"));
+      const stream = new ReadableStream({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'event: step\ndata: {"step_id":"S1","tool":"get_group_overview","state":"running","label":"Reading your 4 plots"}\n\n',
+            ),
+          );
+          controller.enqueue(
+            encoder.encode(
+              'event: delta\ndata: {"text":"2 plots need review.","delta":"2 plots need review."}\n\n',
+            ),
+          );
+          controller.enqueue(
+            encoder.encode(
+              'event: result\ndata: {"reply_text":"2 plots need review.","transcript":null,"language":"en","detected_language":"en","blocked":false,"block_code":null,"refused_off_topic":false,"suggestions":["Show review"],"citations":[],"ui_actions":[],"tools_called":["get_group_overview"],"tool_trace":[],"matched_plots":[],"intake":null,"audit_result":null,"fix_card":null,"rc123_checklist":null,"watchdog_result":null,"degraded":false,"used_fallback":false}\n\n',
+            ),
+          );
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    };
+
+    const seenSteps = [];
+    const seenDeltas = [];
+    const resOk = await apiMod.exports.assistWithAtlasStream({
+      message: "what is going on?",
+      activeTab: "watch",
+      idToken: "tok",
+      onStep: (s) => seenSteps.push(s),
+      onDelta: (d) => seenDeltas.push(d),
+    });
+    assert.equal(seenSteps.length, 1);
+    assert.equal(seenSteps[0].label, "Reading your 4 plots");
+    assert.equal(seenDeltas.length, 1);
+    assert.equal(resOk.reply_text, "2 plots need review.");
+
+    // 3b. Stream disconnect falls back to /atlas/assist for normal turns
+    const seenUrls = [];
+    globalThis.fetch = async (url) => {
+      seenUrls.push(String(url));
+      if (String(url).endsWith("/atlas/assist/stream")) {
+        throw new Error("Stream disconnected");
+      }
+      return new Response(
+        JSON.stringify({
+          reply_text: "Fallback worked.",
+          transcript: null,
+          language: "en",
+          detected_language: "en",
+          blocked: false,
+          block_code: null,
+          refused_off_topic: false,
+          suggestions: [],
+          citations: [],
+          ui_actions: [],
+          tools_called: [],
+          tool_trace: [],
+          matched_plots: [],
+          intake: null,
+          audit_result: null,
+          fix_card: null,
+          rc123_checklist: null,
+          watchdog_result: null,
+          degraded: false,
+          used_fallback: false,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const resFb = await apiMod.exports.assistWithAtlasStream({
+      message: "open KL-DOD-101",
+      activeTab: "watch",
+      idToken: "tok",
+    });
+    assert.equal(resFb.reply_text, "Fallback worked.");
+    assert.equal(seenUrls.length, 2);
+    assert.ok(seenUrls[1].endsWith("/atlas/assist"));
+
+    // 3c. Confirmed mutation disconnect does NOT auto-retry /atlas/assist
+    const confUrls = [];
+    globalThis.fetch = async (url) => {
+      confUrls.push(String(url));
+      throw new Error("Network drop after confirm");
+    };
+    await assert.rejects(
+      () =>
+        apiMod.exports.assistWithAtlasStream({
+          activeTab: "watch",
+          idToken: "tok",
+          confirmationAction: { confirmation_id: "c1", decision: "yes" },
+        }),
+      /Network drop after confirm/,
+    );
+    assert.equal(confUrls.length, 1);
+  } finally {
+    globalThis.fetch = origFetch;
   }
 });
