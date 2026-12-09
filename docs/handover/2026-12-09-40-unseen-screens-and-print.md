@@ -96,12 +96,12 @@ All Sinhala (`si.json`) and Tamil (`ta.json`) translations across the 18 namespa
   2. Added an invalid-date guard around `input.signedAt` in `buildPrintableSignedBatchAuditReportHtml` (`frontend/src/lib/landReport.ts`).
 - Left `handleInspectPhoto` (`ForestWatchClient.tsx`) returning `null` for unsynced offline sample batches (noted below for review).
 
-## 6. Auto-Decided Items (Pending Review)
+## 6. Auto-Decided Items (Approved)
 
-- **`home.heroTitle` locale key ("Auto-decided, pending review"):** Added `home.heroTitle` in `en.json`, `si.json`, and `ta.json` and rendered `lang === "en" ? BRAND.tagline : h.heroTitle` in `HomePageClient.tsx` so English keeps `BRAND.tagline` verbatim while Sinhala and Tamil display translated hero titles.
-- **`StorageNoticeBanner` localStorage key ("Auto-decided, pending review"):** Stored non-PII acknowledgment in `cnp.storage-notice-ack` via an essential-storage notice banner rather than blocking first visit with a modal dialog.
-- **`PrivacyPageClient` split ("Auto-decided, pending review"):** Extracted `frontend/src/components/site/PrivacyPageClient.tsx` as a client component so `frontend/src/app/privacy/page.tsx` preserves server-side `metadata` + `openGraph` while translating the privacy page cleanly via `useLanguage()`.
-- **Offline sample photo inspection ("Auto-decided, pending review"):** Preserved `handleInspectPhoto` returning `null` when `!batch.isBackendSynced` so unsynced sample batches do not fabricate AI inspection results without the server endpoint.
+- **`home.heroTitle` locale key ("Approved 1A"):** Added `home.heroTitle` in `en.json`, `si.json`, and `ta.json` and rendered `lang === "en" ? BRAND.tagline : h.heroTitle` in `HomePageClient.tsx` so English keeps `BRAND.tagline` verbatim while Sinhala and Tamil display translated hero titles.
+- **`StorageNoticeBanner` localStorage key ("Approved 2A"):** Stored non-PII acknowledgment in `cnp.storage-notice-ack` via an essential-storage notice banner rather than blocking first visit with a modal dialog.
+- **`PrivacyPageClient` split ("Approved 3A"):** Extracted `frontend/src/components/site/PrivacyPageClient.tsx` as a client component so `frontend/src/app/privacy/page.tsx` preserves server-side `metadata` + `openGraph` while translating the privacy page cleanly via `useLanguage()`.
+- **Offline sample photo inspection ("Approved 4A"):** Preserved `handleInspectPhoto` returning `null` when `!batch.isBackendSynced` so unsynced sample batches do not fabricate AI inspection results without the server endpoint.
 
 ## 7. Proposed Spec / FRD Changes
 
