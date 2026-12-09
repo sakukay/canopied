@@ -146,7 +146,7 @@ export function HomePageClient() {
                 onClick={handleHeroCheckClick}
               >
                 <span>{h.checkCta}</span>
-                <span className="bi" aria-hidden="true">
+                <span className="bi bi-arrow" aria-hidden="true">
                   <ArrowUpRight size={17} weight="regular" />
                 </span>
               </Link>
@@ -290,7 +290,7 @@ export function HomePageClient() {
             </ul>
             <Link className="btn btn-lime btn-split" href="/check">
               <span>{h.checkCta}</span>
-              <span className="bi" aria-hidden="true">
+              <span className="bi bi-arrow" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>
@@ -332,7 +332,7 @@ export function HomePageClient() {
               href={signedIn ? "/watch" : "/signin"}
             >
               <span>{h.watchCta}</span>
-              <span className="bi" aria-hidden="true">
+              <span className="bi bi-arrow" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>
@@ -401,7 +401,7 @@ export function HomePageClient() {
         <div style={{ textAlign: "center", marginTop: "22px" }} className="rv">
           <Link className="btn btn-line btn-split" href="/accuracy">
             <span>{h.accuracyCta}</span>
-            <span className="bi" aria-hidden="true">
+            <span className="bi bi-arrow" aria-hidden="true">
               <ArrowUpRight size={17} weight="regular" />
             </span>
           </Link>
@@ -431,7 +431,7 @@ export function HomePageClient() {
               href="/how-it-works"
             >
               <span>{h.howItWorksCta}</span>
-              <span className="bi" aria-hidden="true">
+              <span className="bi bi-arrow" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>

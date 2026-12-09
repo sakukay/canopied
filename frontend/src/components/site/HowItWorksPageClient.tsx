@@ -79,7 +79,7 @@ export function HowItWorksPageClient() {
           <div className="rv" style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
             <Link className="btn btn-lime btn-split" href="/check">
               <span>{hw.checkCta}</span>
-              <span className="bi" aria-hidden="true">
+              <span className="bi bi-arrow" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>
@@ -162,7 +162,7 @@ export function HowItWorksPageClient() {
               href="/check"
             >
               <span>{hw.checkCta}</span>
-              <span className="bi" aria-hidden="true">
+              <span className="bi bi-arrow" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>
@@ -203,7 +203,7 @@ export function HowItWorksPageClient() {
               href={signedIn ? "/watch" : "/signin"}
             >
               <span>{hw.watchCta}</span>
-              <span className="bi" aria-hidden="true">
+              <span className="bi bi-arrow" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>
@@ -316,7 +316,7 @@ export function HowItWorksPageClient() {
             style={{ marginTop: "6px" }}
           >
             <span>{hw.privacyCta}</span>
-            <span className="bi" aria-hidden="true">
+            <span className="bi bi-arrow" aria-hidden="true">
               <ArrowUpRight size={17} weight="regular" />
             </span>
           </Link>

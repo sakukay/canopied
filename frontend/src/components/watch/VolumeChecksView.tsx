@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle,
+  Copy,
   LockSimple,
   Notebook,
   Package,
@@ -15,11 +16,13 @@ import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { CountUpNumber } from "@/components/kit/CountUpNumber";
 import type { AnnualLedgerEntry } from "@/lib/api";
 import type { WatchBatchView } from "@/lib/batchUpload";
+import { interpolate } from "@/lib/i18n";
 import { BOM_PRESETS } from "@/lib/sampleWatchData";
 
 interface VolumeChecksViewProps {
   batch: WatchBatchView;
   isLocked: boolean;
+  duplicating: boolean;
   ledgerYear: number;
   ledgerEntries: AnnualLedgerEntry[];
   savingCustoms: boolean;
@@ -30,16 +33,19 @@ interface VolumeChecksViewProps {
     harvestDays?: number;
     narUnits?: number | null;
   }) => Promise<void>;
+  onDuplicateAsDraft: () => void;
   onRequestResetWorkspace: () => void;
 }
 
 export default function VolumeChecksView({
   batch,
   isLocked,
+  duplicating,
   ledgerYear,
   ledgerEntries,
   savingCustoms,
   onSaveCustoms,
+  onDuplicateAsDraft,
   onRequestResetWorkspace,
 }: VolumeChecksViewProps) {
   const { messages } = useLanguage();
@@ -135,12 +141,30 @@ export default function VolumeChecksView({
       </div>
 
       <div className="lockbar">
-        <LockSimple size={18} weight="fill" className="lockbar-icon" aria-hidden="true" />
-        <span>
-          {isLocked
-            ? `Approved on ${batch.signedAt ? new Date(batch.signedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "today"} by ${batch.signedByName || "Compliance officer"} | locked. Plots and details can't be changed.`
-            : "Approved and locked"}
-        </span>
+        <div className="lockbar-copy">
+          <LockSimple size={18} weight="fill" className="lockbar-icon" aria-hidden="true" />
+          <div>
+            <div>
+              {isLocked
+                ? interpolate(wm.approvedLockedBanner, {
+                    officer: batch.signedByName || "Compliance officer",
+                  })
+                : wm.approvedLockedChip}
+            </div>
+            <div className="lockbar-sub">{wm.approvedLockedExplain}</div>
+          </div>
+        </div>
+        <div className="lockbar-actions">
+          <button
+            type="button"
+            className="btn btn-lime btn-sm"
+            disabled={duplicating}
+            onClick={onDuplicateAsDraft}
+          >
+            <Copy size={15} weight="light" aria-hidden="true" />
+            <span>{duplicating ? wm.duplicatingDraftBtn : wm.duplicateAsDraftBtn}</span>
+          </button>
+        </div>
       </div>
 
       <div className="vbody">
@@ -304,10 +328,10 @@ export default function VolumeChecksView({
           <div className="sect full">
             <h3>
               <Notebook size={18} weight="light" aria-hidden="true" />
-              <span>{ledgerYear} yearly record</span>
+              <span>{interpolate(wm.ledgerHeading, { year: ledgerYear })}</span>
             </h3>
             <p className="small -mt-1 mb-2.5">
-              Rubber already supplied from each plot this year, across approved shipments, so a plot can&apos;t be used for more rubber than it can grow.
+              {wm.ledgerSubtitle}
             </p>
             <div className="overflow-x-auto">
               <table className="ledger">
@@ -324,7 +348,7 @@ export default function VolumeChecksView({
                   {ledgerEntries.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="small py-4">
-                        {wm.ledgerEmpty}
+                        {interpolate(wm.ledgerEmpty, { year: ledgerYear })}
                       </td>
                     </tr>
                   ) : (

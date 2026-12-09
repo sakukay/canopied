@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import math
 import re
 import time
 from collections.abc import Callable
@@ -1325,8 +1326,13 @@ def _build_watch_tools(
         if len(total_batch_plots) >= 50:
             return {"ok": False, "message": "Group already has 50 plots, the Phase 1 limit."}
 
-        area_val = float(area_ha or 0.0)
-        if area_val < 0.1:
+        if isinstance(area_ha, bool):
+            return {"ok": False, "message": "Plot area must be at least 0.10 ha."}
+        try:
+            area_val = float(area_ha or 0.0)
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "Plot area must be at least 0.10 ha."}
+        if not math.isfinite(area_val) or area_val < 0.1:
             return {"ok": False, "message": "Plot area must be at least 0.10 ha."}
 
         resolved_geom: dict[str, Any] | None = None

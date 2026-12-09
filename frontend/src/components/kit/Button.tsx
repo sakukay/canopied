@@ -12,6 +12,7 @@ interface SharedButtonProps {
   block?: boolean;
   split?: boolean;
   noRot?: boolean;
+  splitIconRotates?: boolean;
   splitIcon?: ReactNode;
   className?: string;
   children: ReactNode;
@@ -57,6 +58,7 @@ export function Button(props: ButtonProps) {
     block = false,
     split = false,
     noRot = false,
+    splitIconRotates = false,
     splitIcon,
     className = "",
     children,
@@ -76,7 +78,10 @@ export function Button(props: ButtonProps) {
     <>
       <span>{children}</span>
       {split && splitIcon ? (
-        <span className="bi" aria-hidden="true">
+        <span
+          className={splitIconRotates && !noRot ? "bi bi-arrow" : "bi"}
+          aria-hidden="true"
+        >
           {splitIcon}
         </span>
       ) : null}

@@ -36,6 +36,7 @@ import {
   SignIn,
   Sparkle,
   Translate,
+  TreeEvergreen,
   UsersThree,
   WarningCircle,
   X,
@@ -157,6 +158,7 @@ export default function PlotCheckClient() {
     pinMode: false,
   });
   const [reserves, setReserves] = useState<ReserveFeatureCollection | null>(null);
+  const [showReserves, setShowReserves] = useState(true);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
   const [mapError, setMapError] = useState<string | null>(null);
 
@@ -660,6 +662,7 @@ export default function PlotCheckClient() {
               validated.errors?.map((e) => e.message).join(" ").trim() ||
               messages.check.mapParseError;
             setMapError(errMsg);
+            showToast(errMsg, "warning");
             return;
           }
           if (validated.normalized_geometry) {
@@ -671,6 +674,7 @@ export default function PlotCheckClient() {
         } catch (err) {
           if (err instanceof ApiError) {
             setMapError(err.detail);
+            showToast(err.detail, "warning");
             return;
           }
           // Fallback to client geodesic estimate only when unreachable/offline.
@@ -1530,6 +1534,7 @@ export default function PlotCheckClient() {
         gpsAccuracyMeters={gpsAccuracyMeters}
         walkCorners={walkMode ? walkCorners : []}
         reserves={reserves}
+        showReserves={showReserves}
         focusTarget={focusTarget}
         allowClickPin={wizardStep === 1}
         onMapReady={(handle) => {
@@ -1670,6 +1675,28 @@ export default function PlotCheckClient() {
         signInHref="/signin"
         hideMobileTools
       />
+
+      {/* Protected forests map layer toggle */}
+      <button
+        type="button"
+        className="layer-pill"
+        aria-pressed={showReserves}
+        aria-label={
+          showReserves
+            ? messages.common.hideProtectedForests
+            : messages.common.showProtectedForests
+        }
+        title={
+          showReserves
+            ? messages.common.hideProtectedForests
+            : messages.common.showProtectedForests
+        }
+        onClick={() => setShowReserves((prev) => !prev)}
+      >
+        <span className="lp-dot" aria-hidden="true" />
+        <TreeEvergreen size={16} weight="light" aria-hidden="true" />
+        <span>{messages.common.protectedForestsLayer}</span>
+      </button>
 
       {/* Right-edge floating map toolbar */}
       <div className="mtools" aria-label="Map tools">

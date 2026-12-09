@@ -13,7 +13,7 @@ import {
 } from "@phosphor-icons/react";
 import { useToast } from "@/components/kit/ToastProvider";
 import type { LanguageCode, PlotAuditResult } from "@/lib/api";
-import { getMessages } from "@/lib/i18n";
+import { getMessages, interpolate } from "@/lib/i18n";
 import { downloadLandReportGeoJson } from "@/lib/landReport";
 
 interface AssistantResultCardProps {
@@ -45,17 +45,22 @@ export function AssistantResultCard({
     .join(", ");
 
   const reserveKm = result.wdpa?.nearest_reserve_km;
+  const reserveName =
+    result.wdpa?.nearest_reserve_name || m.result.protectedForestFallback;
   const reserveText = result.wdpa?.wdpa_overlap
-    ? `Inside ${result.wdpa.nearest_reserve_name || "protected forest"}`
+    ? interpolate(m.result.insideReserveName, { name: reserveName })
     : reserveKm !== null && reserveKm !== undefined
-      ? `${reserveKm.toFixed(1)} km to ${result.wdpa?.nearest_reserve_name || "reserve"}`
+      ? interpolate(m.result.kmToReserveName, {
+          km: reserveKm.toFixed(1),
+          name: reserveName,
+        })
       : m.result.reserveDistance;
 
   const lossVal = result.satellite?.post_2020_loss_ha;
   const lossText =
     lossVal !== null && lossVal !== undefined
-      ? `${lossVal.toFixed(2)} ha post-2020 loss`
-      : "Post-2020 loss checked";
+      ? interpolate(m.result.post2020LossStat, { loss: lossVal.toFixed(2) })
+      : m.result.post2020LossChecked;
 
   const thumb2020 = result.satellite?.thumb_2020_url ?? null;
   const thumb2026 = result.satellite?.thumb_2026_url ?? null;
@@ -63,7 +68,7 @@ export function AssistantResultCard({
 
   function handleDownload() {
     downloadLandReportGeoJson(result, { language });
-    showToast("Land report downloaded (.geojson)", "check-circle");
+    showToast(m.result.landReportDownloadedToast, "check-circle");
   }
 
   return (

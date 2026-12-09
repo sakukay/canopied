@@ -622,7 +622,7 @@ export function AssistantPanel({
             ),
           );
         }
-      } else if (confAction) {
+      } else if (confAction || activePendingConfirmation !== null) {
         setActivePendingConfirmation(null);
       }
 
@@ -1055,6 +1055,7 @@ export function AssistantPanel({
           <IconButton
             flat
             sm
+            className="at-expand-btn"
             onClick={() => setWide((prev) => !prev)}
             aria-label={wide ? "Restore panel width" : "Expand"}
             title={wide ? "Restore panel width" : "Expand"}

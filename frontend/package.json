@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test scripts/test-next-config-and-sw.mjs scripts/test-camera-capture.mjs scripts/test-atlas-chat.mjs scripts/test-design-kit.mjs scripts/test-plot-check.mjs scripts/test-forest-watch.mjs scripts/test-website-pages.mjs scripts/test-slice5-unseen-and-print.mjs scripts/test-slice6-phone-and-pwa.mjs scripts/test-qa-round2.mjs",
+    "test": "node --test scripts/test-next-config-and-sw.mjs scripts/test-camera-capture.mjs scripts/test-atlas-chat.mjs scripts/test-design-kit.mjs scripts/test-plot-check.mjs scripts/test-forest-watch.mjs scripts/test-website-pages.mjs scripts/test-slice5-unseen-and-print.mjs scripts/test-slice6-phone-and-pwa.mjs scripts/test-qa-round2.mjs scripts/test-qa-round3.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

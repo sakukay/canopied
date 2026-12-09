@@ -794,3 +794,118 @@ def test_group_crud_append_plots_and_owner_name_preservation() -> None:
             ).status_code
             == 409
         )
+
+
+def test_duplicate_approved_batch_ledger_refresh_and_multipolygon_reserves() -> None:
+    repo = InMemoryFirestoreRepository()
+    sat = _TrackingSatelliteProvider()
+    settings = _make_settings()
+    app = create_app(
+        settings=settings,
+        repo=repo,
+        gis_index=_make_gis_index(),
+        satellite_provider=sat,
+        ai_gateway=AIGateway(settings, repo),
+        kb_store=KnowledgeBaseStore(KB_DB_PATH),
+    )
+    headers_a = {"Authorization": "Bearer test-uid:tenant_dup_a"}
+
+    with TestClient(app) as client:
+        # Start with empty annual ledger
+        initial_ledger = client.get("/api/v1/workspace/ledger", headers=headers_a)
+        assert initial_ledger.status_code == 200
+        assert initial_ledger.json()["entries"] == []
+
+        # Create draft with MultiPolygon + Point, resolve replanting, sign off
+        created = client.post(
+            "/api/v1/workspace/batches",
+            headers=headers_a,
+            json={"label": "Kalutara Shipment Q4", "hs_code": "4001", "net_mass_kg": 1000.0},
+        )
+        assert created.status_code == 201
+        bid = created.json()["batch_id"]
+
+        multi_geom = {
+            "type": "MultiPolygon",
+            "coordinates": [
+                [
+                    [
+                        [80.120, 6.580],
+                        [80.121, 6.580],
+                        [80.121, 6.581],
+                        [80.120, 6.581],
+                        [80.120, 6.580],
+                    ]
+                ]
+            ],
+        }
+        repo.upsert_plot(
+            "tenant_dup_a",
+            bid,
+            "plot-multi-1",
+            {
+                "plot_id": "plot-multi-1",
+                "plot_index": 0,
+                "plot_ref": "KL-MP-01",
+                "area_ha": 1.25,
+                "permit_code": "2018/1/RP/04/S/KL/0999",
+                "verdict": "AMBER",
+                "geometry": multi_geom,
+                "removed_from_shipment": False,
+            },
+        )
+
+        # Reserves endpoint handles MultiPolygon geometries without skipping
+        reserves_res = client.get(f"/api/v1/workspace/batch/{bid}/reserves", headers=headers_a)
+        assert reserves_res.status_code == 200
+        assert reserves_res.json()["type"] == "FeatureCollection"
+
+        # Sign off batch -> ledger updates immediately
+        sign_res = client.post(
+            f"/api/v1/workspace/batch/{bid}/sign-off",
+            headers=headers_a,
+            json={
+                "officer_name": "K. Perera",
+                "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
+                "plot_resolutions": [
+                    {"plot_id": "plot-multi-1", "resolution": "CONFIRMED_REPLANTING"}
+                ],
+            },
+        )
+        assert sign_res.status_code == 200
+        approved_payload = sign_res.json()
+        assert approved_payload["status"] == "APPROVED"
+        orig_hash = approved_payload["dossier_sha256"]
+
+        ledger_after = client.get("/api/v1/workspace/ledger", headers=headers_a)
+        assert ledger_after.status_code == 200
+        entries = ledger_after.json()["entries"]
+        assert len(entries) == 1
+        assert entries[0]["total_approved_dry_kg"] == 1000.0
+
+        # Duplicate the APPROVED batch -> creates editable READY draft, keeps source immutable
+        dup_res = client.post(
+            f"/api/v1/workspace/batch/{bid}/duplicate",
+            headers=headers_a,
+            json={},
+        )
+        assert dup_res.status_code == 201
+        dup_data = dup_res.json()
+        assert dup_data["batch_id"] != bid
+        assert dup_data["status"] == "READY"
+        assert dup_data["label"] == "Kalutara Shipment Q4 (Draft copy)"
+        assert dup_data["signed_by_name"] is None
+        assert dup_data["dossier_sha256"] is None
+        assert len(dup_data["plots"]) == 1
+        # Officer override must be cleared on duplicate so AMBER replanting requires fresh review
+        assert dup_data["plots"][0]["officer_override"] is None
+        assert dup_data["volume_check"]["prior_approved_dry_kg"] == 1000.0
+        assert dup_data["volume_check"]["cumulative_dry_nr_kg"] == 2000.0
+
+        # Original APPROVED batch remains immutable and untouched
+        orig_after = client.get(f"/api/v1/workspace/batch/{bid}/status", headers=headers_a).json()
+        assert orig_after["status"] == "APPROVED"
+        assert orig_after["dossier_sha256"] == orig_hash
+        assert orig_after["plots"][0]["officer_override"] == "CONFIRMED_REPLANTING"

@@ -6,11 +6,13 @@ import {
   Check,
   CheckCircle,
   Circle,
+  Copy,
   DownloadSimple,
   Flag,
   GlobeHemisphereWest,
   LockSimple,
   MapPinArea,
+  Plus,
   Printer,
   SealCheck,
   Signature,
@@ -27,6 +29,7 @@ import { BOM_PRESETS, type WatchPlotRecord } from "@/lib/sampleWatchData";
 interface ExportSignOffViewProps {
   batch: WatchBatchView;
   isLocked: boolean;
+  duplicating: boolean;
   signing: boolean;
   exportBusy: boolean;
   signOffError: string | null;
@@ -37,6 +40,8 @@ interface ExportSignOffViewProps {
     naturalRubberPct?: number;
     narUnits?: number | null;
   }) => Promise<void>;
+  onDuplicateAsDraft: () => void;
+  onStartNewGroup: () => void;
   onDownloadTraces: () => Promise<void>;
   onDownloadDossier: () => Promise<void>;
   onPrintAuditReport: () => void;
@@ -50,11 +55,14 @@ function effectiveVerdict(plot: WatchPlotRecord) {
 export default function ExportSignOffView({
   batch,
   isLocked,
+  duplicating,
   signing,
   exportBusy,
   signOffError,
   onOpenPlot,
   onSignOff,
+  onDuplicateAsDraft,
+  onStartNewGroup,
   onDownloadTraces,
   onDownloadDossier,
   onPrintAuditReport,
@@ -132,12 +140,38 @@ export default function ExportSignOffView({
       </div>
 
       <div className="lockbar">
-        <LockSimple size={18} weight="fill" className="lockbar-icon" aria-hidden="true" />
-        <span>
-          {isLocked
-            ? `Approved on ${batch.signedAt ? new Date(batch.signedAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "today"} by ${batch.signedByName || "Compliance officer"} | locked. Plots and details can't be changed.`
-            : "Approved and locked"}
-        </span>
+        <div className="lockbar-copy">
+          <LockSimple size={18} weight="fill" className="lockbar-icon" aria-hidden="true" />
+          <div>
+            <div>
+              {isLocked
+                ? interpolate(wm.approvedLockedBanner, {
+                    officer: batch.signedByName || "Compliance officer",
+                  })
+                : wm.approvedLockedChip}
+            </div>
+            <div className="lockbar-sub">{wm.approvedLockedExplain}</div>
+          </div>
+        </div>
+        <div className="lockbar-actions">
+          <button
+            type="button"
+            className="btn btn-lime btn-sm"
+            disabled={duplicating}
+            onClick={onDuplicateAsDraft}
+          >
+            <Copy size={15} weight="light" aria-hidden="true" />
+            <span>{duplicating ? wm.duplicatingDraftBtn : wm.duplicateAsDraftBtn}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-line btn-sm bg-white text-[var(--ink)]"
+            onClick={onStartNewGroup}
+          >
+            <Plus size={15} weight="light" aria-hidden="true" />
+            <span>{wm.startNewGroupBtn}</span>
+          </button>
+        </div>
       </div>
 
       <div className="vbody">
@@ -459,6 +493,17 @@ export default function ExportSignOffView({
                       : "Approved and locked"}
                   </div>
                 </div>
+              </div>
+
+              <div className="seal-box">
+                <div className="seal-head">
+                  <SealCheck size={16} weight="fill" className="text-[var(--lime)] shrink-0" aria-hidden="true" />
+                  <span>{wm.verificationSealLabel}</span>
+                </div>
+                <p className="seal-sub">{wm.verificationSealSubtitle}</p>
+                <code className="seal-hash">
+                  {batch.dossierSha256 || wm.verificationSealPending}
+                </code>
               </div>
 
               <div className="dl">

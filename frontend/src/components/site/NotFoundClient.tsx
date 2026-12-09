@@ -21,7 +21,7 @@ export function NotFoundClient() {
           <div className="flex flex-wrap gap-2.5 pt-1">
             <Link className="btn btn-lime btn-split" href="/check">
               <span>{messages.errors.notFoundCheckCta}</span>
-              <span className="bi" aria-hidden="true">
+              <span className="bi bi-arrow" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
             </Link>

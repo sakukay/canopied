@@ -1799,3 +1799,99 @@ def test_phase_1b_watch_confirmations_csv_import_and_immutability_cases_22_23() 
         assert repo.get_batch("tenant_a", bid) is None
         assert repo.get_batch("tenant_a", approved_bid) is not None
         assert repo.get_batch("tenant_a", new_bid_22) is not None
+
+
+def test_atlas_carry_over_guards_and_quota_refund() -> None:
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    headers_a = {"Authorization": "Bearer test-uid:tenant_a"}
+    settings = _make_settings()
+
+    def _echo_router(
+        _req: LlmRequest,
+        _tool_res: list[tuple[str, dict[str, Any]]],
+        call_idx: int,
+    ) -> LlmResponse:
+        _ = call_idx
+        return _text_response("Got it.\nSUGGESTIONS: Check plot")
+
+    app = _build_test_app(repo=repo, settings=settings)
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_echo_router)
+
+        # 1. bool / non-finite accuracy_m in CAPTURE_GPS must not set gps_accuracy_m
+        r_acc = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "check gps",
+                "active_tab": "check",
+                "action_results": [
+                    {
+                        "action_id": "act-bool",
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": True},
+                    }
+                ],
+            },
+        )
+        assert r_acc.status_code == 200
+        assert "True m" not in r_acc.json()["reply_text"]
+
+        # 2. confirmation_id > 64 chars rejected cleanly on AtlasConfirmationAction
+        long_id = "x" * 65
+        r_long_conf = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "Confirm",
+                "active_tab": "watch",
+                "confirmation_action": {"confirmation_id": long_id, "decision": "yes"},
+            },
+        )
+        assert r_long_conf.status_code == 422
+
+        # 3. add_plot rejects bool / non-finite area_ha
+        service = app.state.atlas_agent
+        from app.core.rate_limit import hourly_bucket_key
+        from app.services.atlas_agent import _AtlasRunContext
+        from app.services.atlas_tools import build_request_tools
+
+        ctx = _AtlasRunContext(
+            message="add plot",
+            active_tab="watch",
+            language="en",
+            detected_dialect="en",
+            screen_context={"batch_id": bid, "geometry": KALUTARA_POINT},
+            tenant_uid="tenant_a",
+        )
+        tools = {
+            fn.__name__: fn
+            for fn in build_request_tools(
+                service,
+                ctx,
+                active_batch=repo.get_batch("tenant_a", bid),
+                active_plots=repo.list_plots("tenant_a", bid),
+            )
+        }
+        res_bool = tools["add_plot"](owner="Test", area_ha=True)
+        res_nan = tools["add_plot"](owner="Test", area_ha=float("nan"))
+        res_inf = tools["add_plot"](owner="Test", area_ha=float("inf"))
+        assert res_bool["ok"] is False
+        assert res_nan["ok"] is False
+        assert res_inf["ok"] is False
+
+        # 4. BatchNotFoundError refunds hourly atlas quota
+        bucket_key = hourly_bucket_key("atlas", "testclient")
+        before_count = repo._rate_limits.get(bucket_key, 0)
+        r_missing_batch = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            json={
+                "message": "summarize this group",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": "nonexistent-batch-id"},
+            },
+        )
+        assert r_missing_batch.status_code == 404
+        assert repo._rate_limits.get(bucket_key, 0) == before_count

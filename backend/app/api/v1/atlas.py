@@ -510,8 +510,12 @@ async def atlas_assist(
             rate_limiter.refund_hourly_quota(atlas_bucket_key)
         raise_rate_limit_http_error(exc)
     except BatchNotFoundError as exc:
+        if rate_limiter is not None and atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except PermissionError as exc:
+        if rate_limiter is not None and atlas_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(atlas_bucket_key)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
     except HTTPException:
         if rate_limiter is not None and atlas_bucket_key is not None:

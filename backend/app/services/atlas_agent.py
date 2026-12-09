@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 from collections.abc import AsyncGenerator
@@ -2740,6 +2741,8 @@ class AtlasAgentService:
                             and not isinstance(lat_val, bool)
                             and isinstance(lon_val, (int, float))
                             and not isinstance(lon_val, bool)
+                            and math.isfinite(float(lat_val))
+                            and math.isfinite(float(lon_val))
                         ):
                             safe_screen_ctx["geometry"] = {
                                 "type": "Point",
@@ -2751,7 +2754,12 @@ class AtlasAgentService:
                                 "lon": round(float(lon_val), 6),
                             }
                             acc_val = data.get("accuracy_m")
-                            if isinstance(acc_val, (int, float)) and not isinstance(acc_val, bool):
+                            if (
+                                isinstance(acc_val, (int, float))
+                                and not isinstance(acc_val, bool)
+                                and math.isfinite(float(acc_val))
+                                and float(acc_val) >= 0.0
+                            ):
                                 safe_screen_ctx["gps_accuracy_m"] = float(acc_val)
 
             # 0b. Handle explicit Yes/No confirmation card click or spoken/typed confirmation
@@ -2759,19 +2767,29 @@ class AtlasAgentService:
                 conf_id: str | None = None
                 conf_decision: Literal["yes", "no"] | None = None
                 fallback_card: dict[str, Any] | None = None
-                if isinstance(confirmation_action, dict) and confirmation_action.get("confirmation_id"):
+                if isinstance(confirmation_action, dict):
+                    raw_cid = confirmation_action.get("confirmation_id")
                     raw_dec = str(confirmation_action.get("decision") or "").strip().lower()
-                    if raw_dec in ("yes", "no"):
-                        conf_id = str(confirmation_action.get("confirmation_id"))
+                    if (
+                        isinstance(raw_cid, str)
+                        and 0 < len(raw_cid.strip()) <= 64
+                        and raw_dec in ("yes", "no")
+                    ):
+                        conf_id = raw_cid.strip()
                         conf_decision = raw_dec  # type: ignore[assignment]
                         if isinstance(confirmation_action.get("card"), dict):
                             fallback_card = confirmation_action["card"]
                 elif not has_attachments:
                     pending_conf = safe_screen_ctx.get("pending_confirmation")
-                    if isinstance(pending_conf, dict) and pending_conf.get("confirmation_id"):
+                    if isinstance(pending_conf, dict):
+                        raw_cid = pending_conf.get("confirmation_id")
                         spoken_dec = parse_confirmation_decision(clean_msg)
-                        if spoken_dec is not None:
-                            conf_id = str(pending_conf.get("confirmation_id"))
+                        if (
+                            isinstance(raw_cid, str)
+                            and 0 < len(raw_cid.strip()) <= 64
+                            and spoken_dec is not None
+                        ):
+                            conf_id = raw_cid.strip()
                             conf_decision = spoken_dec
                             fallback_card = pending_conf
 

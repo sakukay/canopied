@@ -138,6 +138,14 @@ class RenameBatchRequest(BaseModel):
     label: str = Field(..., min_length=1, max_length=140)
 
 
+class DuplicateBatchRequest(BaseModel):
+    """Duplicate an existing group (including APPROVED) into a new editable draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = Field(default=None, max_length=120)
+
+
 class AppendBatchPlotsRequest(BaseModel):
     """Append 1 or more plots into an existing unapproved group."""
 
@@ -625,6 +633,109 @@ async def delete_workspace_batch(
     return {"deleted": True, "batch_id": batch_id}
 
 
+@router.post("/batch/{batch_id}/duplicate", status_code=status.HTTP_201_CREATED)
+async def duplicate_workspace_batch(
+    batch_id: str,
+    request: Request,
+    payload: DuplicateBatchRequest | None = None,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Duplicate an existing tenant group (including APPROVED) into a new editable READY draft."""
+    _validate_resource_id(batch_id, "batch_id")
+    settings: Settings = request.app.state.settings
+    repo = _get_repo(request)
+    rule_pack = getattr(request.app.state, "rule_pack", None)
+
+    source_batch = repo.get_batch(current_user.uid, batch_id)
+    if source_batch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Batch not found.",
+        )
+    if source_batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before duplicating.",
+        )
+
+    raw_source_label = str(source_batch.get("label") or "Supplier Group").strip()
+    requested_label = payload.label if payload is not None else None
+    if requested_label and requested_label.strip():
+        candidate_label = requested_label.strip()
+    else:
+        base_label = re.sub(r"\s*\(Draft copy\)$", "", raw_source_label, flags=re.IGNORECASE).strip()
+        candidate_label = f"{base_label or 'Supplier Group'} (Draft copy)"
+    safe_label = redact_pii_in_text(" ".join(candidate_label.split())).strip()[:120]
+    if not safe_label:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Group name cannot be blank.",
+        )
+
+    source_plots = repo.list_plots(current_user.uid, batch_id)
+    source_plots.sort(key=lambda item: int(item.get("plot_index", 0)))
+    copied_plots: list[dict[str, Any]] = []
+    for idx, plot in enumerate(source_plots):
+        if plot.get("removed_from_shipment"):
+            continue
+        plot_copy = dict(plot)
+        plot_copy.pop("batch_id", None)
+        plot_copy.pop("tenant_uid", None)
+        plot_copy["plot_index"] = idx
+        plot_copy["removed_from_shipment"] = False
+        plot_copy["officer_override"] = None
+        plot_copy["officer_note"] = None
+        copied_plots.append(plot_copy)
+
+    kpis = compute_batch_kpis(copied_plots)
+    integrity_issues = detect_batch_integrity_issues(copied_plots)
+
+    hs_code = str(source_batch.get("hs_code") or "4001").strip()
+    hs_heading = re.sub(r"\D", "", hs_code)[:4]
+    nar_required_list = tuple(
+        str(x) for x in ((rule_pack or {}).get("hs_nar_required") or ("4011", "4013"))
+    )
+    sup_code = "NAR" if hs_heading in nar_required_list else None
+
+    new_batch = repo.create_batch(
+        current_user.uid,
+        {
+            "rule_pack_id": str(source_batch.get("rule_pack_id") or settings.active_rule_pack),
+            "label": safe_label,
+            "is_sample": False,
+            "hs_code": hs_code,
+            "net_mass_kg": float(source_batch.get("net_mass_kg") or 1000.0),
+            "commodity_content_ratio": float(source_batch.get("commodity_content_ratio") or 1.0),
+            "harvest_days": int(source_batch.get("harvest_days") or 365),
+            "supplementary_unit_code": sup_code,
+            "supplementary_unit_value": source_batch.get("supplementary_unit_value"),
+            "status": "READY",
+            "signed_by_name": None,
+            "signed_at": None,
+            "dossier_sha256": None,
+            "completed_plots": len(copied_plots),
+            "total_plots": len(copied_plots),
+            "integrity_issues": integrity_issues,
+            "kpis": kpis,
+        },
+    )
+    new_batch_id = str(new_batch["batch_id"])
+    persisted_plots: list[dict[str, Any]] = []
+    for plot_copy in copied_plots:
+        pid = str(plot_copy.get("plot_id") or f"plot-{len(persisted_plots) + 1:03d}")
+        saved = repo.upsert_plot(current_user.uid, new_batch_id, pid, plot_copy)
+        persisted_plots.append(saved)
+
+    annual_ledger = repo.get_annual_ledger(current_user.uid, _current_utc_year())
+    return _build_batch_status_payload(
+        tenant_uid=current_user.uid,
+        batch=new_batch,
+        plots=persisted_plots,
+        annual_ledger=annual_ledger,
+        rule_pack=rule_pack,
+    )
+
+
 @router.post("/batch/{batch_id}/plots", status_code=status.HTTP_202_ACCEPTED)
 async def append_workspace_batch_plots(
     batch_id: str,
@@ -1047,6 +1158,18 @@ async def get_workspace_batch_reserves(
             lon_lat = (float(coords[0]), float(coords[1]))
         elif geom.get("type") == "Polygon" and isinstance(coords, list) and coords and coords[0]:
             ring = coords[0]
+            lon_lat = (
+                sum(float(pt[0]) for pt in ring) / len(ring),
+                sum(float(pt[1]) for pt in ring) / len(ring),
+            )
+        elif (
+            geom.get("type") == "MultiPolygon"
+            and isinstance(coords, list)
+            and coords
+            and coords[0]
+            and coords[0][0]
+        ):
+            ring = coords[0][0]
             lon_lat = (
                 sum(float(pt[0]) for pt in ring) / len(ring),
                 sum(float(pt[1]) for pt in ring) / len(ring),
