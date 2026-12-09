@@ -2,6 +2,7 @@
 @import "./tokens.css";
 @import "../styles/canopied.css";
 @import "../styles/app.css";
+@import "../styles/check.css";
 @import "../styles/site.css";
 
 @layer base {

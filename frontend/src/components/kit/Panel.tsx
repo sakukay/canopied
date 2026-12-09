@@ -22,6 +22,8 @@ export interface PanelProps {
   className?: string;
   children: ReactNode;
   ariaLabel?: string;
+  inert?: boolean;
+  ariaHidden?: boolean;
 }
 
 export function Panel({
@@ -35,6 +37,8 @@ export function Panel({
   className = "",
   children,
   ariaLabel,
+  inert = false,
+  ariaHidden = false,
 }: PanelProps) {
   const internal = usePanelSize(panelKey);
   const [mounted, setMounted] = useState(false);
@@ -113,7 +117,12 @@ export function Panel({
 
   return (
     <>
-      <section className={classes.join(" ")} aria-label={ariaLabel}>
+      <section
+        className={classes.join(" ")}
+        aria-label={ariaLabel}
+        aria-hidden={ariaHidden || undefined}
+        inert={inert}
+      >
         {sizerControls}
         {children}
       </section>

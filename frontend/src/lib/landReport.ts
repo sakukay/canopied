@@ -7,6 +7,7 @@ import {
   formatReserveDistance,
 } from "@/lib/geo";
 import { getMessages } from "@/lib/i18n";
+import { getRuleLabel } from "@/lib/humanLabels";
 
 export const WATERMARK_EN = "Pre-check only. Your buyer completes the EU export check.";
 export const GIS_ATTRIBUTION =
@@ -252,6 +253,7 @@ export function buildPrintableLandReportHtml(
   const m = getMessages(context.language);
   const vStyle = getVerdictBannerStyle(result.verdict.verdict);
   const watermark = result.watermarked_notice || WATERMARK_EN;
+  const humanRuleLabel = getRuleLabel(result.verdict.rule_id, context.language);
 
   const areaStr = result.deed_area_ha
     ? formatArpDisplay(
@@ -318,7 +320,7 @@ export function buildPrintableLandReportHtml(
     </div>
 
     <div class="verdict" style="background:${vStyle.bg};border-color:${vStyle.border};color:${vStyle.ink};">
-      <div><span class="badge" style="background:${vStyle.ink};">${escapeHtml(vStyle.badge)}</span><strong>${escapeHtml(result.verdict.rule_id)}</strong></div>
+      <div><span class="badge" style="background:${vStyle.ink};">${escapeHtml(vStyle.badge)}</span><strong>${escapeHtml(humanRuleLabel)}</strong></div>
       <p style="margin:8px 0 0 0;">${escapeHtml(result.verdict.explanation_text || "")}</p>
     </div>
 
@@ -366,6 +368,7 @@ export function buildPrintableFixCardHtml(
 ): string {
   const m = getMessages(context.language);
   const watermark = result.fix_card.watermark_notice || result.watermarked_notice || WATERMARK_EN;
+  const humanRuleLabel = getRuleLabel(result.verdict.rule_id, context.language);
   const stepsHtml = result.fix_card.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join("");
 
   const rcHtml = result.rc123_checklist
@@ -387,7 +390,7 @@ export function buildPrintableFixCardHtml(
     <div class="watermark">${escapeHtml(watermark)}</div>
     <div class="header">
       <div>
-        <div class="brand">${escapeHtml(BRAND.appName)} | ${escapeHtml(result.verdict.rule_id)}</div>
+        <div class="brand">${escapeHtml(BRAND.appName)} | ${escapeHtml(humanRuleLabel)}</div>
         <h1>${escapeHtml(result.fix_card.headline)}</h1>
       </div>
       <div class="meta">${escapeHtml(new Date().toISOString().slice(0, 10))}</div>
@@ -442,12 +445,4 @@ export function printHtmlDocument(html: string, fallbackFilename: string): void 
   } catch {
     downloadBlobFile(html, fallbackFilename, "text/html;charset=utf-8");
   }
-}
-
-export function downloadPrintableHtml(
-  html: string,
-  result: PlotAuditResult,
-  suffix: string,
-): void {
-  downloadBlobFile(html, `${buildFileSlug(result)}-${suffix}.html`, "text/html;charset=utf-8");
 }

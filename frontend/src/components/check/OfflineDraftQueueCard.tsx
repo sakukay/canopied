@@ -1,22 +1,29 @@
 "use client";
 
+import { useState } from "react";
 import {
-  CheckCircle2,
+  ArrowUp,
+  CheckCircle,
   Clock,
-  CloudUpload,
   Eye,
   FileText,
-  RefreshCw,
-  Trash2,
-  Wifi,
-  WifiOff,
-} from "lucide-react";
+  Trash,
+  WarningCircle,
+  WifiHigh,
+  WifiSlash,
+  X,
+} from "@phosphor-icons/react";
+import { Button, IconButton } from "@/components/kit/Button";
+import { Chip } from "@/components/kit/Chip";
+import { DialogModal } from "@/components/kit/DialogModal";
 import type { LanguageCode, PlotAuditResult } from "@/lib/api";
 import { formatAreaHa, getGeometryCenter } from "@/lib/geo";
 import { getMessages, interpolate } from "@/lib/i18n";
 import type { OfflineDraftRecord } from "@/lib/offlineQueue";
 
 interface OfflineDraftQueueCardProps {
+  open: boolean;
+  onClose: () => void;
   language: LanguageCode;
   isOffline: boolean;
   isSyncing: boolean;
@@ -31,6 +38,8 @@ interface OfflineDraftQueueCardProps {
 }
 
 export default function OfflineDraftQueueCard({
+  open,
+  onClose,
   language,
   isOffline,
   isSyncing,
@@ -43,186 +52,250 @@ export default function OfflineDraftQueueCard({
   onLoadDraft,
   onViewResult,
 }: OfflineDraftQueueCardProps) {
+  const [confirmWipeOpen, setConfirmWipeOpen] = useState(false);
   const m = getMessages(language);
   const pendingCount = drafts.filter((d) => !d.synced).length;
 
   return (
-    <section
-      aria-label={m.check.offlineQueueTitle}
-      className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-[18px] font-semibold text-ink-primary">
-              {m.check.offlineQueueTitle}
-            </h2>
-            <span
-              className={`inline-flex items-center gap-1 rounded-[6px] border px-2.5 py-0.5 text-xs font-medium ${
-                isOffline
-                  ? "border-review-border bg-review-bg text-review-ink"
-                  : "border-pass-border bg-pass-bg text-pass-ink"
-              }`}
+    <>
+      <section
+        className={`saved panel ${open ? "on" : ""}`.trim()}
+        aria-label={m.check.offlineQueueTitle}
+        aria-hidden={!open}
+        inert={!open}
+      >
+        <div className="grab" />
+
+        <div className="flex items-center gap-2.5 px-4 pb-2 pt-4">
+          <h2 className="h-m flex-1 text-[19px]">{m.check.offlineQueueTitle}</h2>
+          <IconButton
+            flat
+            sm
+            onClick={onClose}
+            aria-label="Close saved plots"
+            title="Close"
+          >
+            <X size={17} weight="light" aria-hidden="true" />
+          </IconButton>
+        </div>
+
+        <div className="grid flex-1 content-start gap-3 overflow-auto px-4 pb-4">
+          <div className="flex items-center gap-2">
+            <Chip
+              variant={isOffline ? "review" : "pass"}
+              icon={
+                isOffline ? (
+                  <WifiSlash size={15} weight="light" />
+                ) : (
+                  <WifiHigh size={15} weight="light" />
+                )
+              }
             >
-              {isOffline ? (
-                <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
-              ) : (
-                <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
-              )}
-              <span>{isOffline ? m.check.offlineBadge : m.check.onlineBadge}</span>
-            </span>
+              {isOffline ? "Offline · saved on this phone" : "Online"}
+            </Chip>
           </div>
-          <p className="text-xs leading-[18px] text-ink-secondary">
-            {m.check.offlineQueueSubtitle}
+
+          <p className="small m-0">
+            Works without internet. Saved plots delete themselves after 24 hours,
+            and photos are removed as soon as they are sent.
           </p>
-        </div>
 
-        {drafts.length > 0 && (
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={onSyncAll}
-              disabled={isOffline || isSyncing || pendingCount === 0}
-              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover disabled:opacity-50"
+          {statusMessage ? (
+            <div className="rounded-[12px] bg-[var(--pass-bg)] px-3 py-2 text-xs font-medium text-[var(--pass)]">
+              {statusMessage}
+            </div>
+          ) : null}
+
+          {statusError ? (
+            <div
+              role="alert"
+              className="rounded-[12px] bg-[var(--block-bg)] px-3 py-2 text-xs font-medium text-[var(--block)]"
             >
-              <CloudUpload className="h-4 w-4" aria-hidden="true" />
-              <span>
-                {isSyncing
-                  ? m.check.syncingSavedBtn
-                  : pendingCount > 0
-                    ? `${m.check.uploadSavedBtn} (${pendingCount})`
-                    : m.check.uploadSavedBtn}
-              </span>
-            </button>
+              {statusError}
+            </div>
+          ) : null}
 
-            <button
-              type="button"
-              onClick={onClearAll}
-              disabled={isSyncing}
-              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-block-border bg-block-bg px-4 text-sm font-medium text-block-ink transition-colors hover:opacity-90 disabled:opacity-50"
-            >
-              <Trash2 className="h-4 w-4" aria-hidden="true" />
-              <span>{m.check.deleteSavedBtn}</span>
-            </button>
-          </div>
-        )}
-      </div>
+          {drafts.length === 0 ? (
+            <div className="rounded-[16px] bg-[var(--surface-2)] p-4 text-xs text-[var(--muted)]">
+              {m.check.offlineEmpty}
+            </div>
+          ) : (
+            <div className="grid gap-2.5">
+              {drafts.map((draft) => {
+                const center = getGeometryCenter(draft.geometry_geojson);
+                const locationText = draft.gn_division
+                  ? `${draft.gn_division}${draft.district ? `, ${draft.district}` : ""}`
+                  : `${center.lat.toFixed(4)}, ${center.lon.toFixed(4)}`;
+                const hoursLeft = Math.max(
+                  1,
+                  Math.ceil((draft.expires_at - Date.now()) / (60 * 60 * 1000)),
+                );
+                const isPoly = draft.geometry_geojson.type !== "Point";
 
-      {statusMessage && (
-        <div className="rounded-[6px] border border-pass-border bg-pass-bg px-3 py-2 text-xs font-medium text-pass-ink">
-          {statusMessage}
-        </div>
-      )}
+                return (
+                  <div key={draft.draft_id} className="sv flex-col items-stretch">
+                    <div className="flex items-center gap-3">
+                      <span className="shape" aria-hidden="true">
+                        {isPoly ? (
+                          <svg viewBox="0 0 40 40" width="34" height="34">
+                            <polygon
+                              points="8,10 32,7 34,30 10,33"
+                              fill="#C9F24B"
+                              fillOpacity=".35"
+                              stroke="#C9F24B"
+                              strokeWidth="2.5"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        ) : (
+                          <svg viewBox="0 0 40 40" width="34" height="34">
+                            <circle
+                              cx="20"
+                              cy="20"
+                              r="6"
+                              fill="#C9F24B"
+                              stroke="#123524"
+                              strokeWidth="3"
+                            />
+                          </svg>
+                        )}
+                      </span>
 
-      {statusError && (
-        <div
-          role="alert"
-          className="rounded-[6px] border border-block-border bg-block-bg px-3 py-2 text-xs font-medium text-block-ink"
-        >
-          {statusError}
-        </div>
-      )}
+                      <span className="flex-1">
+                        <b className="block text-[14px] text-[var(--ink)]">
+                          {locationText}
+                        </b>
+                        <span className="small num block">
+                          {formatAreaHa(draft.declared_area_ha)} ·{" "}
+                          {interpolate(m.check.offlineExpiresHours, {
+                            hours: hoursLeft,
+                          })}
+                        </span>
+                      </span>
 
-      {drafts.length === 0 ? (
-        <p className="rounded-[6px] border border-border bg-surface-subtle px-3 py-2.5 text-xs text-ink-secondary">
-          {m.check.offlineEmpty}
-        </p>
-      ) : (
-        <ul className="flex flex-col gap-2.5">
-          {drafts.map((draft) => {
-            const center = getGeometryCenter(draft.geometry_geojson);
-            const locationText = draft.gn_division
-              ? `${draft.gn_division}${draft.district ? `, ${draft.district}` : ""}`
-              : `${center.lat.toFixed(4)}, ${center.lon.toFixed(4)}`;
-            const hoursLeft = Math.max(
-              1,
-              Math.ceil((draft.expires_at - Date.now()) / (60 * 60 * 1000)),
-            );
-            const photoText = draft.deed_compressed_bytes
-              ? interpolate(m.check.offlinePhotoAttached, {
-                  kb: Math.max(1, Math.round(draft.deed_compressed_bytes / 1024)),
-                })
-              : draft.synced
-                ? m.check.offlinePhotoPurged
-                : m.check.offlinePhotoNone;
-
-            return (
-              <li
-                key={draft.draft_id}
-                className="flex flex-col gap-2.5 rounded-[6px] border border-border bg-surface-subtle p-3 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="flex flex-col gap-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-ink-primary">{locationText}</span>
-                    <span className="tabular-nums text-xs text-ink-secondary">
-                      {formatAreaHa(draft.declared_area_ha)}
-                    </span>
-                    {draft.synced ? (
-                      <span className="inline-flex items-center gap-1 rounded-[4px] border border-pass-border bg-pass-bg px-2 py-0.5 text-[11px] font-semibold text-pass-ink">
-                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                        <span>
+                      {draft.synced ? (
+                        <Chip
+                          variant="pass"
+                          icon={<CheckCircle size={13} weight="fill" />}
+                        >
                           {m.check.offlineStatusSynced}
-                          {draft.last_verdict ? `: ${draft.last_verdict}` : ""}
-                        </span>
-                      </span>
-                    ) : draft.retry_count > 0 ? (
-                      <span className="inline-flex items-center gap-1 rounded-[4px] border border-review-border bg-review-bg px-2 py-0.5 text-[11px] font-semibold text-review-ink">
-                        <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                        <span>
-                          {interpolate(m.check.offlineStatusRetry, { count: draft.retry_count })}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 rounded-[4px] border border-border-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-ink-secondary">
-                        <Clock className="h-3 w-3" aria-hidden="true" />
-                        <span>{m.check.offlineStatusPending}</span>
-                      </span>
-                    )}
+                        </Chip>
+                      ) : draft.retry_count > 0 ? (
+                        <Chip
+                          variant="review"
+                          icon={<WarningCircle size={13} weight="fill" />}
+                        >
+                          Retry ({draft.retry_count})
+                        </Chip>
+                      ) : (
+                        <Chip icon={<Clock size={13} weight="light" />}>
+                          Not sent
+                        </Chip>
+                      )}
+                    </div>
+
+                    {draft.last_error && !draft.synced ? (
+                      <p className="m-0 text-xs text-[var(--block)]">
+                        {draft.last_error}
+                      </p>
+                    ) : null}
+
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {draft.last_audit_result ? (
+                        <Button
+                          variant="dark"
+                          size="sm"
+                          onClick={() => {
+                            onViewResult(draft.last_audit_result!, draft);
+                            onClose();
+                          }}
+                        >
+                          <Eye size={14} weight="light" aria-hidden="true" />
+                          <span>{m.check.offlineViewResult}</span>
+                        </Button>
+                      ) : null}
+                      <Button
+                        variant="line"
+                        size="sm"
+                        onClick={() => {
+                          onLoadDraft(draft);
+                          onClose();
+                        }}
+                      >
+                        <FileText size={14} weight="light" aria-hidden="true" />
+                        <span>{m.check.offlineLoadForm}</span>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => onRemoveDraft(draft.draft_id)}
+                      >
+                        <Trash size={14} weight="light" aria-hidden="true" />
+                        <span>{m.check.offlineRemoveOne}</span>
+                      </Button>
+                    </div>
                   </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-                  <div className="flex flex-wrap items-center gap-3 tabular-nums text-xs text-ink-muted">
-                    <span>{photoText}</span>
-                    <span>{interpolate(m.check.offlineExpiresHours, { hours: hoursLeft })}</span>
-                  </div>
+        <div className="grid gap-2 border-t border-[var(--line)] px-4 pb-4 pt-3.5">
+          <Button
+            variant="lime"
+            split
+            block
+            noRot
+            disabled={isOffline || isSyncing || pendingCount === 0}
+            splitIcon={<ArrowUp size={17} weight="regular" />}
+            onClick={onSyncAll}
+          >
+            {isSyncing
+              ? m.check.syncingSavedBtn
+              : pendingCount > 0
+                ? `Send and check saved plots (${pendingCount})`
+                : "Send and check saved plots"}
+          </Button>
+          <Button
+            variant="ghost"
+            block
+            disabled={isSyncing || drafts.length === 0}
+            className="text-[var(--block)]"
+            onClick={() => setConfirmWipeOpen(true)}
+          >
+            <Trash size={17} weight="light" aria-hidden="true" />
+            <span>Delete saved plots from this phone</span>
+          </Button>
+        </div>
+      </section>
 
-                  {draft.last_error && !draft.synced && (
-                    <p className="text-xs text-block-ink">{draft.last_error}</p>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {draft.last_audit_result && (
-                    <button
-                      type="button"
-                      onClick={() => onViewResult(draft.last_audit_result!, draft)}
-                      className="inline-flex min-h-[48px] items-center gap-1.5 rounded-[6px] border border-brand bg-brand-soft px-3 text-xs font-medium text-brand hover:opacity-90"
-                    >
-                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{m.check.offlineViewResult}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onLoadDraft(draft)}
-                    className="inline-flex min-h-[48px] items-center gap-1.5 rounded-[6px] border border-border-strong bg-surface px-3 text-xs font-medium text-ink-primary hover:bg-surface-subtle"
-                  >
-                    <FileText className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />
-                    <span>{m.check.offlineLoadForm}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveDraft(draft.draft_id)}
-                    className="inline-flex min-h-[48px] items-center gap-1.5 rounded-[6px] border border-border bg-surface px-3 text-xs font-medium text-ink-secondary hover:text-block-ink"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{m.check.offlineRemoveOne}</span>
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-    </section>
+      <DialogModal
+        open={confirmWipeOpen}
+        onClose={() => setConfirmWipeOpen(false)}
+        title="Delete all saved plots?"
+        actions={
+          <>
+            <Button variant="line" onClick={() => setConfirmWipeOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                setConfirmWipeOpen(false);
+                onClearAll();
+              }}
+            >
+              Delete from this phone
+            </Button>
+          </>
+        }
+      >
+        <p className="m-0 text-sm text-[var(--ink-2)]">
+          This removes all saved offline drafts and compressed deed photos stored
+          on this device. Useful when sharing a phone.
+        </p>
+      </DialogModal>
+    </>
   );
 }

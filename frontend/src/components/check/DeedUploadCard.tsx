@@ -1,10 +1,16 @@
 "use client";
 
 import { useImperativeHandle, useRef, useState } from "react";
-import { AlertTriangle, Camera, CheckCircle2, ShieldCheck } from "lucide-react";
-import MediaCaptureButtons, {
-  type MediaCaptureButtonsHandle,
-} from "@/components/ui/MediaCaptureButtons";
+import {
+  Camera,
+  CaretRight,
+  CheckCircle,
+  FolderOpen,
+  ShieldCheck,
+  WarningCircle,
+} from "@phosphor-icons/react";
+import { PopoverMenu } from "@/components/kit/PopoverMenu";
+import CameraCaptureModal from "@/components/ui/CameraCaptureModal";
 import { BRAND } from "@/config/brand";
 import {
   ALLOWED_DOCUMENT_MIMES,
@@ -22,6 +28,7 @@ export interface DeedUploadHandle {
   openCamera: () => void;
   openFilePicker: () => void;
   processFile: (file: File) => void;
+  reset: () => void;
 }
 
 interface DeedUploadCardProps {
@@ -44,7 +51,11 @@ export default function DeedUploadCard({
   onIntakeComplete,
 }: DeedUploadCardProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
-  const mediaCaptureRef = useRef<MediaCaptureButtonsHandle | null>(null);
+  const snapBtnRef = useRef<HTMLButtonElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [isReading, setIsReading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -52,14 +63,19 @@ export default function DeedUploadCard({
 
   useImperativeHandle(ref, () => ({
     openCamera: () => {
-      mediaCaptureRef.current?.openCamera();
+      if (!isReading) setCameraOpen(true);
     },
     openFilePicker: () => {
-      mediaCaptureRef.current?.openFilePicker();
+      if (!isReading) fileInputRef.current?.click();
     },
     processFile: (file: File) => {
       cardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       void processSelectedFile(file);
+    },
+    reset: () => {
+      setErrorMsg(null);
+      setFileName(null);
+      setIntakeResult(null);
     },
   }));
 
@@ -142,128 +158,196 @@ export default function DeedUploadCard({
 
   const maskedNic = intakeResult?.fields.owner_nic_masked?.value;
   const maskedPhone = intakeResult?.fields.phone_masked?.value;
+  const foundCount = intakeResult
+    ? Object.values(intakeResult.fields).filter(
+        (item) => item && item.value !== null && item.value !== "",
+      ).length
+    : 0;
+  const isReadState = isReading || Boolean(intakeResult && !intakeResult.degraded);
 
   return (
-    <div
-      ref={cardRef}
-      className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4"
-    >
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex items-start gap-3">
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-atlas-soft text-atlas">
-            <Camera className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div className="flex flex-col gap-0.5">
-            <h3 className="text-[15px] font-medium text-ink-primary">{m.check.deedTitle}</h3>
-            <p className="text-xs leading-[18px] text-ink-secondary">{m.check.deedSubtitle}</p>
-          </div>
-        </div>
-
-        <MediaCaptureButtons
-          ref={mediaCaptureRef}
-          accept="image/jpeg,image/png,image/webp,application/pdf"
-          disabled={isReading}
-          busy={isReading}
-          takePhotoLabel={m.check.takePhotoBtn}
-          chooseFileLabel={m.check.chooseFileGalleryBtn}
-          busyLabel={m.check.deedReading}
-          fileInputAriaLabel={m.check.deedTitle}
-          fileNamePrefix="deed-photo"
-          cameraLabels={m.camera}
-          onFileSelected={(file) => {
+    <div ref={cardRef} className="grid gap-2.5">
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/jpeg,image/png,image/webp,application/pdf"
+        disabled={isReading}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (file) {
             void processSelectedFile(file);
-          }}
+          }
+        }}
+        className="sr-only"
+        aria-label={m.check.deedTitle}
+      />
+
+      <button
+        ref={snapBtnRef}
+        type="button"
+        disabled={isReading}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        onClick={() => setMenuOpen((prev) => !prev)}
+        className={`snap w-full text-left ${isReadState ? "read" : ""}`.trim()}
+      >
+        <span className="si" aria-hidden="true">
+          {intakeResult && !intakeResult.degraded && !isReading ? (
+            <CheckCircle size={24} weight="fill" />
+          ) : (
+            <Camera size={24} weight="light" />
+          )}
+        </span>
+        <span className="flex-1">
+          <b className="block text-[14.5px] text-[var(--ink)]">
+            {isReading
+              ? "Reading your deed..."
+              : intakeResult && !intakeResult.degraded
+                ? "Deed read, photo deleted"
+                : "Snap or upload your deed or permit"}
+          </b>
+          {isReading ? (
+            <span
+              className="sk mt-1 inline-block h-[10px] w-[160px] align-middle"
+              aria-live="polite"
+            />
+          ) : (
+            <span className="small block">
+              {intakeResult && !intakeResult.degraded
+                ? `${foundCount} details found. Check the highlighted ones.`
+                : fileName
+                  ? `${m.check.deedSelected}: ${fileName}`
+                  : "Photo or PDF, up to 5 MB"}
+            </span>
+          )}
+        </span>
+        <CaretRight
+          size={18}
+          weight="light"
+          className="shrink-0 text-[var(--faint)]"
+          aria-hidden="true"
         />
+      </button>
+
+      <div className="privacy">
+        <ShieldCheck
+          size={17}
+          weight="light"
+          className="privacy-icon"
+          aria-hidden="true"
+        />
+        <span>
+          Your photo is read and then deleted straight away. We never save it, and
+          ID numbers are hidden.
+        </span>
       </div>
 
-      {fileName && !isReading && (
-        <p className="text-xs text-ink-muted">
-          {m.check.deedSelected}: {fileName}
-        </p>
-      )}
-
-      {pendingOfflinePhoto && !isReading && !intakeResult && (
-        <div className="flex items-center justify-between gap-2 rounded-[6px] border border-pass-border bg-pass-bg px-3 py-2 text-xs text-pass-ink">
-          <span className="tabular-nums">
+      {pendingOfflinePhoto && !isReading && !intakeResult ? (
+        <div className="rounded-[12px] bg-[var(--pass-bg)] px-3 py-2 text-xs font-medium text-[var(--pass)]">
+          <span className="num">
             {interpolate(m.check.offlinePhotoCompressed, {
               kb: Math.max(1, Math.round(pendingOfflinePhoto.compressedBytes / 1024)),
             })}
           </span>
         </div>
-      )}
+      ) : null}
 
-      {isReading && (
-        <div
-          className="flex flex-col gap-2 rounded-[6px] border border-border bg-surface-subtle p-3"
-          aria-live="polite"
-        >
-          <div className="h-4 w-48 animate-pulse rounded bg-border" />
-          <div className="h-3 w-full animate-pulse rounded bg-border" />
-          <p className="text-xs text-ink-secondary">
-            {interpolate(m.check.deedReadingNote, { assistant: BRAND.assistantName })}
-          </p>
-        </div>
-      )}
-
-      {errorMsg && (
+      {errorMsg ? (
         <div
           role="alert"
-          className="flex items-start gap-2 rounded-[6px] border border-block-border bg-block-bg p-3 text-sm text-block-ink"
+          className="flex items-start gap-2 rounded-[12px] bg-[var(--block-bg)] p-3 text-xs text-[var(--block)]"
         >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <WarningCircle size={16} weight="fill" className="mt-0.5 shrink-0" aria-hidden="true" />
           <span>{errorMsg}</span>
         </div>
-      )}
+      ) : null}
 
-      {intakeResult && !isReading && (
+      {intakeResult && !isReading && (intakeResult.degraded || maskedNic || maskedPhone || intakeResult.low_confidence_fields.length > 0) ? (
         <div
-          className={`flex flex-col gap-2 rounded-[6px] border p-3 text-sm ${
+          className={`grid gap-1.5 rounded-[12px] p-3 text-xs ${
             intakeResult.degraded
-              ? "border-review-border bg-review-bg text-review-ink"
-              : "border-pass-border bg-pass-bg text-pass-ink"
+              ? "bg-[var(--review-bg)] text-[var(--review)]"
+              : "bg-[var(--lime-soft)] text-[var(--ink-2)]"
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 font-medium">
-              {intakeResult.degraded ? (
-                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              )}
+          {intakeResult.degraded ? (
+            <div className="flex items-center gap-1.5 font-semibold">
+              <WarningCircle size={15} weight="fill" aria-hidden="true" />
+              <span>{intakeResult.degraded_reason || m.check.deedDegraded}</span>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 font-semibold text-[#3D5A00]">
               <span>
-                {intakeResult.degraded
-                  ? m.check.deedDegraded
-                  : interpolate(m.check.deedFilled, { assistant: BRAND.assistantName })}
+                {interpolate(m.check.deedFilled, { assistant: BRAND.assistantName })}
               </span>
-            </span>
-            <span className="inline-flex items-center gap-1 text-xs">
-              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{m.check.deedPrivacyTag}</span>
-            </span>
-          </div>
-
-          {intakeResult.degraded && intakeResult.degraded_reason && (
-            <p className="text-xs leading-[18px]">{intakeResult.degraded_reason}</p>
+            </div>
           )}
 
-          {(maskedNic || maskedPhone) && (
-            <p className="text-xs leading-[18px]">
+          {maskedNic || maskedPhone ? (
+            <div>
               {maskedNic ? `${m.check.maskedNicLabel}: ${String(maskedNic)}` : ""}
               {maskedNic && maskedPhone ? " | " : ""}
               {maskedPhone ? `${m.check.maskedPhoneLabel}: ${String(maskedPhone)}` : ""}
-            </p>
-          )}
+            </div>
+          ) : null}
 
-          {intakeResult.low_confidence_fields.length > 0 && (
-            <p className="text-xs leading-[18px] text-review-ink">
+          {intakeResult.low_confidence_fields.length > 0 ? (
+            <div className="text-[var(--review)]">
               {m.check.deedLowConfPrefix}:{" "}
               {intakeResult.low_confidence_fields
                 .map((key) => fieldLabels[key] || key)
                 .join(", ")}
-            </p>
-          )}
+            </div>
+          ) : null}
         </div>
-      )}
+      ) : null}
+
+      <PopoverMenu
+        open={menuOpen}
+        anchorRef={snapBtnRef}
+        onClose={() => setMenuOpen(false)}
+        side="bottom-left"
+        ariaLabel="Deed capture options"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMenuOpen(false);
+            setCameraOpen(true);
+          }}
+        >
+          <Camera size={18} weight="light" aria-hidden="true" />
+          <span>{m.check.takePhotoBtn}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMenuOpen(false);
+            fileInputRef.current?.click();
+          }}
+        >
+          <FolderOpen size={18} weight="light" aria-hidden="true" />
+          <span>{m.check.chooseFileGalleryBtn}</span>
+        </button>
+      </PopoverMenu>
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => {
+          setCameraOpen(false);
+          void processSelectedFile(file);
+        }}
+        onFallbackFileSelect={() => {
+          fileInputRef.current?.click();
+        }}
+        fileNamePrefix="deed-photo"
+        labels={m.camera}
+      />
     </div>
   );
 }

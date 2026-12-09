@@ -1,35 +1,49 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
+  ArrowCounterClockwise,
+  ArrowsOutSimple,
   BookOpen,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  ClipboardCheck,
-  Download,
-  FileCheck2,
-  MessageSquareShare,
+  CalendarCheck,
+  CaretDown,
+  ChartLineDown,
+  Check,
+  DotsThree,
+  DownloadSimple,
+  FileText,
+  ImagesSquare,
+  Info,
+  ListChecks,
+  MapPin,
+  Polygon,
   Printer,
-  Satellite,
-  ShieldAlert,
-  Trees,
-} from "lucide-react";
+  ShieldWarning,
+  TreeEvergreen,
+  Warning,
+  WhatsappLogo,
+} from "@phosphor-icons/react";
+import { Button, IconButton } from "@/components/kit/Button";
+import { DialogModal } from "@/components/kit/DialogModal";
+import { PopoverMenu } from "@/components/kit/PopoverMenu";
+import { Tile } from "@/components/kit/Tile";
+import { useToast } from "@/components/kit/ToastProvider";
+import { AssistantOrb } from "@/components/shell/AssistantOrb";
 import { BRAND } from "@/config/brand";
-import type { LanguageCode, LegalityTier, PlotAuditResult, VerdictType } from "@/lib/api";
-import {
-  formatAreaHa,
-  formatArpDisplay,
-  formatKg,
-  formatReserveDistance,
-} from "@/lib/geo";
+import type {
+  GeoJsonGeometry,
+  LanguageCode,
+  LegalityTier,
+  PlotAuditResult,
+  VerdictType,
+} from "@/lib/api";
+import { formatAreaHa, formatArpDisplay, formatKg } from "@/lib/geo";
+import { getRuleLabel, getToolLabel } from "@/lib/humanLabels";
 import { getMessages, interpolate } from "@/lib/i18n";
 import {
   buildPrintableFixCardHtml,
   buildPrintableLandReportHtml,
   downloadLandReportGeoJson,
-  downloadPrintableHtml,
   printHtmlDocument,
 } from "@/lib/landReport";
 
@@ -42,92 +56,119 @@ interface VerdictResultPanelProps {
   ownerName?: string | null;
   permitCode?: string | null;
   legalityTier?: LegalityTier;
+  onCheckAnother?: () => void;
 }
 
-const VERDICT_STYLES: Record<
-  VerdictType,
-  {
-    container: string;
-    badge: string;
-  }
-> = {
-  GREEN: {
-    container: "border-pass-border bg-pass-bg text-pass-ink",
-    badge: "bg-brand text-white",
-  },
-  AMBER: {
-    container: "border-review-border bg-review-bg text-review-ink",
-    badge: "bg-review-ink text-white",
-  },
-  RED: {
-    container: "border-block-border bg-block-bg text-block-ink",
-    badge: "bg-block-ink text-white",
-  },
-};
+function buildOverlaySvgPoints(geometry: GeoJsonGeometry | null | undefined): string | null {
+  if (!geometry) return null;
+  const ring =
+    geometry.type === "Polygon"
+      ? geometry.coordinates[0]
+      : geometry.type === "MultiPolygon"
+        ? geometry.coordinates[0]?.[0]
+        : null;
+  if (!ring || ring.length < 3) return null;
 
-function VerdictIcon({ verdict }: { verdict: VerdictType }) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const pt of ring) {
+    if (pt[0] < minX) minX = pt[0];
+    if (pt[0] > maxX) maxX = pt[0];
+    if (pt[1] < minY) minY = pt[1];
+    if (pt[1] > maxY) maxY = pt[1];
+  }
+  const spanX = Math.max(maxX - minX, 1e-6);
+  const spanY = Math.max(maxY - minY, 1e-6);
+  const span = Math.max(spanX, spanY);
+  const padX = (span - spanX) / 2;
+  const padY = (span - spanY) / 2;
+
+  return ring
+    .map(([lon, lat]) => {
+      const x = 24 + ((lon - minX + padX) / span) * 52;
+      const y = 76 - ((lat - minY + padY) / span) * 52;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+}
+
+function VerdictStatusIcon({ verdict }: { verdict: VerdictType }) {
   if (verdict === "GREEN") {
-    return <CheckCircle2 className="h-6 w-6 shrink-0" aria-hidden="true" />;
+    return <Check size={28} weight="bold" aria-hidden="true" />;
   }
   if (verdict === "AMBER") {
-    return <AlertTriangle className="h-6 w-6 shrink-0" aria-hidden="true" />;
+    return <Warning size={26} weight="fill" aria-hidden="true" />;
   }
-  return <ShieldAlert className="h-6 w-6 shrink-0" aria-hidden="true" />;
+  return <ShieldWarning size={26} weight="fill" aria-hidden="true" />;
 }
 
-function CompositeCard({
-  title,
-  windowLabel,
+function SatelliteFigure({
+  badgeLeft,
+  badgeRight,
+  alt,
   imageUrl,
-  cloudPct,
-  cloudFallback,
-  language,
+  strokeColor,
+  dashed,
+  polyPoints,
+  fallbackMessage,
 }: {
-  title: string;
-  windowLabel: string;
+  badgeLeft: string;
+  badgeRight?: string;
+  alt: string;
   imageUrl: string | null;
-  cloudPct: number | null;
-  cloudFallback: boolean;
-  language: LanguageCode;
+  strokeColor: string;
+  dashed?: boolean;
+  polyPoints: string | null;
+  fallbackMessage: string;
 }) {
-  const [imgFailed, setImgFailed] = useState(false);
-  const m = getMessages(language);
+  const [failed, setFailed] = useState(false);
 
   return (
-    <div className="flex flex-col gap-2 rounded-[8px] border border-border bg-surface p-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-sm font-medium text-ink-primary">{title}</span>
-        {cloudPct !== null && (
-          <span className="tabular-nums text-xs text-ink-muted">
-            {interpolate(m.result.cloudLabel, { pct: cloudPct.toFixed(1) })}
-          </span>
-        )}
-      </div>
-
-      {imageUrl && !imgFailed ? (
-        <div className="overflow-hidden rounded-[6px] border border-border bg-surface-subtle">
+    <figure>
+      {imageUrl && !failed ? (
+        <>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={imageUrl}
-            alt={title}
+            alt={alt}
             referrerPolicy="no-referrer"
-            onError={() => setImgFailed(true)}
-            className="h-44 w-full object-cover"
+            onError={() => setFailed(true)}
           />
-        </div>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            {polyPoints ? (
+              <polygon
+                points={polyPoints}
+                fill="none"
+                stroke={strokeColor}
+                strokeWidth={dashed ? "1.3" : "1.7"}
+                strokeDasharray={dashed ? "3 2" : undefined}
+              />
+            ) : (
+              <circle
+                cx="50"
+                cy="50"
+                r="6"
+                fill={strokeColor}
+                fillOpacity="0.35"
+                stroke={strokeColor}
+                strokeWidth="1.6"
+              />
+            )}
+          </svg>
+        </>
       ) : (
-        <div className="flex h-44 flex-col items-center justify-center gap-2 rounded-[6px] border border-border bg-surface-subtle p-4 text-center text-xs text-ink-secondary">
-          <Satellite className="h-5 w-5 text-ink-muted" aria-hidden="true" />
-          <span>
-            {cloudFallback ? m.result.cloudFallbackMsg : m.result.previewUnavailableMsg}
-          </span>
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[var(--surface-2)] p-3 text-center text-xs text-[var(--muted)]">
+          <ImagesSquare size={22} weight="light" aria-hidden="true" />
+          <span>{fallbackMessage}</span>
         </div>
       )}
-
-      <span className="tabular-nums text-xs text-ink-muted">
-        {interpolate(m.result.windowLabel, { window: windowLabel || "--" })}
-      </span>
-    </div>
+      <figcaption>
+        <span>{badgeLeft}</span>
+        {badgeRight ? <span>{badgeRight}</span> : null}
+      </figcaption>
+    </figure>
   );
 }
 
@@ -140,25 +181,33 @@ export default function VerdictResultPanel({
   ownerName,
   permitCode,
   legalityTier,
+  onCheckAnother,
 }: VerdictResultPanelProps) {
-  const [traceOpen, setTraceOpen] = useState(false);
+  const [enlargeOpen, setEnlargeOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [geojsonOpen, setGeojsonOpen] = useState(false);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const { showToast } = useToast();
 
   const m = getMessages(language);
-  const style = VERDICT_STYLES[result.verdict.verdict];
-  const verdictBadgeLabel =
-    result.verdict.verdict === "GREEN"
-      ? m.result.passLabel
-      : result.verdict.verdict === "AMBER"
-        ? m.result.reviewLabel
-        : m.result.blockLabel;
   const sat = result.satellite;
   const hdx = result.hdx;
   const wdpa = result.wdpa;
-  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(result.fix_card.whatsapp_text)}`;
-  const rc123WhatsappUrl = result.rc123_checklist
-    ? `https://wa.me/?text=${encodeURIComponent(result.rc123_checklist.whatsapp_text)}`
-    : null;
+
+  const verdictToneClass =
+    result.verdict.verdict === "AMBER"
+      ? "review"
+      : result.verdict.verdict === "RED"
+        ? "block"
+        : "";
+  const humanRuleLabel = getRuleLabel(result.verdict.rule_id, language);
+  const showRuleEyebrow =
+    humanRuleLabel.replace(/\.+$/, "").toLowerCase() !==
+    result.verdict.ui_label.replace(/\.+$/, "").toLowerCase();
+  const cleanExplanation = (result.verdict.explanation_text || "").replace(
+    /\.{2,}/g,
+    ".",
+  );
 
   const reportContext = {
     language,
@@ -170,15 +219,59 @@ export default function VerdictResultPanel({
     legalityTier,
   };
 
-  const lossSummary =
-    sat && sat.post_2020_loss_ha !== null
-      ? sat.post_2020_loss_ha > 0
-        ? `${sat.post_2020_loss_ha.toFixed(2)} ha${sat.loss_year ? ` (${sat.loss_year})` : ""}`
-        : "0.00 ha"
+  const polyPoints = useMemo(
+    () => buildOverlaySvgPoints(result.geometry.normalized_geometry),
+    [result.geometry.normalized_geometry],
+  );
+
+  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(result.fix_card.whatsapp_text)}`;
+  const rc123WhatsappUrl = result.rc123_checklist
+    ? `https://wa.me/?text=${encodeURIComponent(result.rc123_checklist.whatsapp_text)}`
+    : null;
+
+  const effectiveHa = result.geometry.effective_area_ha;
+  const haNumberText =
+    effectiveHa !== null && Number.isFinite(effectiveHa)
+      ? effectiveHa.toFixed(2)
       : "--";
+
+  const reserveKmText =
+    wdpa && wdpa.nearest_reserve_km !== null
+      ? wdpa.wdpa_overlap
+        ? "0.0"
+        : wdpa.nearest_reserve_km.toFixed(1)
+      : "--";
+
+  const reserveLabel = wdpa?.nearest_reserve_name
+    ? wdpa.wdpa_overlap
+      ? `Inside ${wdpa.nearest_reserve_name}`
+      : `to ${wdpa.nearest_reserve_name}`
+    : "Protected forest distance";
+
+  const forest2020Value =
+    sat?.jrc_2020_forest === true
+      ? "Forest"
+      : sat?.jrc_2020_forest === false
+        ? "No forest"
+        : "Unverified";
+
+  const lossNumberText =
+    sat && sat.post_2020_loss_ha !== null
+      ? sat.post_2020_loss_ha.toFixed(2)
+      : "--";
+
+  const cloudAvg =
+    sat && sat.cloud_pct_2020 !== null && sat.cloud_pct_2026 !== null
+      ? Math.round((sat.cloud_pct_2020 + sat.cloud_pct_2026) / 2)
+      : sat?.cloud_pct_2026 ?? sat?.cloud_pct_2020 ?? null;
+
+  const satFallbackText = sat?.cloud_fallback
+    ? m.result.cloudFallbackMsg
+    : m.result.previewUnavailableMsg;
 
   function handleDownloadGeojson() {
     downloadLandReportGeoJson(result, reportContext);
+    showToast("Land report downloaded (.geojson)", "check-circle");
   }
 
   function handlePrintLandReport() {
@@ -186,397 +279,390 @@ export default function VerdictResultPanel({
     printHtmlDocument(html, "land-report-summary.html");
   }
 
-  function handleDownloadLandReportHtml() {
-    const html = buildPrintableLandReportHtml(result, reportContext);
-    downloadPrintableHtml(html, result, "land-report");
-  }
-
   function handlePrintFixCard() {
     const html = buildPrintableFixCardHtml(result, reportContext);
     printHtmlDocument(html, "fix-card.html");
   }
 
-  function handleDownloadFixCardHtml() {
-    const html = buildPrintableFixCardHtml(result, reportContext);
-    downloadPrintableHtml(html, result, "fix-card");
-  }
-
   return (
-    <section className="flex flex-col gap-4" aria-label="Plot verification result">
-      <div className={`flex flex-col gap-3 rounded-[8px] border p-5 ${style.container}`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <VerdictIcon verdict={result.verdict.verdict} />
-            <div className="flex flex-col gap-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  className={`rounded-[6px] px-2 py-0.5 text-xs font-semibold tracking-wide ${style.badge}`}
-                >
-                  {verdictBadgeLabel}
-                </span>
-                <span className="text-xs font-medium opacity-85">{result.verdict.rule_id}</span>
-              </div>
-              <h2 className="text-lg font-semibold leading-6">{result.verdict.ui_label}</h2>
-            </div>
-          </div>
+    <div className="pane" aria-label="Plot verification result">
+      <div className={`verdict-big ${verdictToneClass}`.trim()}>
+        <span className="vi">
+          <VerdictStatusIcon verdict={result.verdict.verdict} />
+        </span>
+        <div>
+          {showRuleEyebrow ? (
+            <span className="text-xs font-semibold uppercase tracking-[0.04em] opacity-85">
+              {humanRuleLabel}
+            </span>
+          ) : null}
+          <h2>{result.verdict.ui_label}</h2>
         </div>
-
-        {result.verdict.explanation_text && (
-          <p className="text-sm leading-6">{result.verdict.explanation_text}</p>
-        )}
-
-        <div className="rounded-[6px] border border-current/20 bg-surface/70 px-3 py-2 text-xs font-medium">
-          {result.watermarked_notice}
-        </div>
-
-        <div className="flex flex-wrap gap-2 pt-1">
-          <button
-            type="button"
-            onClick={handleDownloadGeojson}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] bg-brand px-4 text-sm font-medium text-white transition-colors hover:bg-brand-hover"
-          >
-            <Download className="h-4 w-4" aria-hidden="true" />
-            <span>{m.result.downloadLandReport}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handlePrintLandReport}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
-          >
-            <Printer className="h-4 w-4 text-brand" aria-hidden="true" />
-            <span>{m.result.printLandReport}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadLandReportHtml}
-            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-[6px] border border-border-strong bg-surface px-4 text-sm font-medium text-ink-primary transition-colors hover:bg-surface-subtle"
-          >
-            <Download className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-            <span>{m.result.downloadLandReportHtml}</span>
-          </button>
+        {cleanExplanation ? <p>{cleanExplanation}</p> : null}
+        <div className="precheck">
+          <Info size={16} weight="light" className="shrink-0" aria-hidden="true" />
+          <span>{result.watermarked_notice}</span>
         </div>
       </div>
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">{m.result.mappedArea}</span>
-          <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
-            {result.deed_area_ha
-              ? formatArpDisplay(acres, roods, perches, result.geometry.effective_area_ha)
-              : formatAreaHa(result.geometry.effective_area_ha)}
-          </span>
-          {result.arp && (
-            <span className="tabular-nums text-xs text-ink-secondary">
-              {interpolate(m.result.deedVsGpsGap, {
-                pct: result.arp.diff_pct.toFixed(1),
-                status: result.arp.status,
-              })}
-            </span>
-          )}
+      <div className="grid gap-1.5">
+        <div className="btnrow">
+          <Button
+            variant="lime"
+            split
+            splitIcon={<DownloadSimple size={17} weight="regular" />}
+            onClick={handleDownloadGeojson}
+          >
+            Download map file (.geojson)
+          </Button>
+          <Button
+            variant="line"
+            onClick={handlePrintLandReport}
+          >
+            <Printer size={17} weight="light" aria-hidden="true" />
+            <span>Print / Save as PDF</span>
+          </Button>
+          <button
+            ref={moreBtnRef}
+            type="button"
+            className="btn btn-line btn-sm self-center"
+            aria-haspopup="menu"
+            aria-expanded={moreOpen}
+            onClick={() => setMoreOpen((prev) => !prev)}
+          >
+            <DotsThree size={18} weight="bold" aria-hidden="true" />
+            <span>More</span>
+          </button>
         </div>
+        <span className="small">
+          Share this map file with your buyer for EU export checking.
+        </span>
+      </div>
 
-        <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">{m.result.locationHdx}</span>
-          <span className="text-[15px] font-semibold text-ink-primary">
+      <div className="rtiles">
+        <Tile
+          icon={<Polygon size={19} weight="light" />}
+          value={haNumberText}
+          unit="ha"
+          label={
+            result.deed_area_ha
+              ? formatArpDisplay(acres, roods, perches, effectiveHa)
+              : `Mapped area (${formatAreaHa(effectiveHa)})`
+          }
+        />
+        <Tile
+          icon={<TreeEvergreen size={19} weight="light" />}
+          value={reserveKmText}
+          unit="km"
+          label={reserveLabel}
+        />
+        <Tile
+          icon={<CalendarCheck size={19} weight="light" />}
+          value={forest2020Value}
+          className="[&_.tv]:text-[20px]"
+          label="On this land in 2020"
+        />
+        <Tile
+          icon={<ChartLineDown size={19} weight="light" />}
+          value={lossNumberText}
+          unit="ha"
+          label="Forest lost since 2020"
+        />
+      </div>
+
+      <div className="rcard">
+        <h3>
+          <MapPin size={20} weight="light" className="rcard-icon" aria-hidden="true" />
+          <span>
             {hdx?.in_sri_lanka
               ? `${hdx.gn_division || "--"}, ${hdx.district || "--"}`
-              : hdx?.error_code || m.result.outsideSriLanka}
+              : m.result.outsideSriLanka}
           </span>
-          <span className="text-xs text-ink-secondary">
-            {hdx?.in_sri_lanka
-              ? interpolate(m.result.dsDivisionSuffix, { ds: hdx.ds_division || "--" })
-              : hdx?.message || m.result.verifyCoords}
-          </span>
-        </div>
-
-        <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">{m.result.reserveDistance}</span>
-          <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
-            {wdpa
-              ? formatReserveDistance(
-                  wdpa.nearest_reserve_km,
-                  wdpa.nearest_reserve_name,
-                  wdpa.wdpa_overlap,
-                )
-              : "--"}
-          </span>
-          <span className="text-xs text-ink-secondary">
-            {wdpa?.wdpa_overlap
-              ? m.result.wdpaOverlapNote
-              : wdpa?.within_buffer_3km
-                ? m.result.wdpaBufferNote
-                : m.result.wdpaOutsideNote}
-          </span>
-        </div>
-
-        <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4">
-          <span className="text-xs text-ink-muted">{m.result.baselineLoss}</span>
-          <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
-            {sat?.jrc_2020_forest === true
-              ? m.result.forestIn2020
-              : sat?.jrc_2020_forest === false
-                ? m.result.nonForestIn2020
-                : m.result.unverified2020}
-          </span>
-          <span className="tabular-nums text-xs text-ink-secondary">
-            {interpolate(m.result.post2020LossPrefix, { loss: lossSummary })}
-          </span>
-        </div>
-
-        <div className="flex flex-col gap-1 rounded-[8px] border border-border bg-surface p-4 sm:col-span-2 lg:col-span-2">
-          <span className="text-xs text-ink-muted">{m.result.rrislCapacity}</span>
-          <span className="tabular-nums text-[15px] font-semibold text-ink-primary">
-            {result.rrisl_capacity
-              ? interpolate(m.result.rrislCapFormula, {
-                  normal: formatKg(result.rrisl_capacity.normal_annual_capacity_kg),
-                  ceiling: formatKg(result.rrisl_capacity.ceiling_annual_capacity_kg),
-                })
-              : "--"}
-          </span>
-          <span className="tabular-nums text-xs text-ink-secondary">{m.result.rrislCapNote}</span>
-        </div>
+        </h3>
+        <span className="small -mt-1.5">
+          {hdx?.in_sri_lanka
+            ? `${hdx.ds_division || "--"} division`
+            : hdx?.message || m.result.verifyCoords}
+        </span>
       </div>
 
-      {sat && (
-        <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Trees className="h-4 w-4 text-brand" aria-hidden="true" />
-              <h3 className="text-[15px] font-semibold text-ink-primary">
-                {m.result.compareTitle}
-              </h3>
-            </div>
-            <span className="tabular-nums text-xs text-ink-muted">
-              {sat.provider} | {sat.cache_hit ? m.result.cachedTag : m.result.liveTag} (
-              {sat.latency_ms.toFixed(0)} ms)
-            </span>
-          </div>
+      {sat ? (
+        <div className="rcard">
+          <h3>
+            <ImagesSquare
+              size={20}
+              weight="light"
+              className="rcard-icon"
+              aria-hidden="true"
+            />
+            <span>2020 and today</span>
+            <IconButton
+              flat
+              sm
+              className="ml-auto"
+              onClick={() => setEnlargeOpen(true)}
+              aria-label="Enlarge satellite comparison"
+              title="Enlarge"
+            >
+              <ArrowsOutSimple size={16} weight="light" aria-hidden="true" />
+            </IconButton>
+          </h3>
 
-          {(sat.degraded || sat.cloud_fallback) && (
-            <div className="rounded-[6px] border border-review-border bg-review-bg px-3 py-2 text-xs text-review-ink">
-              {sat.degraded_reason || sat.cloud_fallback_note || m.result.satelliteDegradedFallback}
+          {(sat.degraded || sat.cloud_fallback) ? (
+            <div className="rounded-[12px] bg-[var(--review-bg)] px-3 py-2 text-xs text-[var(--review)]">
+              {sat.degraded_reason ||
+                sat.cloud_fallback_note ||
+                m.result.satelliteDegradedFallback}
             </div>
-          )}
+          ) : null}
 
-          <div className="grid gap-3 sm:grid-cols-2">
-            <CompositeCard
-              title={m.result.baseline2020}
-              windowLabel={sat.window_2020}
+          <div className="rsat">
+            <SatelliteFigure
+              key={`2020-${sat.thumb_2020_url ?? "none"}`}
+              badgeLeft="2020"
+              badgeRight={sat.window_2020 || "Jul to Dec"}
+              alt="Your land in 2020"
               imageUrl={sat.thumb_2020_url}
-              cloudPct={sat.cloud_pct_2020}
-              cloudFallback={sat.cloud_fallback}
-              language={language}
+              strokeColor="#FFFFFF"
+              dashed
+              polyPoints={polyPoints}
+              fallbackMessage={satFallbackText}
             />
-            <CompositeCard
-              title={m.result.recent2026}
-              windowLabel={sat.window_2026}
+            <SatelliteFigure
+              key={`2026-${sat.thumb_2026_url ?? "none"}`}
+              badgeLeft="Today"
+              badgeRight={sat.window_2026 || "Last 6 months"}
+              alt="Your land in the last 6 months"
               imageUrl={sat.thumb_2026_url}
-              cloudPct={sat.cloud_pct_2026}
-              cloudFallback={sat.cloud_fallback}
-              language={language}
+              strokeColor="#C9F24B"
+              polyPoints={polyPoints}
+              fallbackMessage={satFallbackText}
             />
           </div>
+
+          <span className="small">
+            {cloudAvg !== null
+              ? `Cloud-free Sentinel-2 images · ${cloudAvg}% cloud`
+              : "Sentinel-2 images · 6-month composites"}
+          </span>
         </div>
-      )}
+      ) : null}
 
-      <div className="flex flex-col gap-3 rounded-[8px] border border-border bg-surface p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex flex-col gap-0.5">
-            <span className="text-xs font-medium text-ink-muted">
-              {m.result.fixCardDownloadOrShare}
-            </span>
-            <div className="flex items-center gap-2">
-              <ClipboardCheck className="h-4 w-4 text-brand" aria-hidden="true" />
-              <h3 className="text-[15px] font-semibold text-ink-primary">
-                {result.fix_card.headline}
-              </h3>
-            </div>
-          </div>
+      <div className="lim">
+        <span>Rubber this land can grow in a year</span>
+        <b className="num">
+          {result.rrisl_capacity
+            ? `up to ${formatKg(result.rrisl_capacity.normal_annual_capacity_kg)}`
+            : "--"}
+        </b>
+      </div>
 
-          <div className="flex flex-wrap gap-2">
-            <a
-              href={whatsappUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
-            >
-              <MessageSquareShare className="h-4 w-4 text-brand" aria-hidden="true" />
-              <span>{m.result.shareWhatsapp}</span>
-            </a>
-
-            <button
-              type="button"
-              onClick={handlePrintFixCard}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
-            >
-              <Printer className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-              <span>{m.result.printFixCard}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleDownloadFixCardHtml}
-              className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
-            >
-              <Download className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-              <span>{m.result.downloadFixCard}</span>
-            </button>
-          </div>
-        </div>
-
-        <p className="text-sm leading-6 text-ink-secondary">{result.fix_card.summary}</p>
-
-        <ol className="flex list-decimal flex-col gap-1.5 pl-5 text-sm leading-6 text-ink-primary">
-          {result.fix_card.steps.map((stepText, index) => (
-            <li key={index}>{stepText}</li>
+      <div className="rcard">
+        <h3>
+          <ListChecks
+            size={20}
+            weight="light"
+            className="rcard-icon"
+            aria-hidden="true"
+          />
+          <span>What to do next</span>
+        </h3>
+        <p className="small m-0">{result.fix_card.summary}</p>
+        <ol>
+          {result.fix_card.steps.map((stepText, idx) => (
+            <li key={idx}>{stepText}</li>
           ))}
         </ol>
+        <div className="btnrow">
+          <a
+            href={whatsappUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn btn-dark btn-sm"
+          >
+            <WhatsappLogo size={16} weight="light" aria-hidden="true" />
+            <span>Share on WhatsApp</span>
+          </a>
+          <Button variant="line" size="sm" onClick={handlePrintFixCard}>
+            <Printer size={16} weight="light" aria-hidden="true" />
+            <span>Print / Save Fix Card (PDF)</span>
+          </Button>
+        </div>
       </div>
 
-      {result.rc123_checklist && (
-        <div className="flex flex-col gap-3 rounded-[8px] border border-review-border bg-surface p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <FileCheck2 className="h-4 w-4 text-review-ink" aria-hidden="true" />
-              <h3 className="text-[15px] font-semibold text-ink-primary">
-                {result.rc123_checklist.title}
-              </h3>
-            </div>
-
-            <div className="flex flex-wrap gap-2">
-              {rc123WhatsappUrl && (
-                <a
-                  href={rc123WhatsappUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface-subtle px-3 text-sm font-medium text-ink-primary hover:bg-surface"
-                >
-                  <MessageSquareShare className="h-4 w-4 text-brand" aria-hidden="true" />
-                  <span>{m.result.shareRc123Whatsapp}</span>
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={handlePrintFixCard}
-                className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
-              >
-                <Printer className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-                <span>{m.result.printRc123}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadFixCardHtml}
-                className="inline-flex min-h-[48px] items-center gap-2 rounded-[6px] border border-border-strong bg-surface px-3 text-sm font-medium text-ink-primary hover:bg-surface-subtle"
-              >
-                <Download className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-                <span>{m.result.downloadRc123}</span>
-              </button>
-            </div>
-          </div>
-
-          <p className="text-sm text-ink-secondary">{result.rc123_checklist.subtitle}</p>
-          <ol className="flex flex-col gap-2">
+      {result.rc123_checklist ? (
+        <div className="rcard">
+          <h3>
+            <FileText
+              size={20}
+              weight="light"
+              className="rcard-icon"
+              aria-hidden="true"
+            />
+            <span>{result.rc123_checklist.title}</span>
+          </h3>
+          <p className="small m-0">{result.rc123_checklist.subtitle}</p>
+          <ol>
             {result.rc123_checklist.checklist_items.map((item) => (
-              <li
-                key={item.step_number}
-                className="rounded-[6px] border border-border bg-surface-subtle p-3 text-sm"
-              >
-                <p className="font-medium text-ink-primary">
-                  {item.step_number}. {item.title}
-                </p>
-                <p className="mt-1 text-xs leading-[18px] text-ink-secondary">{item.detail}</p>
-                <p className="mt-1 text-xs font-medium text-ink-muted">
-                  {m.result.officeLabel}: {item.responsible_office}
-                </p>
+              <li key={item.step_number}>
+                <b>{item.title}:</b> {item.detail}{" "}
+                <span className="small">
+                  ({m.result.officeLabel}: {item.responsible_office})
+                </span>
               </li>
             ))}
           </ol>
-          <p className="text-xs text-ink-muted">{result.rc123_checklist.disclaimer}</p>
+          <p className="small m-0">{result.rc123_checklist.disclaimer}</p>
+          <div className="btnrow">
+            {rc123WhatsappUrl ? (
+              <a
+                href={rc123WhatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-dark btn-sm"
+              >
+                <WhatsappLogo size={16} weight="light" aria-hidden="true" />
+                <span>{m.result.shareRc123Whatsapp}</span>
+              </a>
+            ) : null}
+            <Button variant="line" size="sm" onClick={handlePrintFixCard}>
+              <Printer size={16} weight="light" aria-hidden="true" />
+              <span>Print / Save Form RC123 (PDF)</span>
+            </Button>
+          </div>
         </div>
-      )}
+      ) : null}
 
-      <div className="flex flex-col rounded-[8px] border border-border bg-surface">
-        <button
-          type="button"
-          onClick={() => setTraceOpen((prev) => !prev)}
-          aria-expanded={traceOpen}
-          className="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-3 text-left text-sm font-medium text-ink-primary hover:bg-surface-subtle"
-        >
+      <details className="trace">
+        <summary>
+          <AssistantOrb size="xs" />
           <span>
             {interpolate(m.result.seeTrace, {
               assistant: BRAND.assistantName,
               count: result.trace_steps.length,
             })}
           </span>
-          {traceOpen ? (
-            <ChevronUp className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-4 w-4 text-ink-secondary" aria-hidden="true" />
-          )}
-        </button>
+          <CaretDown
+            size={15}
+            weight="light"
+            className="trace-chevron"
+            aria-hidden="true"
+          />
+        </summary>
+        <div className="grid gap-3 px-3 pb-3">
+          <ol>
+            {result.trace_steps.map((step, idx) => (
+              <li key={step.step_id || idx}>
+                <b>{getToolLabel(step.tool, language)}</b>
+                {step.summary ? ` - ${step.summary}` : ""}
+              </li>
+            ))}
+          </ol>
 
-        {traceOpen && (
-          <div className="flex flex-col gap-4 border-t border-border p-4">
-            <div className="flex flex-col gap-2">
-              {result.trace_steps.map((step) => (
-                <div
-                  key={step.step_id}
-                  className="flex flex-col gap-1 rounded-[6px] border border-border bg-surface-subtle p-3 text-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-ink-primary">
-                      L{step.level}: {step.title}
-                    </span>
-                    <span className="tabular-nums text-ink-muted">
-                      {step.status.toUpperCase()} | {step.latency_ms.toFixed(1)} ms
-                    </span>
-                  </div>
-                  <p className="leading-[18px] text-ink-secondary">{step.summary}</p>
-                </div>
+          {result.citations.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5">
+              {result.citations.map((cit, idx) => (
+                <span key={`${cit.section_ref}-${idx}`} className="src">
+                  <BookOpen size={13} weight="light" aria-hidden="true" />
+                  <span>
+                    {cit.doc_source} ({cit.section_ref})
+                  </span>
+                </span>
               ))}
             </div>
+          ) : null}
 
-            {result.citations.length > 0 && (
-              <div className="flex flex-col gap-2">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-ink-primary">
-                  <BookOpen className="h-3.5 w-3.5 text-atlas" aria-hidden="true" />
-                  <span>{m.result.citationsTitle}</span>
-                </div>
-                {result.citations.map((cit, idx) => (
-                  <div
-                    key={`${cit.section_ref}-${idx}`}
-                    className="rounded-[6px] border border-border bg-surface p-3 text-xs"
-                  >
-                    <p className="font-semibold text-ink-primary">
-                      {cit.doc_source} ({cit.section_ref})
-                    </p>
-                    <p className="mt-1 leading-[18px] text-ink-secondary">{cit.snippet}</p>
-                  </div>
-                ))}
-              </div>
-            )}
+          {result.geometry.normalized_geometry ? (
+            <div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setGeojsonOpen((prev) => !prev)}
+              >
+                {geojsonOpen ? m.result.hideGeojson : m.result.showGeojson}
+              </button>
+              {geojsonOpen ? (
+                <pre className="mt-2 overflow-x-auto rounded-[12px] bg-[var(--surface-2)] p-3 font-mono text-xs text-[var(--ink)]">
+                  {JSON.stringify(result.geometry.normalized_geometry, null, 2)}
+                </pre>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      </details>
 
-            {result.geometry.normalized_geometry && (
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setGeojsonOpen((prev) => !prev)}
-                  className="inline-flex min-h-[48px] items-center gap-1.5 text-xs font-medium text-atlas hover:underline"
-                >
-                  <span>{geojsonOpen ? m.result.hideGeojson : m.result.showGeojson}</span>
-                </button>
-                {geojsonOpen && (
-                  <pre className="mt-2 overflow-x-auto rounded-[6px] border border-border bg-surface-subtle p-3 font-mono text-xs text-ink-primary">
-                    {JSON.stringify(result.geometry.normalized_geometry, null, 2)}
-                  </pre>
-                )}
-              </div>
-            )}
+      {onCheckAnother ? (
+        <Button variant="ghost" onClick={onCheckAnother}>
+          <ArrowCounterClockwise size={17} weight="light" aria-hidden="true" />
+          <span>Check another plot</span>
+        </Button>
+      ) : null}
+
+      <PopoverMenu
+        open={moreOpen}
+        anchorRef={moreBtnRef}
+        onClose={() => setMoreOpen(false)}
+        side="bottom-left"
+        ariaLabel="More report actions"
+      >
+        <a
+          href={whatsappUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          role="menuitem"
+          onClick={() => setMoreOpen(false)}
+        >
+          <WhatsappLogo size={17} weight="light" aria-hidden="true" />
+          <span>Share report on WhatsApp</span>
+        </a>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMoreOpen(false);
+            handlePrintLandReport();
+          }}
+        >
+          <Printer size={17} weight="light" aria-hidden="true" />
+          <span>Print / Save as PDF</span>
+        </button>
+      </PopoverMenu>
+
+      {sat ? (
+        <DialogModal
+          open={enlargeOpen}
+          onClose={() => setEnlargeOpen(false)}
+          title="Your land, 2020 and today"
+          wide
+        >
+          <div className="rsat">
+            <SatelliteFigure
+              badgeLeft="2020"
+              badgeRight={sat.window_2020 || undefined}
+              alt="Your land in 2020"
+              imageUrl={sat.thumb_2020_url}
+              strokeColor="#FFFFFF"
+              dashed
+              polyPoints={polyPoints}
+              fallbackMessage={satFallbackText}
+            />
+            <SatelliteFigure
+              badgeLeft="Today"
+              badgeRight={sat.window_2026 || undefined}
+              alt="Your land in the last 6 months"
+              imageUrl={sat.thumb_2026_url}
+              strokeColor="#C9F24B"
+              polyPoints={polyPoints}
+              fallbackMessage={satFallbackText}
+            />
           </div>
-        )}
-      </div>
-    </section>
+          <span className="small">
+            {cloudAvg !== null
+              ? `Cloud-free Sentinel-2 images · ${cloudAvg}% cloud`
+              : "Sentinel-2 6-month composites"}
+          </span>
+        </DialogModal>
+      ) : null}
+    </div>
   );
 }
