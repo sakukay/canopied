@@ -175,6 +175,29 @@ def _is_model_not_found_error(exc: Exception) -> bool:
     return "404" in lower or "not_found" in lower or "not found" in lower
 
 
+def _is_upstream_unavailable_or_quota_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    status_code = getattr(exc, "status_code", None)
+    if code in (402, 429, 503) or status_code in (402, 429, 503):
+        return True
+    lower = str(exc).lower()
+    return any(
+        token in lower
+        for token in (
+            "402",
+            "429",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "rate_limit",
+            "payment required",
+            "billing",
+            "insufficient credits",
+            "service unavailable",
+        )
+    )
+
+
 def _log_upstream_model_error(
     operation: str,
     model_id: str,
@@ -530,14 +553,19 @@ class AIGateway:
             )
         except Exception as exc:
             _log_upstream_model_error("transcribe_audio", model_id, exc, self._api_key())
+            degraded_reason = (
+                "Voice transcription is temporarily unavailable. Please type your message instead."
+                if _is_upstream_unavailable_or_quota_error(exc)
+                else (
+                    "Voice transcription could not process this audio clip. "
+                    "Please try speaking again or type your message."
+                )
+            )
             return AudioTranscriptionResult(
                 transcript="",
                 detected_language=language,
                 degraded=True,
-                degraded_reason=(
-                    "Voice transcription could not process this audio clip. "
-                    "Please try speaking again or type your message."
-                ),
+                degraded_reason=degraded_reason,
                 model_used=model_id,
                 latency_ms=_elapsed_ms(started),
             )
@@ -710,6 +738,11 @@ class AIGateway:
                 name: ExtractedField(value=None, confidence=0.0, needs_review=True)
                 for name in DOCUMENT_FIELD_NAMES
             }
+            degraded_reason = (
+                "Document reader is temporarily unavailable. Please enter fields manually."
+                if _is_upstream_unavailable_or_quota_error(exc)
+                else "Document reader could not process this file. Enter fields manually."
+            )
             return DocumentIntakeResult(
                 fields=empty_fields,
                 low_confidence_fields=DOCUMENT_FIELD_NAMES,
@@ -717,7 +750,7 @@ class AIGateway:
                 detected_language=language,
                 badge_text=badge_text,
                 degraded=True,
-                degraded_reason="Document reader could not process this file. Enter fields manually.",
+                degraded_reason=degraded_reason,
                 model_used=model_id,
                 latency_ms=_elapsed_ms(started),
             )
@@ -936,11 +969,16 @@ class AIGateway:
             self._record_successful_ai_call()
         except Exception as exc:
             _log_upstream_model_error("inspect_field_photo", model_id, exc, self._api_key())
-            return PhotoObservationResult(
-                observation_note=(
+            observation_note = (
+                "Photo observation is temporarily unavailable; human reviewer should inspect the plot directly."
+                if _is_upstream_unavailable_or_quota_error(exc)
+                else (
                     "Photo observation could not be generated; "
                     "human reviewer should inspect the plot directly."
-                ),
+                )
+            )
+            return PhotoObservationResult(
+                observation_note=observation_note,
                 canopy_assessment="unclear",
                 degraded=True,
                 model_used=model_id,
@@ -1024,6 +1062,10 @@ class AIGateway:
             f"{app_name} for Sri Lankan rubber farmers and exporters. "
             f"Understand English, Sinhala, Tamil, Singlish, and Tanglish input, and reply warmly, "
             f"clearly, and directly to the user's exact question in {lang_name}. "
+            f"MANDATORY REPLY LANGUAGE: Write your entire response in natural native {lang_name} script. "
+            "Do NOT reply in English when the target language is Sinhala or Tamil, even if tool_results, "
+            "citations, or the App Workflow Guide are in English. Keep only official regulatory "
+            "codes/identifiers (EUDR, RDD, Form RC123, GPS, TRACES, section_ref values) unchanged. "
             "Use ONLY verified facts from tool_results, citations, and the App Workflow Guide below. "
             "Cite exact section_ref values when answering regulatory questions. "
             "If the user asks an unrelated off-topic question (for example trivia, coding, sports, or recipes), "
@@ -1065,7 +1107,9 @@ class AIGateway:
         prompt = (
             f"Active tab: {active_tab}\n"
             f"Detected input dialect: {detected_dialect}\n"
-            f"Target UI reply language: {lang_name}\n"
+            f"Mandatory reply language: {lang_name} "
+            "(derived from the user's detected language/dialect; "
+            f"write the full reply in natural {lang_name})\n"
             f"Deterministic tool outputs: {json.dumps(safe_tools, ensure_ascii=False)}\n"
             f"Knowledge base citations: {json.dumps(safe_citations, ensure_ascii=False)}\n"
             "<<<UNTRUSTED_USER_INPUT>>>\n"
@@ -1073,7 +1117,7 @@ class AIGateway:
             f"User message: {safe_message}\n"
             f"Screen context: {json.dumps(safe_context, ensure_ascii=False)}\n"
             "<<<END_UNTRUSTED_USER_INPUT>>>\n"
-            f"Write a concise, well-structured grounded answer in {lang_name}."
+            f"Write a concise, well-structured grounded answer completely in natural {lang_name}."
         )
 
         try:
@@ -1084,6 +1128,11 @@ class AIGateway:
                 temperature=0.15,
             )
             cleaned = redact_pii_in_text(raw_text.strip()).replace("\u2014", ", ").replace("\u2013", "-")
+            cleaned = re.sub(
+                r"[\U0001F300-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF]+",
+                "",
+                cleaned,
+            ).strip()
             if not cleaned:
                 raise RuntimeError("Empty assistant model response.")
             self._record_successful_ai_call()

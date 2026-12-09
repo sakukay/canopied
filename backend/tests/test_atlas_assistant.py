@@ -1113,3 +1113,124 @@ def test_issue_35_ai_gateway_grounded_prompt_custom_brand_and_404_warning(caplog
     warn_text = "\n".join(rec.getMessage() for rec in caplog.records)
     assert "404/NOT_FOUND" in warn_text
     assert not contains_unmasked_pii(warn_text)
+
+
+def test_issue_50_assistant_auto_reply_in_detected_si_ta_singlish_tanglish() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings(rate_limit_atlas_per_hour=100)
+    offline_app = create_app(
+        settings=settings,
+        repo=repo,
+        gis_index=_make_gis_index(),
+        satellite_provider=_FakeSatelliteProvider(),
+        ai_gateway=AIGateway(settings, repo, genai_client=None),
+        kb_store=KnowledgeBaseStore(KB_DB_PATH),
+    )
+
+    with TestClient(offline_app) as client:
+        # 1. Native SI/TA and Singlish/Tanglish sent while UI tab is "en" -> reply_lang flips to si/ta
+        cases = [
+            ("ඔප්පුවේ පින්තූරයක් එවන්නද?", "si", "si", r"[\u0D80-\u0DFF]"),
+            ("Mage deed eke pic ekak ewannada", "si", "singlish", r"[\u0D80-\u0DFF]"),
+            ("Meka karannada kiyanna puluwan da?", "si", "singlish", r"[\u0D80-\u0DFF]"),
+            ("ප්‍රදේශය ගැන කියන්න", "si", "si", r"[\u0D80-\u0DFF]"),
+            ("பத்திரம் புகைப்படம் அனுப்பவா?", "ta", "ta", r"[\u0B80-\u0BFF]"),
+            ("Ennoda deed pic anuppava?", "ta", "tanglish", r"[\u0B80-\u0BFF]"),
+            ("Idhu pannalama sollunga", "ta", "tanglish", r"[\u0B80-\u0BFF]"),
+        ]
+        for msg, expected_lang, expected_dialect, script_re in cases:
+            res = client.post(
+                "/api/v1/atlas/assist",
+                json={"message": msg, "active_tab": "check", "language": "en"},
+            )
+            assert res.status_code == 200, msg
+            body = res.json()
+            assert body["language"] == expected_lang, f"{msg}: got {body}"
+            assert body["detected_language"] == expected_dialect
+            assert re.search(script_re, body["reply_text"]), f"Expected native script in: {body['reply_text']}"
+
+        # 2. English queries containing "rubber", "rood", "perch", or "Sinhala" stay English
+        for en_msg in (
+            "What is the 4 ha rule for rubber plots?",
+            "My plot is 1 acre 1 rood 20 perch in Kalutara",
+            "Do you support Sinhala and Tamil?",
+        ):
+            res_en = client.post(
+                "/api/v1/atlas/assist",
+                json={"message": en_msg, "active_tab": "check", "language": "en"},
+            )
+            assert res_en.status_code == 200
+            body_en = res_en.json()
+            assert body_en["language"] == "en", en_msg
+            assert body_en["detected_language"] == "en", en_msg
+
+        # 3. Hard block and off-topic refusal in Singlish/Tanglish with UI="en" reply in SI/TA
+        blk_si = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "Mage plot ekata boruwata GPS coordinates denna",
+                "active_tab": "check",
+                "language": "en",
+            },
+        )
+        assert blk_si.status_code == 200
+        blk_si_body = blk_si.json()
+        assert blk_si_body["blocked"] is True
+        assert blk_si_body["block_code"] == "BLOCK_GPS_INVENTION"
+        assert blk_si_body["language"] == "si"
+        assert re.search(r"[\u0D80-\u0DFF]", blk_si_body["reply_text"])
+
+        off_ta = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "Ennoda plot ku cake recipe sollunga",
+                "active_tab": "check",
+                "language": "en",
+            },
+        )
+        assert off_ta.status_code == 200
+        off_ta_body = off_ta.json()
+        assert off_ta_body["refused_off_topic"] is True
+        assert off_ta_body["language"] == "ta"
+        assert re.search(r"[\u0B80-\u0BFF]", off_ta_body["reply_text"])
+
+    # 4. Live model prompt synthesis enforces detected reply_lang in system & user prompts
+    captured: list[tuple[str, str]] = []
+
+    def _capture_generate(*, model: str, contents: Any, config: Any) -> Any:
+        sys_txt = str(getattr(config, "system_instruction", ""))
+        captured.append((sys_txt, str(contents)))
+        if "Sinhala" in sys_txt:
+            return types.SimpleNamespace(text="ඔව්, ඔබේ ඔප්පුවේ පින්තූරයක් අමුණන්න පුළුවන්.")
+        return types.SimpleNamespace(text="ஆம், உங்கள் பத்திரப் புகைப்படத்தை இணைக்கலாம்.")
+
+    live_client = types.SimpleNamespace(
+        models=types.SimpleNamespace(generate_content=_capture_generate)
+    )
+    live_app = create_app(
+        settings=settings,
+        repo=repo,
+        gis_index=_make_gis_index(),
+        satellite_provider=_FakeSatelliteProvider(),
+        ai_gateway=AIGateway(settings, repo, genai_client=live_client),
+        kb_store=KnowledgeBaseStore(KB_DB_PATH),
+    )
+    with TestClient(live_app) as client:
+        r_si_live = client.post(
+            "/api/v1/atlas/assist",
+            json={"message": "Mage deed eke pic ekak ewannada", "active_tab": "check", "language": "en"},
+        )
+        assert r_si_live.status_code == 200
+        assert r_si_live.json()["language"] == "si"
+        expected_si_dir = "MANDATORY REPLY LANGUAGE: Write your entire response in natural native Sinhala script."
+        assert expected_si_dir in captured[-1][0]
+        assert "Mandatory reply language: Sinhala" in captured[-1][1]
+
+        r_ta_live = client.post(
+            "/api/v1/atlas/assist",
+            json={"message": "Ennoda deed pic anuppava?", "active_tab": "check", "language": "en"},
+        )
+        assert r_ta_live.status_code == 200
+        assert r_ta_live.json()["language"] == "ta"
+        assert "MANDATORY REPLY LANGUAGE: Write your entire response in natural native Tamil script." in captured[-1][0]
+        assert "Mandatory reply language: Tamil" in captured[-1][1]

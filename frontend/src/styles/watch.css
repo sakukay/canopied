@@ -417,7 +417,7 @@
     .watch-page .tiles3 .tile .tv{font-size:18px}
     .watch-page .addf{gap:12px}
     .watch-page .lp-foot{padding:10px 14px}
-    .watch-page .lp-foot .btn{height:42px;font-size:14px}
+    .watch-page .lp-foot .btn{height:auto;min-height:42px;font-size:14px}
     .watch-page .view,
     body.work .watch-page .view,
     body.approved.work .watch-page .view{left:0!important;right:0!important;top:calc(56px + env(safe-area-inset-top))!important;bottom:calc(58px + env(safe-area-inset-bottom))!important;height:auto!important;width:100%!important;border-radius:20px 20px 0 0}

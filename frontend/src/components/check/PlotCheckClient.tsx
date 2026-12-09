@@ -721,7 +721,9 @@ export default function PlotCheckClient() {
         }
         const rawLowConf = action.payload.low_confidence_fields;
         if (Array.isArray(rawLowConf)) {
-          setLowConfFields(new Set(rawLowConf.map(String)));
+          setLowConfFields(
+            filledAny ? new Set(rawLowConf.map(String)) : new Set(),
+          );
         }
       } else if (action.type === "CENTER_MAP") {
         const centerLat = Number(action.payload.center_lat);

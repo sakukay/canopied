@@ -39,6 +39,8 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
   const { lang, setLang, languages, messages } = useLanguage();
   const { showToast } = useToast();
   const sh = messages.site.header;
+  const activeLanguage =
+    languages.find((option) => option.code === lang) ?? languages[0];
 
   useEffect(() => {
     const onScroll = () => {
@@ -85,7 +87,7 @@ export function SiteHeader({ activePage }: SiteHeaderProps) {
             onClick={() => setLangMenuOpen((prev) => !prev)}
           >
             <GlobeSimple size={17} weight="light" aria-hidden="true" />
-            <span>{lang.toUpperCase()}</span>
+            <span>{activeLanguage?.shortLabel ?? lang.toUpperCase()}</span>
             <CaretDown size={14} weight="light" aria-hidden="true" />
           </button>
 

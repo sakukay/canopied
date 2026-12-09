@@ -20,12 +20,13 @@ import {
 export interface LanguageOption {
   code: LanguageCode;
   label: string;
+  shortLabel: string;
 }
 
 export const SUPPORTED_LANGUAGES: readonly LanguageOption[] = [
-  { code: "en", label: "English" },
-  { code: "si", label: "සිංහල" },
-  { code: "ta", label: "தமிழ்" },
+  { code: "en", label: "English", shortLabel: "EN" },
+  { code: "si", label: "සිංහල", shortLabel: "සිං" },
+  { code: "ta", label: "தமிழ்", shortLabel: "தமிழ்" },
 ];
 
 const PROTOTYPE_LANG_KEY = "cnp.lang";

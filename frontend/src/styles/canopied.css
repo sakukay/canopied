@@ -86,7 +86,7 @@
   .btn-block{width:100%}
   /* two-part pill: text + icon in its own circle */
   .btn-split{padding:0 5px 0 20px;gap:14px}
-  .btn-split .bi{width:calc(var(--h) - 10px);height:calc(var(--h) - 10px);border-radius:50%;display:grid;place-items:center;font-size:17px;transition:transform var(--t-norm) var(--ease-spring)}
+  .btn-split .bi{width:calc(var(--h) - 10px);height:calc(var(--h) - 10px);flex:none;border-radius:50%;display:grid;place-items:center;font-size:17px;transition:transform var(--t-norm) var(--ease-spring)}
   .btn-lime.btn-split .bi{background:var(--ink);color:var(--lime)}
   .btn-dark.btn-split .bi{background:var(--lime);color:var(--ink)}
   .btn-line.btn-split .bi{background:var(--ink);color:#fff}
@@ -176,18 +176,35 @@
   .orb.md{--s:72px}.orb.sm{--s:30px}.orb.xs{--s:24px}
 
   /* ---------- toast ---------- */
-  .toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);opacity:0;z-index:999;display:flex;gap:10px;align-items:center;padding:12px 16px 12px 14px;border-radius:16px;background:var(--forest);color:#fff;font-weight:550;font-size:14px;box-shadow:0 18px 40px -12px rgba(0,0,0,.45);transition:opacity var(--t-norm),transform var(--t-norm) var(--ease-spring);pointer-events:none;max-width:calc(100vw - 32px)}
+  .toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);opacity:0;z-index:999;display:flex;gap:10px;align-items:flex-start;line-height:1.4;padding:12px 16px 12px 14px;border-radius:16px;background:var(--forest);color:#fff;font-weight:550;font-size:14px;box-shadow:0 18px 40px -12px rgba(0,0,0,.45);transition:opacity var(--t-norm),transform var(--t-norm) var(--ease-spring);pointer-events:none;max-width:calc(100vw - 32px)}
   .toast.on{opacity:1;transform:translate(-50%,0)}
-  .toast .ph-fill{color:var(--lime);font-size:20px}
+  .toast .ph-fill,.toast > svg,.toast .toast-icon{color:var(--lime);font-size:20px;flex-shrink:0;margin-top:2px}
+
+  /* ---------- storage notice banner ---------- */
+  .storage-banner-card{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 16px}
+  .storage-banner-msg{display:flex;min-width:0;flex:1 1 auto;align-items:flex-start;gap:10px}
+  .storage-banner-icon{margin-top:1px}
+  .storage-banner-actions{display:flex;flex-shrink:0;align-items:center;gap:8px}
 
   /* ---------- design-only marker ---------- */
   .design-only{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650;letter-spacing:.01em;color:#6B4BC2;background:#EFE9FF;border-radius:var(--pill);padding:3px 8px;white-space:nowrap}
   .sample-tag{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--muted)}
 
+  :is(html[lang="si"],html[lang="ta"]) .btn{height:auto;min-height:var(--h);white-space:normal;text-align:center;line-height:1.25;padding-block:8px;max-width:100%}
+  :is(html[lang="si"],html[lang="ta"]) .btn-split{padding-block:5px}
+  :is(html[lang="si"],html[lang="ta"]) .hdr .hright .btn-dark{white-space:nowrap}
+
   @media (max-width:760px){
     .input input,.input select,.input textarea{font-size:16px}
     .seg{max-width:100%}
     .seg button{padding:0 12px;font-size:13px}
+    .btn{height:auto;min-height:var(--h);white-space:normal;text-align:center;line-height:1.25;padding:9px 16px;max-width:100%}
+    .btn-sm{padding:7px 12px}
+    .btn-lg{padding:10px 18px}
+    .btn-split{padding:5px 6px 5px 16px}
+    .storage-banner-card{display:grid;gap:10px;padding:12px 14px;border-radius:18px}
+    .storage-banner-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:100%}
+    .storage-banner-actions .btn{width:100%;height:auto;min-height:38px;padding:7px 10px;white-space:normal;text-align:center;line-height:1.25}
   }
 }
 
