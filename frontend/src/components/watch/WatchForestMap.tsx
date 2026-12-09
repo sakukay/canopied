@@ -74,9 +74,12 @@ function getWatchPadding(): {
   if (window.innerWidth <= 760) {
     const lpEl = document.querySelector(".watch-page .lp");
     const lpHeight = lpEl ? Math.round(lpEl.getBoundingClientRect().height) || 300 : 300;
+    const topPad = 76;
+    const maxBottomPad = Math.max(70, window.innerHeight - topPad - 120);
+    const bottomPad = Math.min(lpHeight + 70, maxBottomPad);
     return {
-      paddingTopLeft: [36, 76],
-      paddingBottomRight: [36, lpHeight + 70],
+      paddingTopLeft: [36, topPad],
+      paddingBottomRight: [36, bottomPad],
     };
   }
   const railWide = document.body.classList.contains("rail-wide");

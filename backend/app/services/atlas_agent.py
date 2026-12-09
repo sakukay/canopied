@@ -29,6 +29,7 @@ from app.domain.atlas_policy import (
     detect_input_dialect,
     extract_deterministic_form_hints,
     is_greeting_or_support_request,
+    resolve_reply_language,
     sanitize_reply_text,
     sanitize_ui_actions,
 )
@@ -454,15 +455,26 @@ _WORKFLOW_HELP_PHRASES: tuple[str, ...] = (
     "volume check",
     "plot verified",
     "verify my",
+    "send a photo",
+    "send my deed",
+    "send a pic",
+    "upload my deed",
     "udaw karanna",
     "fill karanna",
     "kohomada karanne",
+    "ewannada",
+    "ewanna",
     "eppadi seiyanum",
     "epdi seiyanum",
+    "anuppava",
+    "anuppa",
     "පුරවන්නේ කොහොමද",
     "උදව් කරන්න",
+    "පින්තූරයක්",
+    "එවන්නද",
     "எப்படி நிரப்புவது",
     "உதவி செய்யுங்கள்",
+    "அனுப்பவா",
 )
 
 
@@ -706,10 +718,21 @@ def _build_deterministic_reply(
         total = int(wd_res.get("total_alerts", 0))
         red_c = int(wd_res.get("red_alerts", 0))
         amber_c = int(wd_res.get("amber_alerts", 0))
-        parts.append(
-            f"Watchdog sweep completed: {total} alert(s) found ({red_c} RED, {amber_c} AMBER). "
-            "WhatsApp links and anonymized incident reports exclude farmer names, NICs, and pricing."
-        )
+        if lang == "si":
+            parts.append(
+                f"Watchdog පරීක්ෂාව අවසන්: අනතුරු ඇඟවීම් {total} ක් හමු විය ({red_c} RED, {amber_c} AMBER). "
+                "WhatsApp සබැඳි සහ නිර්නාමික වාර්තාවල ගොවි නම්, NIC සහ මිල ගණන් ඉවත් කර ඇත."
+            )
+        elif lang == "ta":
+            parts.append(
+                f"Watchdog சோதனை முடிந்தது: {total} எச்சரிக்கை(கள்) கண்டறியப்பட்டன ({red_c} RED, {amber_c} AMBER). "
+                "WhatsApp இணைப்புகள் மற்றும் பெயரற்ற அறிக்கைகளில் விவசாயி பெயர்கள், NIC மற்றும் விலை விவரங்கள் நீக்கப்பட்டுள்ளன."
+            )
+        else:
+            parts.append(
+                f"Watchdog sweep completed: {total} alert(s) found ({red_c} RED, {amber_c} AMBER). "
+                "WhatsApp links and anonymized incident reports exclude farmer names, NICs, and pricing."
+            )
 
     filter_res = tools.get("filter_workspace_view")
     if isinstance(filter_res, dict) and wd_res is None:
@@ -1724,13 +1747,14 @@ class AtlasAgentService:
         detected = detect_input_dialect(clean_msg, safe_lang)
         if audio_detected_lang in {"si", "ta", "singlish", "tanglish"} and detected == safe_lang:
             detected = audio_detected_lang
+        reply_lang: LanguageCode = resolve_reply_language(detected, safe_lang)
 
         has_document = bool(attachment_kind == "document" and attachment_bytes and attachment_mime)
 
         # 1. Server-enforced hard blocks (never invent GPS, never soften verdict, never sign-off/export)
         hard_block = check_hard_blocked_request(
             clean_msg,
-            language=safe_lang,
+            language=reply_lang,
             assistant_name=self._settings.assistant_name,
         )
         if hard_block.blocked:
@@ -1739,7 +1763,7 @@ class AtlasAgentService:
             return AtlasAssistResponse(
                 reply_text=sanitize_reply_text(hard_block.reason or ""),
                 transcript=transcript,
-                language=safe_lang,
+                language=reply_lang,
                 detected_language=detected,
                 blocked=True,
                 block_code=hard_block.block_code,
@@ -1753,7 +1777,7 @@ class AtlasAgentService:
         # 2. Off-topic guardrail
         off_topic = check_off_topic_request(
             clean_msg,
-            language=safe_lang,
+            language=reply_lang,
             assistant_name=self._settings.assistant_name,
             has_attachment=has_document,
             has_history=bool(safe_history),
@@ -1764,7 +1788,7 @@ class AtlasAgentService:
             return AtlasAssistResponse(
                 reply_text=sanitize_reply_text(off_topic.reason or ""),
                 transcript=transcript,
-                language=safe_lang,
+                language=reply_lang,
                 detected_language=detected,
                 blocked=False,
                 refused_off_topic=True,
@@ -1777,7 +1801,7 @@ class AtlasAgentService:
         run_ctx = _AtlasRunContext(
             message=clean_msg,
             active_tab=active_tab,
-            language=safe_lang,
+            language=reply_lang,
             detected_dialect=detected,
             screen_context=redact_pii(screen_context or {}),
             tenant_uid=tenant_uid,
@@ -1825,7 +1849,7 @@ class AtlasAgentService:
         return AtlasAssistResponse(
             reply_text=sanitize_reply_text(run_ctx.reply_text),
             transcript=transcript,
-            language=safe_lang,
+            language=reply_lang,
             detected_language=(
                 run_ctx.intake.detected_language if run_ctx.intake else run_ctx.detected_dialect
             ),

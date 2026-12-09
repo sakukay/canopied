@@ -39,12 +39,12 @@ export function StorageNoticeBanner() {
   return (
     <aside
       aria-label={messages.storageBanner.title}
-      className="pointer-events-none fixed inset-x-0 bottom-3 z-[950] flex justify-center px-3"
+      className="storage-banner pointer-events-none fixed inset-x-0 bottom-3 z-[950] flex justify-center px-3"
     >
-      <div className="panel pointer-events-auto flex w-full max-w-[740px] flex-wrap items-center justify-between gap-3 border border-[var(--line)] px-4 py-3 sm:flex-nowrap">
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
+      <div className="panel storage-banner-card pointer-events-auto w-full max-w-[740px] border border-[var(--line)]">
+        <div className="storage-banner-msg">
           <span
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--pass-bg)] text-[var(--pass)]"
+            className="storage-banner-icon grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--pass-bg)] text-[var(--pass)]"
             aria-hidden="true"
           >
             <ShieldCheck size={18} weight="fill" />
@@ -61,7 +61,7 @@ export function StorageNoticeBanner() {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="storage-banner-actions">
           <Link className="btn btn-line btn-sm" href="/privacy">
             {messages.storageBanner.privacyLink}
           </Link>

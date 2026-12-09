@@ -654,3 +654,49 @@ def test_pipeline_masks_rdd_reference_id_and_photo_strips_long_dashes() -> None:
         assert not contains_unmasked_pii(res.permit.rdd_reference_id or "")
 
     asyncio.run(_run())
+
+
+def test_issue_45_402_429_resource_exhausted_returns_calm_temporary_unavailability(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.WARNING)
+    repo = InMemoryFirestoreRepository()
+    settings = _test_settings()
+
+    class _ProviderError(Exception):
+        def __init__(self, code: int, msg: str) -> None:
+            super().__init__(msg)
+            self.code = code
+
+    for code, msg in (
+        (
+            402,
+            "402 RESOURCE_EXHAUSTED: prepay credits depleted key=test-secret-api-key-123 NIC 851234567V",
+        ),
+        (
+            429,
+            "429 RESOURCE_EXHAUSTED: rate limit exceeded for quota tier",
+        ),
+    ):
+        err_client, _ = _make_fake_genai_client(raise_exc=_ProviderError(code, msg))
+        gateway = AIGateway(settings, repo, genai_client=err_client)
+
+        doc_res = asyncio.run(gateway.extract_document_fields(b"fake-jpeg", "image/jpeg", language="en"))
+        assert doc_res.degraded is True
+        assert doc_res.degraded_reason == "Document reader is temporarily unavailable. Please enter fields manually."
+        assert "could not process this file" not in (doc_res.degraded_reason or "").lower()
+        assert "resource_exhausted" not in (doc_res.degraded_reason or "").lower()
+        assert "test-secret-api-key-123" not in (doc_res.degraded_reason or "")
+        assert "851234567V" not in (doc_res.degraded_reason or "")
+
+        audio_res = asyncio.run(gateway.transcribe_audio(b"fake-webm", "audio/webm", language="en"))
+        assert audio_res.degraded is True
+        assert audio_res.degraded_reason == (
+            "Voice transcription is temporarily unavailable. Please type your message instead."
+        )
+        assert "could not process this audio" not in (audio_res.degraded_reason or "").lower()
+        assert "test-secret-api-key-123" not in (audio_res.degraded_reason or "")
+        assert repo.get_rate_limit_count(gateway._daily_bucket_key()) == 0
+
+    assert "test-secret-api-key-123" not in caplog.text
+    assert not contains_unmasked_pii(caplog.text)

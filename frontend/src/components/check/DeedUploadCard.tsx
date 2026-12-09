@@ -163,6 +163,10 @@ export default function DeedUploadCard({
         (item) => item && item.value !== null && item.value !== "",
       ).length
     : 0;
+  const showLowConfidenceList =
+    intakeResult !== null &&
+    intakeResult.low_confidence_fields.length > 0 &&
+    !(intakeResult.degraded && foundCount === 0);
   const isReadState = isReading || Boolean(intakeResult && !intakeResult.degraded);
 
   return (
@@ -263,7 +267,7 @@ export default function DeedUploadCard({
         </div>
       ) : null}
 
-      {intakeResult && !isReading && (intakeResult.degraded || maskedNic || maskedPhone || intakeResult.low_confidence_fields.length > 0) ? (
+      {intakeResult && !isReading && (intakeResult.degraded || maskedNic || maskedPhone || showLowConfidenceList) ? (
         <div
           className={`grid gap-1.5 rounded-[12px] p-3 text-xs ${
             intakeResult.degraded
@@ -293,7 +297,7 @@ export default function DeedUploadCard({
             </div>
           ) : null}
 
-          {intakeResult.low_confidence_fields.length > 0 ? (
+          {showLowConfidenceList && intakeResult ? (
             <div className="text-[var(--review)]">
               {m.check.deedLowConfPrefix}:{" "}
               {intakeResult.low_confidence_fields

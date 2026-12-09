@@ -414,11 +414,11 @@ export default function ForestWatchClient() {
         window.innerHeight - top - nav - 6,
       ];
     },
-    onChange: (_idx, height) => {
+    onChange: (idx, height) => {
       if (typeof window === "undefined") return;
       if (window.innerWidth <= 760) {
         document.documentElement.style.setProperty("--watch-sheet", `${height}px`);
-        if (!selectedPlotIdRef.current) {
+        if (idx < 2 && !selectedPlotIdRef.current) {
           if (fitTimerRef.current) clearTimeout(fitTimerRef.current);
           fitTimerRef.current = setTimeout(() => {
             mapHandleRef.current?.fitPlots();

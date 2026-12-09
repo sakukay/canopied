@@ -136,8 +136,6 @@ _SINGLISH_TERMS: frozenset[str] = frozenset(
         "balapathra",
         "balapathraya",
         "akkara",
-        "perch",
-        "rood",
         "gama",
         "pawule",
         "rabar",
@@ -146,18 +144,28 @@ _SINGLISH_TERMS: frozenset[str] = frozenset(
         "tiyenawa",
         "nehe",
         "naha",
-        "na",
         "kohomada",
         "mokakda",
         "balanna",
         "hadanna",
         "karanna",
+        "karannada",
         "denna",
         "ekak",
-        "sinhala",
+        "eka",
+        "eke",
+        "ewanna",
+        "ewannada",
+        "yawanna",
+        "yawannada",
+        "puluwan",
+        "puluwanda",
+        "kiyanna",
+        "ganna",
+        "mokada",
+        "koheda",
         "mata",
         "meka",
-        "puluwanda",
         "therenne",
         "udaw",
         "udawu",
@@ -167,8 +175,9 @@ _SINGLISH_TERMS: frozenset[str] = frozenset(
 
 _TANGLISH_TERMS: frozenset[str] = frozenset(
     {
-        "en",
         "enna",
+        "ennoda",
+        "enaku",
         "nilam",
         "patta",
         "urudhi",
@@ -180,12 +189,19 @@ _TANGLISH_TERMS: frozenset[str] = frozenset(
         "eppadi",
         "paaru",
         "pannu",
+        "pannalama",
+        "pannunga",
         "sollu",
+        "sollunga",
         "vivasayi",
-        "rubber",
         "thottam",
         "seiyanum",
-        "sollunga",
+        "anuppa",
+        "anuppava",
+        "mudiyuma",
+        "idhu",
+        "kaattu",
+        "theriyala",
         "venum",
         "udavi",
         "sahayam",
@@ -508,6 +524,15 @@ def detect_input_dialect(text: str, ui_language: LanguageCode = "en") -> str:
     if tokens & _TANGLISH_TERMS:
         return "tanglish"
     return ui_language
+
+
+def resolve_reply_language(detected_dialect: str, ui_language: LanguageCode = "en") -> LanguageCode:
+    """Map detected user script/dialect to the target reply language (EN/SI/TA)."""
+    if detected_dialect in ("si", "singlish"):
+        return "si"
+    if detected_dialect in ("ta", "tanglish"):
+        return "ta"
+    return ui_language if ui_language in ("en", "si", "ta") else "en"
 
 
 def extract_deterministic_form_hints(message: str) -> dict[str, Any]:

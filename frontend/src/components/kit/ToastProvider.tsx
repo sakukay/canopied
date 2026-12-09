@@ -64,15 +64,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   function renderIcon(icon: ToastIcon) {
     if (icon === "info") {
-      return <Info size={20} weight="fill" aria-hidden="true" />;
+      return <Info size={20} weight="fill" className="toast-icon" aria-hidden="true" />;
     }
     if (icon === "warning") {
-      return <WarningCircle size={20} weight="fill" aria-hidden="true" />;
+      return <WarningCircle size={20} weight="fill" className="toast-icon" aria-hidden="true" />;
     }
     if (icon === "translate") {
-      return <Translate size={20} weight="fill" aria-hidden="true" />;
+      return <Translate size={20} weight="fill" className="toast-icon" aria-hidden="true" />;
     }
-    return <CheckCircle size={20} weight="fill" aria-hidden="true" />;
+    return <CheckCircle size={20} weight="fill" className="toast-icon" aria-hidden="true" />;
   }
 
   return (

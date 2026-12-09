@@ -92,3 +92,74 @@ test("PWA manifest and service worker assets satisfy Update 2 invariants", () =>
     assert.equal(fs.existsSync(path.join(FRONTEND_DIR, icon)), true, `Missing ${icon}`);
   }
 });
+
+test("Issue #50 live QA polish: header centering, native lang pill, mobile banner/SI-TA buttons, toast, #45 and #41", () => {
+  const siteCss = readFrontend("src/styles/site.css");
+  assert.ok(siteCss.includes("grid-template-columns:1fr auto 1fr"));
+  assert.ok(siteCss.includes(".brandl{justify-self:start"));
+  assert.ok(siteCss.includes(".hnav{justify-self:center"));
+  assert.ok(siteCss.includes(".hright{justify-self:end"));
+  assert.ok(siteCss.includes(".hdr .hright .btn-dark{display:none}"));
+  assert.ok(siteCss.includes(':is(html[lang="si"],html[lang="ta"]) .btns.one-row{grid-template-columns:1fr!important}'));
+  assert.ok(siteCss.includes(".btns.one-row{display:grid!important;grid-template-columns:1fr 1fr"));
+
+  const langSrc = readFrontend("src/components/i18n/LanguageProvider.tsx");
+  assert.ok(langSrc.includes('shortLabel: "EN"'));
+  assert.ok(langSrc.includes('shortLabel: "සිං"'));
+  assert.ok(langSrc.includes('shortLabel: "தமிழ்"'));
+
+  const headerSrc = readFrontend("src/components/site/SiteHeader.tsx");
+  assert.ok(headerSrc.includes("activeLanguage?.shortLabel"));
+  assert.equal(headerSrc.includes("<span>{lang.toUpperCase()}</span>"), false);
+
+  const bannerSrc = readFrontend("src/components/site/StorageNoticeBanner.tsx");
+  assert.ok(bannerSrc.includes("storage-banner-card"));
+  assert.ok(bannerSrc.includes("storage-banner-msg"));
+  assert.ok(bannerSrc.includes("storage-banner-actions"));
+
+  const canopiedCss = readFrontend("src/styles/canopied.css");
+  assert.ok(canopiedCss.includes("align-items:flex-start"));
+  assert.ok(canopiedCss.includes("flex-shrink:0;margin-top:2px"));
+  assert.ok(canopiedCss.includes(".storage-banner-actions{display:grid;grid-template-columns:1fr 1fr"));
+  assert.ok(canopiedCss.includes(':is(html[lang="si"],html[lang="ta"]) .btn{'));
+
+  const toastSrc = readFrontend("src/components/kit/ToastProvider.tsx");
+  assert.ok(toastSrc.includes('className="toast-icon"'));
+
+  const deedSrc = readFrontend("src/components/check/DeedUploadCard.tsx");
+  assert.ok(deedSrc.includes("showLowConfidenceList"));
+  assert.ok(deedSrc.includes("!(intakeResult.degraded && foundCount === 0)"));
+
+  const checkClientSrc = readFrontend("src/components/check/PlotCheckClient.tsx");
+  assert.ok(checkClientSrc.includes("filledAny ? new Set(rawLowConf.map(String)) : new Set()"));
+
+  const checkCss = readFrontend("src/styles/check.css");
+  assert.ok(checkCss.includes(".wz,body.rail-wide .wz,.wz.wide{left:0!important"));
+  assert.ok(checkCss.includes(".wz.min{transform:none!important;opacity:1!important"));
+
+  const watchMapSrc = readFrontend("src/components/watch/WatchForestMap.tsx");
+  assert.ok(watchMapSrc.includes("const maxBottomPad = Math.max(70, window.innerHeight - topPad - 120)"));
+  const watchClientSrc = readFrontend("src/components/watch/ForestWatchClient.tsx");
+  assert.ok(watchClientSrc.includes("if (idx < 2 && !selectedPlotIdRef.current)"));
+
+  const iconSvg = readFrontend("src/app/icon.svg");
+  assert.ok(iconSvg.includes("#123524"));
+  assert.ok(iconSvg.includes("#C9F24B"));
+  assert.ok(iconSvg.includes("M16 4c-5 0-8.6 3.4-8.9 7.6"));
+
+  const expectedPngSizes = [
+    ["public/apple-touch-icon.png", 180],
+    ["public/icons/icon-192.png", 192],
+    ["public/icons/icon-192-maskable.png", 192],
+    ["public/icons/icon-512.png", 512],
+    ["public/icons/icon-512-maskable.png", 512],
+  ];
+  for (const [relPath, expectedSize] of expectedPngSizes) {
+    const buf = fs.readFileSync(path.join(FRONTEND_DIR, relPath));
+    assert.equal(buf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", `${relPath} is not valid PNG`);
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    assert.equal(width, expectedSize, `${relPath} width`);
+    assert.equal(height, expectedSize, `${relPath} height`);
+  }
+});
