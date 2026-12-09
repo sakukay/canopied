@@ -21,6 +21,7 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react";
 import { BRAND } from "@/config/brand";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { CountUpNumber } from "@/components/kit/CountUpNumber";
 import { AssistantOrb } from "@/components/shell/AssistantOrb";
 import { SiteShell } from "@/components/site/SiteShell";
@@ -29,6 +30,7 @@ import {
   type BenchmarkCategoryScore,
   type SystemBenchmarkResponse,
 } from "@/lib/api";
+import { interpolate } from "@/lib/i18n";
 
 interface CategoryCardCopy {
   key: string;
@@ -155,6 +157,9 @@ function buildCategorySlides(
 }
 
 export function AccuracyPageClient() {
+  const { messages } = useLanguage();
+  const ac = messages.accuracy;
+  const hw = messages.howItWorks;
   const [benchmark, setBenchmark] = useState<SystemBenchmarkResponse | null>(null);
   const [scoresInView, setScoresInView] = useState(false);
   const scoresRef = useRef<HTMLDivElement | null>(null);
@@ -238,15 +243,18 @@ export function AccuracyPageClient() {
         <div style={{ display: "grid", gap: "18px" }}>
           <span className="eyebrow-pill rv" style={{ justifySelf: "start" }}>
             <SealCheck size={15} weight="fill" aria-hidden="true" />
-            <span>Accuracy and how {BRAND.assistantName} works</span>
+            <span>
+              {interpolate(ac.eyebrow, { assistant: BRAND.assistantName })}
+            </span>
           </span>
           <h1 className="h-xl rv" style={{ fontSize: "clamp(34px,4.6vw,60px)" }}>
-            Fixed rules decide. {BRAND.assistantName} helps you understand.
+            {interpolate(ac.title, { assistant: BRAND.assistantName })}
           </h1>
           <p className="lead rv" style={{ margin: 0 }}>
-            {BRAND.assistantName} is the assistant inside {BRAND.appName}. It reads your papers,
-            fills fields for you to check, and explains results in Sinhala, Tamil or English. It
-            never makes the decision.
+            {interpolate(ac.lead, {
+              assistant: BRAND.assistantName,
+              app: BRAND.appName,
+            })}
           </p>
         </div>
 
@@ -254,14 +262,14 @@ export function AccuracyPageClient() {
           <AssistantOrb size="xl" />
           <div className="q">
             <AssistantOrb size="sm" />
-            <span>&ldquo;Why is my plot marked for review?&rdquo;</span>
+            <span>&ldquo;{ac.sampleQ}&rdquo;</span>
           </div>
         </div>
       </section>
 
       <section className="band wrap">
         <h2 className="h-l rv" style={{ marginBottom: "18px" }}>
-          Who decides what
+          {ac.lanesTitle}
         </h2>
         <div className="lanes">
           <div className="lane r rv">
@@ -272,32 +280,32 @@ export function AccuracyPageClient() {
                 style={{ color: "var(--lime)" }}
                 aria-hidden="true"
               />
-              <span>Fixed rules decide</span>
+              <span>{ac.rulesLane}</span>
             </h3>
             <div className="node">
               <Polygon size={22} weight="light" aria-hidden="true" />
-              <span>Plot size and shape checks</span>
+              <span>{ac.ruleNode1}</span>
             </div>
             <div className="arrowd" aria-hidden="true">
               <ArrowDown size={16} weight="light" />
             </div>
             <div className="node">
               <TreeEvergreen size={22} weight="light" aria-hidden="true" />
-              <span>Distance to protected forests</span>
+              <span>{ac.ruleNode2}</span>
             </div>
             <div className="arrowd" aria-hidden="true">
               <ArrowDown size={16} weight="light" />
             </div>
             <div className="node">
               <ChartLineDown size={22} weight="light" aria-hidden="true" />
-              <span>Forest in 2020 and loss since</span>
+              <span>{ac.ruleNode3}</span>
             </div>
             <div className="arrowd" aria-hidden="true">
               <ArrowDown size={16} weight="light" />
             </div>
             <div className="node">
               <Gauge size={22} weight="light" aria-hidden="true" />
-              <span>Yearly rubber limit</span>
+              <span>{ac.ruleNode4}</span>
             </div>
             <div className="arrowd" aria-hidden="true">
               <ArrowDown size={16} weight="light" />
@@ -309,39 +317,43 @@ export function AccuracyPageClient() {
                 style={{ color: "var(--ink)" }}
                 aria-hidden="true"
               />
-              <b>The result</b>
+              <b>{ac.ruleNode5}</b>
             </div>
           </div>
 
           <div className="lane a rv">
             <h3>
               <AssistantOrb size="sm" />
-              <span>{BRAND.assistantName} helps</span>
+              <span>
+                {interpolate(ac.assistantLane, {
+                  assistant: BRAND.assistantName,
+                })}
+              </span>
             </h3>
             <div className="node">
               <Camera size={22} weight="light" aria-hidden="true" />
-              <span>Reads your deed or permit photo, then deletes it</span>
+              <span>{ac.aiNode1}</span>
             </div>
             <div className="arrowd" aria-hidden="true">
               <ArrowDown size={16} weight="light" />
             </div>
             <div className="node">
               <Microphone size={22} weight="light" aria-hidden="true" />
-              <span>Understands what you say, in your language</span>
+              <span>{ac.aiNode2}</span>
             </div>
             <div className="arrowd" aria-hidden="true">
               <ArrowDown size={16} weight="light" />
             </div>
             <div className="node">
               <CheckSquareOffset size={22} weight="light" aria-hidden="true" />
-              <span>Fills fields, marked for you to check</span>
+              <span>{ac.aiNode3}</span>
             </div>
             <div className="arrowd" aria-hidden="true">
               <ArrowDown size={16} weight="light" />
             </div>
             <div className="node">
               <ChatCircleText size={22} weight="light" aria-hidden="true" />
-              <span>Explains the result and cites the EU guide</span>
+              <span>{ac.aiNode4}</span>
             </div>
           </div>
         </div>
@@ -349,28 +361,28 @@ export function AccuracyPageClient() {
 
       <section className="wrap">
         <h2 className="h-l rv" style={{ marginBottom: "18px" }}>
-          What {BRAND.assistantName} never does
+          {interpolate(ac.neverTitle, { assistant: BRAND.assistantName })}
         </h2>
         <div className="never">
           <div className="nv rv">
             <Prohibit size={24} weight="fill" aria-hidden="true" />
-            <b>Change a result</b>
-            <span className="small">It can&apos;t soften a red or amber result.</span>
+            <b>{ac.never1Title}</b>
+            <span className="small">{ac.never1Desc}</span>
           </div>
           <div className="nv rv">
             <Prohibit size={24} weight="fill" aria-hidden="true" />
-            <b>Make up a location</b>
-            <span className="small">It never guesses GPS points.</span>
+            <b>{ac.never2Title}</b>
+            <span className="small">{ac.never2Desc}</span>
           </div>
           <div className="nv rv">
             <Prohibit size={24} weight="fill" aria-hidden="true" />
-            <b>Do the maths</b>
-            <span className="small">Sizes and limits come from fixed code.</span>
+            <b>{ac.never3Title}</b>
+            <span className="small">{ac.never3Desc}</span>
           </div>
           <div className="nv rv">
             <Prohibit size={24} weight="fill" aria-hidden="true" />
-            <b>Sign off or export</b>
-            <span className="small">Only a person can sign the EU file.</span>
+            <b>{ac.never4Title}</b>
+            <span className="small">{ac.never4Desc}</span>
           </div>
         </div>
       </section>
@@ -386,10 +398,12 @@ export function AccuracyPageClient() {
             marginBottom: "18px",
           }}
         >
-          <h2 className="h-l rv">How we test it</h2>
+          <h2 className="h-l rv">{ac.testTitle}</h2>
           <p className="lead rv" style={{ margin: 0, maxWidth: "460px" }}>
-            We tested {totalCases} Sri Lankan sample plots, including ones inside protected forests
-            and ones with normal replanting. All {passedCases} got the right result.
+            {interpolate(ac.testLead, {
+              total: totalCases,
+              passed: passedCases,
+            })}
           </p>
         </div>
 
@@ -403,7 +417,7 @@ export function AccuracyPageClient() {
               )}
               /{totalCases}
             </span>
-            <span className="l">Test plots with the right result</span>
+            <span className="l">{ac.metric1}</span>
           </div>
 
           <div className="sc4 rv">
@@ -415,7 +429,7 @@ export function AccuracyPageClient() {
               )}
               %
             </span>
-            <span className="l">Problems caught (none missed)</span>
+            <span className="l">{ac.metric2}</span>
           </div>
 
           <div className="sc4 rv">
@@ -426,7 +440,7 @@ export function AccuracyPageClient() {
                 <span className="num">{mathErrors}</span>
               )}
             </span>
-            <span className="l">Maths mistakes</span>
+            <span className="l">{ac.metric3}</span>
           </div>
 
           <div className="sc4 rv">
@@ -437,7 +451,7 @@ export function AccuracyPageClient() {
                 <span className="num">{piiLeaks}</span>
               )}
             </span>
-            <span className="l">ID or phone numbers leaked</span>
+            <span className="l">{ac.metric4}</span>
           </div>
         </div>
 
@@ -445,7 +459,7 @@ export function AccuracyPageClient() {
           <button
             type="button"
             className="icon-btn"
-            aria-label="Previous"
+            aria-label={hw.prevBtn}
             onClick={() => scrollCarousel(-1)}
           >
             <ArrowLeft size={20} weight="light" aria-hidden="true" />
@@ -453,7 +467,7 @@ export function AccuracyPageClient() {
           <button
             type="button"
             className="icon-btn"
-            aria-label="Next"
+            aria-label={hw.nextBtn}
             onClick={() => scrollCarousel(1)}
           >
             <ArrowRight size={20} weight="light" aria-hidden="true" />
@@ -464,7 +478,7 @@ export function AccuracyPageClient() {
           ref={tgCarRef}
           className="car"
           tabIndex={0}
-          aria-label="Benchmark test categories"
+          aria-label={ac.testTitle}
           onKeyDown={(e) => {
             if (e.key === "ArrowRight") scrollCarousel(1);
             if (e.key === "ArrowLeft") scrollCarousel(-1);
@@ -500,24 +514,23 @@ export function AccuracyPageClient() {
               style={{ color: "var(--review)", flex: "none" }}
               aria-hidden="true"
             />
-            <span>Limits you should know</span>
+            <span>{ac.limitsTitle}</span>
           </h2>
           <ul>
             <li>
-              <b>{BRAND.assistantName} can make mistakes.</b> It can misread a blurry deed or
-              mishear speech. That&apos;s why every field it fills is marked for you to check.
+              <b>
+                {interpolate(ac.limit1Bold, { assistant: BRAND.assistantName })}
+              </b>{" "}
+              {ac.limit1Body}
             </li>
             <li>
-              <b>Satellite forest maps can be wrong in places.</b> That&apos;s why replanting and
-              unclear cases go to a person for review.
+              <b>{ac.limit2Bold}</b> {ac.limit2Body}
             </li>
             <li>
-              <b>If satellite checking is unavailable,</b> the plot is marked for review instead of
-              passed.
+              <b>{ac.limit3Bold}</b> {ac.limit3Body}
             </li>
             <li>
-              <b>This is a pre-check.</b> The buyer or exporter still completes the official EU
-              check.
+              <b>{ac.limit4Bold}</b> {ac.limit4Body}
             </li>
           </ul>
         </div>
@@ -527,7 +540,7 @@ export function AccuracyPageClient() {
         <details className="tech rv">
           <summary>
             <Code size={22} weight="light" style={{ color: "var(--ink)" }} aria-hidden="true" />
-            <span>Technical details for reviewers</span>
+            <span>{ac.techSummary}</span>
             <CaretDown size={18} weight="light" className="caret-ico" aria-hidden="true" />
           </summary>
           <div className="in">
@@ -550,10 +563,10 @@ export function AccuracyPageClient() {
               <table className="ttable">
                 <thead>
                   <tr>
-                    <th>Category</th>
-                    <th>Expected outcome</th>
-                    <th className="n">Score</th>
-                    <th className="n">Avg</th>
+                    <th>{ac.colCategory}</th>
+                    <th>{ac.colExpected}</th>
+                    <th className="n">{ac.colScore}</th>
+                    <th className="n">{ac.colAvg}</th>
                   </tr>
                 </thead>
                 <tbody>

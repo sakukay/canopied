@@ -181,6 +181,7 @@ test("Slice 1 assets, fonts, tokens, manifest, and hygiene rules pass", () => {
     "src/components/kit",
     "src/components/shell",
     "src/components/i18n",
+    "src/components/site",
   ];
   const filesToScan = [
     "src/lib/humanLabels.ts",
@@ -189,7 +190,9 @@ test("Slice 1 assets, fonts, tokens, manifest, and hygiene rules pass", () => {
     "src/app/tokens.css",
     "src/app/globals.css",
     "src/app/layout.tsx",
-    "src/app/shell-preview/page.tsx",
+    "src/app/not-found.tsx",
+    "src/app/error.tsx",
+    "src/app/loading.tsx",
   ];
 
   for (const relDir of dirsToScan) {

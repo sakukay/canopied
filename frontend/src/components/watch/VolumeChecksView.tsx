@@ -11,6 +11,7 @@ import {
   WarningCircle,
   XCircle,
 } from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { CountUpNumber } from "@/components/kit/CountUpNumber";
 import type { AnnualLedgerEntry } from "@/lib/api";
 import type { WatchBatchView } from "@/lib/batchUpload";
@@ -41,6 +42,8 @@ export default function VolumeChecksView({
   onSaveCustoms,
   onRequestResetWorkspace,
 }: VolumeChecksViewProps) {
+  const { messages } = useLanguage();
+  const wm = messages.watch;
   const activePlots = batch.plots.filter((p) => !p.removedFromShipment);
   const totalHa = activePlots.reduce((sum, p) => sum + p.areaHa, 0);
 
@@ -123,10 +126,8 @@ export default function VolumeChecksView({
     <section className="view panel on" id="v-volume" aria-label="Volume checks">
       <div className="vhead">
         <div className="flex-1">
-          <h2>Does the rubber match the land?</h2>
-          <p>
-            Checks this shipment against how much rubber the group&apos;s land can grow in a year (Rubber Research Institute limits).
-          </p>
+          <h2>{wm.volumeTitle}</h2>
+          <p>{wm.volumeSubtitle}</p>
         </div>
         {savingCustoms ? (
           <span className="chip">Saving...</span>
@@ -323,7 +324,7 @@ export default function VolumeChecksView({
                   {ledgerEntries.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="small py-4">
-                        No shipments recorded this year yet. Approved groups are added here automatically.
+                        {wm.ledgerEmpty}
                       </td>
                     </tr>
                   ) : (

@@ -12,6 +12,7 @@ import {
   UploadSimple,
   X,
 } from "@phosphor-icons/react";
+import { BRAND } from "@/config/brand";
 import { IconButton } from "@/components/kit/Button";
 import { SegmentedControl } from "@/components/kit/SegmentedControl";
 import { useToast } from "@/components/kit/ToastProvider";
@@ -36,6 +37,7 @@ interface PendingUploadFile {
 interface UploadPlotsModalProps {
   open: boolean;
   firstVisit: boolean;
+  isOffline?: boolean;
   hasActiveGroup: boolean;
   isCurrentGroupLocked: boolean;
   currentGroupPlotCount: number;
@@ -63,6 +65,7 @@ const PROCESSING_STEPS = [
 export default function UploadPlotsModal({
   open,
   firstVisit,
+  isOffline: isOfflineProp,
   hasActiveGroup,
   isCurrentGroupLocked,
   currentGroupPlotCount,
@@ -78,8 +81,24 @@ export default function UploadPlotsModal({
   onLoadSample,
 }: UploadPlotsModalProps) {
   const { showToast } = useToast();
+  const [navOffline, setNavOffline] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setNavOffline(!window.navigator.onLine);
+    const onOnline = () => setNavOffline(false);
+    const onOffline = () => setNavOffline(true);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
+  }, []);
+
+  const isOffline = Boolean(isOfflineProp ?? navOffline);
   const [target, setTarget] = useState<"this" | "new">(
-    firstVisit || !hasActiveGroup || isCurrentGroupLocked ? "new" : "this",
+    firstVisit || isOffline || !hasActiveGroup || isCurrentGroupLocked ? "new" : "this",
   );
   const [newGroupName, setNewGroupName] = useState("");
   const [newNameBad, setNewNameBad] = useState(false);
@@ -93,11 +112,11 @@ export default function UploadPlotsModal({
   useEffect(() => {
     if (!open) return;
     setTarget(
-      firstVisit || !hasActiveGroup || isCurrentGroupLocked ? "new" : "this",
+      firstVisit || isOffline || !hasActiveGroup || isCurrentGroupLocked ? "new" : "this",
     );
     setNewNameBad(false);
     setErrorMsg(null);
-  }, [open, firstVisit, hasActiveGroup, isCurrentGroupLocked]);
+  }, [open, firstVisit, isOffline, hasActiveGroup, isCurrentGroupLocked]);
 
   useEffect(() => {
     if (!open) return;
@@ -141,7 +160,8 @@ export default function UploadPlotsModal({
 
   async function handleSubmitUpload() {
     setErrorMsg(null);
-    const useNewGroup = target === "new" || !hasActiveGroup || isCurrentGroupLocked;
+    const useNewGroup =
+      target === "new" || isOffline || !hasActiveGroup || isCurrentGroupLocked;
     if (useNewGroup && !newGroupName.trim()) {
       setNewNameBad(true);
       return;
@@ -178,7 +198,8 @@ export default function UploadPlotsModal({
   }
 
   function handleDownloadSampleCsv() {
-    downloadBlobFile(buildSamplePlotsCsv(), "canopied-sample-plots.csv", "text/csv;charset=utf-8");
+    const brandSlug = BRAND.appName.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    downloadBlobFile(buildSamplePlotsCsv(), `${brandSlug}-sample-plots.csv`, "text/csv;charset=utf-8");
     showToast("Sample CSV downloaded", "check-circle");
   }
 
@@ -319,11 +340,13 @@ export default function UploadPlotsModal({
                 ariaLabel="Upload destination"
                 value={target}
                 onChange={(val) => {
-                  if (val === "this" && (!hasActiveGroup || isCurrentGroupLocked)) {
+                  if (val === "this" && (isOffline || !hasActiveGroup || isCurrentGroupLocked)) {
                     showToast(
-                      isCurrentGroupLocked
-                        ? "Approved groups are locked. Upload into a new group instead."
-                        : "Create a new group first.",
+                      isOffline
+                        ? "You are offline. Uploads start a new group when reconnected."
+                        : isCurrentGroupLocked
+                          ? "Approved groups are locked. Upload into a new group instead."
+                          : "Create a new group first.",
                       "info",
                     );
                     return;
@@ -371,7 +394,8 @@ export default function UploadPlotsModal({
                 type="button"
                 className="btn btn-line"
                 onClick={() => {
-                  const createNew = target === "new" || !hasActiveGroup || isCurrentGroupLocked;
+                  const createNew =
+                    target === "new" || isOffline || !hasActiveGroup || isCurrentGroupLocked;
                   onClose();
                   onAddOneByOne(createNew);
                 }}

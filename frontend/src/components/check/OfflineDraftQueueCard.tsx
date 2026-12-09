@@ -254,8 +254,8 @@ export default function OfflineDraftQueueCard({
             {isSyncing
               ? m.check.syncingSavedBtn
               : pendingCount > 0
-                ? `Send and check saved plots (${pendingCount})`
-                : "Send and check saved plots"}
+                ? `${m.check.uploadSavedBtn} (${pendingCount})`
+                : m.check.uploadSavedBtn}
           </Button>
           <Button
             variant="ghost"
@@ -265,7 +265,7 @@ export default function OfflineDraftQueueCard({
             onClick={() => setConfirmWipeOpen(true)}
           >
             <Trash size={17} weight="light" aria-hidden="true" />
-            <span>Delete saved plots from this phone</span>
+            <span>{m.check.deleteSavedBtn}</span>
           </Button>
         </div>
       </section>
@@ -273,11 +273,11 @@ export default function OfflineDraftQueueCard({
       <DialogModal
         open={confirmWipeOpen}
         onClose={() => setConfirmWipeOpen(false)}
-        title="Delete all saved plots?"
+        title={m.check.wipeConfirmTitle}
         actions={
           <>
             <Button variant="line" onClick={() => setConfirmWipeOpen(false)}>
-              Cancel
+              {m.common.cancel}
             </Button>
             <Button
               variant="danger"
@@ -286,14 +286,13 @@ export default function OfflineDraftQueueCard({
                 onClearAll();
               }}
             >
-              Delete from this phone
+              {m.check.wipeConfirmBtn}
             </Button>
           </>
         }
       >
         <p className="m-0 text-sm text-[var(--ink-2)]">
-          This removes all saved offline drafts and compressed deed photos stored
-          on this device. Useful when sharing a phone.
+          {m.check.wipeConfirmBody}
         </p>
       </DialogModal>
     </>

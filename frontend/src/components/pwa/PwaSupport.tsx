@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Download, Share, X } from "lucide-react";
+import { DownloadSimple, Export, X } from "@phosphor-icons/react";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
+import { IconButton } from "@/components/kit/Button";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -67,7 +69,8 @@ export function PwaServiceWorkerRegistrar() {
   return null;
 }
 
-export function PwaInstallButton({ label = "Install app" }: { label?: string }) {
+export function PwaInstallButton({ label }: { label?: string }) {
+  const { messages } = useLanguage();
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [installed, setInstalled] = useState(false);
 
@@ -108,21 +111,22 @@ export function PwaInstallButton({ label = "Install app" }: { label?: string }) 
     <button
       type="button"
       onClick={handleInstallClick}
-      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-[6px] border border-brand bg-brand-soft px-3 text-xs font-medium text-brand transition-colors hover:bg-surface"
+      className="btn btn-lime btn-sm"
     >
-      <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span>{label}</span>
+      <DownloadSimple size={15} weight="regular" aria-hidden="true" />
+      <span>{label || messages.pwa.installApp}</span>
     </button>
   );
 }
 
 export function IosInstallHint({
   hintText,
-  dismissLabel = "Dismiss install tip",
+  dismissLabel,
 }: {
-  hintText: string;
+  hintText?: string;
   dismissLabel?: string;
 }) {
+  const { messages } = useLanguage();
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
@@ -149,19 +153,24 @@ export function IosInstallHint({
   }
 
   return (
-    <div className="flex items-center justify-between gap-3 rounded-[8px] border border-border bg-surface px-3 py-2 text-xs text-ink-secondary">
+    <div className="panel flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs text-[var(--ink-2)]">
       <div className="flex items-center gap-2">
-        <Share className="h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
-        <span>{hintText}</span>
+        <Export
+          size={16}
+          weight="light"
+          className="shrink-0 text-[var(--forest-3)]"
+          aria-hidden="true"
+        />
+        <span>{hintText || messages.pwa.iosHint}</span>
       </div>
-      <button
-        type="button"
+      <IconButton
+        flat
+        sm
         onClick={handleDismiss}
-        aria-label={dismissLabel}
-        className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center rounded-[6px] text-ink-muted hover:bg-surface-subtle hover:text-ink-primary"
+        aria-label={dismissLabel || messages.pwa.dismissHint}
       >
-        <X className="h-4 w-4" aria-hidden="true" />
-      </button>
+        <X size={15} weight="light" aria-hidden="true" />
+      </IconButton>
     </div>
   );
 }

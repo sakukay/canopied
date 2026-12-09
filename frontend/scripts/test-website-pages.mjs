@@ -122,8 +122,11 @@ test("Website images, contact wiring, and Slice 4 copy hygiene pass", () => {
     path.join(FRONTEND_DIR, "src", "components", "watch", "WatchAuthGate.tsx"),
     "utf8",
   );
-  assert.ok(authGate.includes("Organisation name"));
-  assert.ok(authGate.includes("Organisation type"));
+  const enMessages = JSON.parse(
+    fs.readFileSync(path.join(FRONTEND_DIR, "messages", "en.json"), "utf8"),
+  );
+  assert.ok(authGate.includes("m.orgNameLabel") && enMessages.signin.orgNameLabel === "Organisation name");
+  assert.ok(authGate.includes("m.orgTypeLabel") && enMessages.signin.orgTypeLabel === "Organisation type");
   assert.ok(authGate.includes("bootstrapWorkspace"));
   assert.ok(
     authGate.includes("authInFlightRef"),
@@ -179,11 +182,12 @@ test("Website images, contact wiring, and Slice 4 copy hygiene pass", () => {
   }
 });
 
-test("docs/TEXT-CHANGES.md exists with Section A (19 rows) and Section B audit table", () => {
+test("docs/TEXT-CHANGES.md exists with Section A (20 rows) and Section B audit table", () => {
   const docPath = path.join(REPO_ROOT, "docs", "TEXT-CHANGES.md");
   assert.ok(fs.existsSync(docPath), "Missing docs/TEXT-CHANGES.md");
   const content = fs.readFileSync(docPath, "utf8");
   assert.ok(content.includes("## A. Changes agreed during design review"));
+  assert.ok(content.includes("| 20 | How it works |"));
   assert.ok(content.includes("## B. Completed string-by-string audit"));
   const sectionB = content.split("## B.")[1] || "";
   const dataRows = sectionB

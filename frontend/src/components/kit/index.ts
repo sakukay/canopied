@@ -8,6 +8,7 @@ export { MOTION_DURATION_FAST, MOTION_DURATION_NORM, MOTION_DURATION_SLOW, MOTIO
 export { Panel, type PanelProps } from "./Panel";
 export { PopoverMenu, type PopoverMenuProps } from "./PopoverMenu";
 export { SegmentedControl, type SegmentedControlProps, type SegmentedOption } from "./SegmentedControl";
+export { StatusBanner, type StatusBannerProps, type StatusBannerTone } from "./StatusBanner";
 export { Tile, type TileProps } from "./Tile";
 export { ToastProvider, useToast, type ToastIcon } from "./ToastProvider";
 export { usePanelSize, type PanelSize } from "./usePanelSize";

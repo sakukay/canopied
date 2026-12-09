@@ -52,8 +52,9 @@ import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { Button, IconButton } from "@/components/kit/Button";
 import { LogoMark } from "@/components/kit/LogoMark";
 import { Panel } from "@/components/kit/Panel";
+import { StatusBanner } from "@/components/kit/StatusBanner";
 import { useToast } from "@/components/kit/ToastProvider";
-import { IosInstallHint } from "@/components/pwa/PwaSupport";
+import { IosInstallHint, PwaInstallButton } from "@/components/pwa/PwaSupport";
 import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
 import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
 import {
@@ -120,6 +121,7 @@ export default function PlotCheckClient() {
 
   const [wizardStep, setWizardStep] = useState<WizardStep>(1);
   const [isOffline, setIsOffline] = useState(false);
+  const [quotaNotice, setQuotaNotice] = useState(false);
 
   const [geometry, setGeometry] = useState<GeoJsonGeometry | null>(null);
   const [activeWay, setActiveWay] = useState<LocationWay>(null);
@@ -936,6 +938,9 @@ export default function PlotCheckClient() {
       goStep(3);
     } catch (err) {
       if (err instanceof ApiError) {
+        if (err.status === 429 || /budget|limit|quota/i.test(err.detail)) {
+          setQuotaNotice(true);
+        }
         setAuditError(err.detail);
       } else if (err instanceof Error) {
         setAuditError(err.message);
@@ -1039,14 +1044,14 @@ export default function PlotCheckClient() {
   const railMainItems: AppRailItem[] = [
     {
       id: "check",
-      label: "Plot Check",
+      label: messages.nav.plotCheck,
       icon: <MapPinArea size={23} weight="light" aria-hidden="true" />,
       current: !savedOpen,
       onClick: () => setSavedOpen(false),
     },
     {
       id: "saved",
-      label: "Saved plots",
+      label: messages.check.savedPlotsLabel,
       icon: <BookmarksSimple size={23} weight="light" aria-hidden="true" />,
       current: savedOpen,
       badge: drafts.length > 0 ? drafts.length : undefined,
@@ -1057,13 +1062,13 @@ export default function PlotCheckClient() {
   const railLowerItems: AppRailItem[] = [
     {
       id: "watch",
-      label: "Forest Watch",
+      label: messages.nav.supplyWatch,
       icon: <Buildings size={23} weight="light" aria-hidden="true" />,
       href: "/watch",
     },
     {
       id: "how",
-      label: "How it works",
+      label: messages.nav.howItWorks,
       icon: <BookOpenText size={23} weight="light" aria-hidden="true" />,
       href: "/how-it-works",
     },
@@ -1288,7 +1293,7 @@ export default function PlotCheckClient() {
 
         <div className="wz-head">
           <div className="wz-title">
-            <h1>Check my plot</h1>
+            <h1>{messages.check.title}</h1>
           </div>
           <div className="steps" role="list">
             <button
@@ -1299,7 +1304,7 @@ export default function PlotCheckClient() {
               onClick={() => goStep(1)}
             >
               <span className="n">1</span>
-              <span>Plot</span>
+              <span>{messages.check.stepPlotTab.replace(/^1\.\s*/, "")}</span>
             </button>
             <button
               type="button"
@@ -1309,7 +1314,7 @@ export default function PlotCheckClient() {
               onClick={() => goStep(2)}
             >
               <span className="n">2</span>
-              <span>Land details</span>
+              <span>{messages.check.stepDetailsTab.replace(/^2\.\s*/, "")}</span>
             </button>
             <button
               type="button"
@@ -1321,18 +1326,38 @@ export default function PlotCheckClient() {
               }}
             >
               <span className="n">3</span>
-              <span>Report</span>
+              <span>{messages.check.stepReportTab.replace(/^3\.\s*/, "")}</span>
             </button>
           </div>
         </div>
 
         <div ref={wizardBodyRef} className="wz-body">
+          {isOffline ? (
+            <div className="mb-3">
+              <StatusBanner tone="review">
+                {interpolate(messages.common.offlineNotice, {
+                  assistant: BRAND.assistantName,
+                })}
+              </StatusBanner>
+            </div>
+          ) : null}
+
+          {quotaNotice ? (
+            <div className="mb-3">
+              <StatusBanner tone="review">
+                {interpolate(messages.common.quotaNotice, {
+                  assistant: BRAND.assistantName,
+                })}
+              </StatusBanner>
+            </div>
+          ) : null}
+
           {wizardStep === 1 ? (
             <div className="pane">
               <div>
-                <h2 className="q">Where is your rubber land?</h2>
+                <h2 className="q">{messages.check.step1Title}</h2>
                 <p className="qs">
-                  Mark it on the map. We never guess your location.
+                  {messages.check.subtitle}
                 </p>
               </div>
 
@@ -1369,9 +1394,9 @@ export default function PlotCheckClient() {
                     <CrosshairSimple size={22} weight="light" />
                   </span>
                   <span>
-                    <b>Use my location</b>
+                    <b>{messages.check.captureLocation}</b>
                     <span className="s">
-                      Stand on your land. For plots up to 4 hectares.
+                      {messages.check.areaHelp}
                     </span>
                   </span>
                   <CaretRight
@@ -1392,9 +1417,9 @@ export default function PlotCheckClient() {
                     <Polygon size={22} weight="light" />
                   </span>
                   <span>
-                    <b>Draw my land</b>
+                    <b>{messages.check.drawCorners}</b>
                     <span className="s">
-                      Tap each corner on the map. Needed for plots over 4 hectares.
+                      {messages.check.drawModeStarted}
                     </span>
                   </span>
                   <CaretRight
@@ -1410,9 +1435,9 @@ export default function PlotCheckClient() {
                     <FileArrowUp size={22} weight="light" />
                   </span>
                   <span>
-                    <b>Upload a map file</b>
+                    <b>{messages.check.uploadMap}</b>
                     <span className="s">
-                      KML or GeoJSON from a surveyor or collector
+                      KML or GeoJSON
                     </span>
                   </span>
                   <CaretRight
@@ -1523,7 +1548,7 @@ export default function PlotCheckClient() {
               >
                 <summary>
                   <MagnifyingGlass size={17} weight="light" aria-hidden="true" />
-                  <span>Location is off? Find your village</span>
+                  <span>{messages.check.villageSearchLabel}</span>
                   <CaretDown
                     size={16}
                     weight="light"
@@ -1591,7 +1616,7 @@ export default function PlotCheckClient() {
               <details className="more">
                 <summary>
                   <Hash size={17} weight="light" aria-hidden="true" />
-                  <span>Enter coordinates instead</span>
+                  <span>{messages.check.manualCoordsBtn}</span>
                   <CaretDown
                     size={16}
                     weight="light"
@@ -1634,6 +1659,9 @@ export default function PlotCheckClient() {
                 </div>
               </details>
 
+              <div className="flex flex-wrap items-center gap-2">
+                <PwaInstallButton label={messages.pwa.installApp} />
+              </div>
               <IosInstallHint
                 hintText={messages.pwa.iosHint}
                 dismissLabel={messages.pwa.dismissHint}
@@ -1644,17 +1672,21 @@ export default function PlotCheckClient() {
           {wizardStep === 2 ? (
             <div className="pane">
               <div>
-                <h2 className="q">Tell us about your land papers</h2>
+                <h2 className="q">{messages.check.step2Title}</h2>
                 <p className="qs">
-                  This helps your buyer. You can still check without a deed.
+                  {messages.check.deedSubtitle}
                 </p>
               </div>
 
               <div className="abar">
                 <AssistantOrb size="sm" state={assistantOrbState} />
                 <span className="t">
-                  <b>Let {BRAND.assistantName} fill this</b>
-                  Snap your deed or permit, or just say the details
+                  <b>
+                    {interpolate(messages.check.quickTitle, {
+                      assistant: BRAND.assistantName,
+                    })}
+                  </b>
+                  {messages.check.quickHint}
                 </span>
                 <IconButton
                   onClick={openAtlasVoice}
@@ -1682,10 +1714,8 @@ export default function PlotCheckClient() {
                 >
                   <span className="rad" />
                   <span>
-                    <b>Deed and permit</b>
-                    <span className="s">
-                      I have a deed or survey plan, and a rubber permit.
-                    </span>
+                    <b>{messages.check.tier1Title}</b>
+                    <span className="s">{messages.check.tier1Desc}</span>
                   </span>
                 </button>
                 <button
@@ -1697,10 +1727,8 @@ export default function PlotCheckClient() {
                 >
                   <span className="rad" />
                   <span>
-                    <b>Permit only</b>
-                    <span className="s">
-                      I have a smallholder or estate rubber permit.
-                    </span>
+                    <b>{messages.check.tier2Title}</b>
+                    <span className="s">{messages.check.tier2Desc}</span>
                   </span>
                 </button>
                 <button
@@ -1712,11 +1740,8 @@ export default function PlotCheckClient() {
                 >
                   <span className="rad" />
                   <span>
-                    <b>Family land, no deed in my name</b>
-                    <span className="s">
-                      Shared or inherited land. You get a checklist to fix this
-                      (Form RC123).
-                    </span>
+                    <b>{messages.check.tier3Title}</b>
+                    <span className="s">{messages.check.tier3Desc}</span>
                   </span>
                 </button>
               </div>
@@ -1898,7 +1923,7 @@ export default function PlotCheckClient() {
                 <span>
                   {isSavingOffline
                     ? messages.check.savingOfflineBtn
-                    : "Save for later (works without internet)"}
+                    : messages.check.saveForLaterBtn}
                 </span>
               </Button>
             </div>
@@ -1931,7 +1956,7 @@ export default function PlotCheckClient() {
             {wizardStep === 2 ? (
               <Button variant="line" onClick={() => goStep(1)}>
                 <ArrowLeft size={17} weight="light" aria-hidden="true" />
-                <span>Back</span>
+                <span>{messages.nav.back}</span>
               </Button>
             ) : null}
             <span className="grow why">{stepWhyText}</span>
@@ -1949,7 +1974,7 @@ export default function PlotCheckClient() {
                 }
               }}
             >
-              {wizardStep === 1 ? "Next" : "Check my land"}
+              {wizardStep === 1 ? messages.howItWorks.nextBtn : messages.check.checkBtn}
             </Button>
           </div>
         ) : null}

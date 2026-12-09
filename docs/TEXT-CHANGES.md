@@ -25,6 +25,7 @@
 | 17 | How it works | Card heading | Forest Watch, from batch to sign-off | **Forest Watch, from plots to sign-off** | Group wording |
 | 18 | Contact | Card heading | Exporters and auditors | **Exporters, officers and NGOs** | Who uses it |
 | 19 | Website | "How it works" pop-up | The old benchmark pop-up and the "What's coming next" roadmap lines | Two article pages: **How it works** and **Accuracy and how Atlas works**. The roadmap section is removed | The old pop-up failed to load when signed out; roadmap lines aren't needed |
+| 20 | How it works | Forest Watch Step 1 | Upload plots ("Add a GeoJSON or CSV file, or try a sample group.") | **Upload or add plots** ("Add a GeoJSON or CSV file, add plots one by one, or try a sample group.") | Design Update 2 alignment with add-plot relay |
 
 ## B. Completed string-by-string audit (live code -> prototype)
 
@@ -61,6 +62,7 @@
 | Sign in | Single-plot helper card | Checking a single farm plot? Farmers and field officers do not need an account on Forest-Safe Plot Check. | Checking a single plot? No account needed. Open Plot Check. | Plainer wording |
 | How it works | Page title & heading | How it works & accuracy | From a rubber plot to an EU-ready file. | Item 19: Dedicated article page |
 | How it works | Forest Watch card | *(modal section 1)* | Forest Watch, from plots to sign-off | Item 17: Group wording |
+| How it works | Forest Watch Step 1 | Upload plots | Upload or add plots (Add a GeoJSON or CSV file, add plots one by one, or try a sample group.) | Item 20: Design Update 2 alignment |
 | How it works | Roadmap section | 4. Phase 2 & Phase 3 Roadmap Rule-Packs | *(removed)* | Item 19: Roadmap section removed |
 | Accuracy | Hero title | 1. Deterministic rules first, AI only explains | Fixed rules decide. Atlas helps you understand. | Item 19: Dedicated article page |
 | Accuracy | Benchmark section title | 2. Live 50-plot Sri Lankan benchmark & satellite baseline | How we test it | Plainer wording |

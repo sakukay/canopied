@@ -43,6 +43,7 @@ import { getMessages, interpolate } from "@/lib/i18n";
 import {
   buildPrintableFixCardHtml,
   buildPrintableLandReportHtml,
+  buildPrintableRc123ChecklistHtml,
   downloadLandReportGeoJson,
   printHtmlDocument,
 } from "@/lib/landReport";
@@ -246,14 +247,14 @@ export default function VerdictResultPanel({
     ? wdpa.wdpa_overlap
       ? `Inside ${wdpa.nearest_reserve_name}`
       : `to ${wdpa.nearest_reserve_name}`
-    : "Protected forest distance";
+    : m.result.reserveDistance;
 
   const forest2020Value =
     sat?.jrc_2020_forest === true
-      ? "Forest"
+      ? m.result.forestIn2020
       : sat?.jrc_2020_forest === false
-        ? "No forest"
-        : "Unverified";
+        ? m.result.nonForestIn2020
+        : m.result.unverified2020;
 
   const lossNumberText =
     sat && sat.post_2020_loss_ha !== null
@@ -282,6 +283,11 @@ export default function VerdictResultPanel({
   function handlePrintFixCard() {
     const html = buildPrintableFixCardHtml(result, reportContext);
     printHtmlDocument(html, "fix-card.html");
+  }
+
+  function handlePrintRc123() {
+    const html = buildPrintableRc123ChecklistHtml(result, reportContext);
+    printHtmlDocument(html, "form-rc123-checklist.html");
   }
 
   return (
@@ -313,14 +319,14 @@ export default function VerdictResultPanel({
             splitIcon={<DownloadSimple size={17} weight="regular" />}
             onClick={handleDownloadGeojson}
           >
-            Download map file (.geojson)
+            {m.result.downloadLandReport}
           </Button>
           <Button
             variant="line"
             onClick={handlePrintLandReport}
           >
             <Printer size={17} weight="light" aria-hidden="true" />
-            <span>Print / Save as PDF</span>
+            <span>{m.result.printLandReport}</span>
           </Button>
           <button
             ref={moreBtnRef}
@@ -331,7 +337,7 @@ export default function VerdictResultPanel({
             onClick={() => setMoreOpen((prev) => !prev)}
           >
             <DotsThree size={18} weight="bold" aria-hidden="true" />
-            <span>More</span>
+            <span>{m.result.moreActions}</span>
           </button>
         </div>
         <span className="small">
@@ -360,13 +366,13 @@ export default function VerdictResultPanel({
           icon={<CalendarCheck size={19} weight="light" />}
           value={forest2020Value}
           className="[&_.tv]:text-[20px]"
-          label="On this land in 2020"
+          label={m.result.baseline2020}
         />
         <Tile
           icon={<ChartLineDown size={19} weight="light" />}
           value={lossNumberText}
           unit="ha"
-          label="Forest lost since 2020"
+          label={m.result.baselineLoss}
         />
       </div>
 
@@ -381,7 +387,7 @@ export default function VerdictResultPanel({
         </h3>
         <span className="small -mt-1.5">
           {hdx?.in_sri_lanka
-            ? `${hdx.ds_division || "--"} division`
+            ? interpolate(m.result.dsDivisionSuffix, { ds: hdx.ds_division || "--" })
             : hdx?.message || m.result.verifyCoords}
         </span>
       </div>
@@ -395,7 +401,7 @@ export default function VerdictResultPanel({
               className="rcard-icon"
               aria-hidden="true"
             />
-            <span>2020 and today</span>
+            <span>{m.result.compareTitle}</span>
             <IconButton
               flat
               sm
@@ -419,9 +425,9 @@ export default function VerdictResultPanel({
           <div className="rsat">
             <SatelliteFigure
               key={`2020-${sat.thumb_2020_url ?? "none"}`}
-              badgeLeft="2020"
+              badgeLeft={m.result.baseline2020}
               badgeRight={sat.window_2020 || "Jul to Dec"}
-              alt="Your land in 2020"
+              alt={m.result.baseline2020}
               imageUrl={sat.thumb_2020_url}
               strokeColor="#FFFFFF"
               dashed
@@ -430,9 +436,9 @@ export default function VerdictResultPanel({
             />
             <SatelliteFigure
               key={`2026-${sat.thumb_2026_url ?? "none"}`}
-              badgeLeft="Today"
+              badgeLeft={m.result.recent2026}
               badgeRight={sat.window_2026 || "Last 6 months"}
-              alt="Your land in the last 6 months"
+              alt={m.result.recent2026}
               imageUrl={sat.thumb_2026_url}
               strokeColor="#C9F24B"
               polyPoints={polyPoints}
@@ -449,7 +455,7 @@ export default function VerdictResultPanel({
       ) : null}
 
       <div className="lim">
-        <span>Rubber this land can grow in a year</span>
+        <span>{m.result.rrislCapacity}</span>
         <b className="num">
           {result.rrisl_capacity
             ? `up to ${formatKg(result.rrisl_capacity.normal_annual_capacity_kg)}`
@@ -465,7 +471,7 @@ export default function VerdictResultPanel({
             className="rcard-icon"
             aria-hidden="true"
           />
-          <span>What to do next</span>
+          <span>{m.result.fixCardDownloadOrShare}</span>
         </h3>
         <p className="small m-0">{result.fix_card.summary}</p>
         <ol>
@@ -481,11 +487,11 @@ export default function VerdictResultPanel({
             className="btn btn-dark btn-sm"
           >
             <WhatsappLogo size={16} weight="light" aria-hidden="true" />
-            <span>Share on WhatsApp</span>
+            <span>{m.result.shareWhatsapp}</span>
           </a>
           <Button variant="line" size="sm" onClick={handlePrintFixCard}>
             <Printer size={16} weight="light" aria-hidden="true" />
-            <span>Print / Save Fix Card (PDF)</span>
+            <span>{m.result.printFixCard}</span>
           </Button>
         </div>
       </div>
@@ -525,9 +531,9 @@ export default function VerdictResultPanel({
                 <span>{m.result.shareRc123Whatsapp}</span>
               </a>
             ) : null}
-            <Button variant="line" size="sm" onClick={handlePrintFixCard}>
+            <Button variant="line" size="sm" onClick={handlePrintRc123}>
               <Printer size={16} weight="light" aria-hidden="true" />
-              <span>Print / Save Form RC123 (PDF)</span>
+              <span>{m.result.printRc123}</span>
             </Button>
           </div>
         </div>
@@ -594,7 +600,7 @@ export default function VerdictResultPanel({
       {onCheckAnother ? (
         <Button variant="ghost" onClick={onCheckAnother}>
           <ArrowCounterClockwise size={17} weight="light" aria-hidden="true" />
-          <span>Check another plot</span>
+          <span>{m.result.checkAnother}</span>
         </Button>
       ) : null}
 
@@ -603,7 +609,7 @@ export default function VerdictResultPanel({
         anchorRef={moreBtnRef}
         onClose={() => setMoreOpen(false)}
         side="bottom-left"
-        ariaLabel="More report actions"
+        ariaLabel={m.result.moreActions}
       >
         <a
           href={whatsappUrl}
@@ -613,7 +619,7 @@ export default function VerdictResultPanel({
           onClick={() => setMoreOpen(false)}
         >
           <WhatsappLogo size={17} weight="light" aria-hidden="true" />
-          <span>Share report on WhatsApp</span>
+          <span>{m.result.shareWhatsapp}</span>
         </a>
         <button
           type="button"
@@ -624,7 +630,7 @@ export default function VerdictResultPanel({
           }}
         >
           <Printer size={17} weight="light" aria-hidden="true" />
-          <span>Print / Save as PDF</span>
+          <span>{m.result.printLandReport}</span>
         </button>
       </PopoverMenu>
 
@@ -632,14 +638,14 @@ export default function VerdictResultPanel({
         <DialogModal
           open={enlargeOpen}
           onClose={() => setEnlargeOpen(false)}
-          title="Your land, 2020 and today"
+          title={m.result.enlargeTitle}
           wide
         >
           <div className="rsat">
             <SatelliteFigure
-              badgeLeft="2020"
+              badgeLeft={m.result.baseline2020}
               badgeRight={sat.window_2020 || undefined}
-              alt="Your land in 2020"
+              alt={m.result.baseline2020}
               imageUrl={sat.thumb_2020_url}
               strokeColor="#FFFFFF"
               dashed
@@ -647,9 +653,9 @@ export default function VerdictResultPanel({
               fallbackMessage={satFallbackText}
             />
             <SatelliteFigure
-              badgeLeft="Today"
+              badgeLeft={m.result.recent2026}
               badgeRight={sat.window_2026 || undefined}
-              alt="Your land in the last 6 months"
+              alt={m.result.recent2026}
               imageUrl={sat.thumb_2026_url}
               strokeColor="#C9F24B"
               polyPoints={polyPoints}

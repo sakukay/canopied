@@ -23,13 +23,17 @@ import {
   WifiSlash,
 } from "@phosphor-icons/react";
 import { BRAND } from "@/config/brand";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
 import { StaggerGroup, StaggerItem } from "@/components/kit/MotionPrimitives";
 import { AssistantOrb } from "@/components/shell/AssistantOrb";
 import { SiteShell } from "@/components/site/SiteShell";
 import { subscribeAuthState } from "@/lib/firebaseAuth";
+import { interpolate } from "@/lib/i18n";
 
 export function HomePageClient() {
   const router = useRouter();
+  const { lang, messages } = useLanguage();
+  const h = messages.home;
   const hcardRef = useRef<HTMLDivElement | null>(null);
   const veilRef = useRef<HTMLDivElement | null>(null);
   const [signedIn, setSignedIn] = useState(false);
@@ -119,21 +123,18 @@ export function HomePageClient() {
           <StaggerItem risePx={12}>
             <span className="eyebrow-pill">
               <CalendarCheck size={15} weight="fill" aria-hidden="true" />
-              <span>Ready for the EU deforestation rule, 30 December 2026</span>
+              <span>{h.eyebrow}</span>
             </span>
           </StaggerItem>
 
           <StaggerItem risePx={12}>
             <h1 className="h-xl" style={{ maxWidth: "980px" }}>
-              {BRAND.tagline}
+              {lang === "en" ? BRAND.tagline : h.heroTitle}
             </h1>
           </StaggerItem>
 
           <StaggerItem risePx={12}>
-            <p className="lead">
-              Check rubber plots against forest maps from 2020 and today, protect rainforest
-              reserves, and help farmers keep selling.
-            </p>
+            <p className="lead">{h.lead}</p>
           </StaggerItem>
 
           <StaggerItem risePx={12}>
@@ -144,7 +145,7 @@ export function HomePageClient() {
                 id="goCheck"
                 onClick={handleHeroCheckClick}
               >
-                <span>Check my land</span>
+                <span>{h.checkCta}</span>
                 <span className="bi" aria-hidden="true">
                   <ArrowUpRight size={17} weight="regular" />
                 </span>
@@ -153,7 +154,7 @@ export function HomePageClient() {
                 className="btn btn-line btn-lg"
                 href={signedIn ? "/watch" : "/signin"}
               >
-                Open Forest Watch
+                {h.watchCta}
               </Link>
             </div>
           </StaggerItem>
@@ -162,15 +163,15 @@ export function HomePageClient() {
             <div className="langs">
               <span>
                 <Translate size={16} weight="light" aria-hidden="true" />
-                English, සිංහල and தமிழ்
+                {h.langPill}
               </span>
               <span>
                 <LockSimpleOpen size={16} weight="light" aria-hidden="true" />
-                No login needed for farmers
+                {h.noLoginPill}
               </span>
               <span>
                 <DeviceMobile size={16} weight="light" aria-hidden="true" />
-                Works on any phone
+                {h.phonePill}
               </span>
             </div>
           </StaggerItem>
@@ -192,9 +193,7 @@ export function HomePageClient() {
 
               <div className="float glass-dark fa">
                 <AssistantOrb size="sm" />
-                <span className="t">
-                  &ldquo;My land is in Dodangoda, about two and a half acres.&rdquo;
-                </span>
+                <span className="t">&ldquo;{h.voiceQuote}&rdquo;</span>
                 <span
                   className="icon-btn"
                   style={{ background: "var(--lime)", color: "var(--ink)" }}
@@ -209,36 +208,36 @@ export function HomePageClient() {
                   <span className="vi" aria-hidden="true">
                     <Check size={20} weight="regular" />
                   </span>
-                  <b>Forest-free. Ready to keep selling.</b>
+                  <b>{h.verdictPreview}</b>
                 </div>
                 <div className="mini">
                   <div>
                     <b className="num">1.01</b>
-                    <span>hectares</span>
+                    <span>{h.hectaresLabel}</span>
                   </div>
                   <div>
                     <b className="num">1.3 km</b>
-                    <span>to forest</span>
+                    <span>{h.toForestLabel}</span>
                   </div>
                   <div>
                     <b className="num">0.00</b>
-                    <span>ha lost</span>
+                    <span>{h.haLostLabel}</span>
                   </div>
                 </div>
               </div>
 
               <div className="float glass-dark fs">
-                <b style={{ fontSize: "14px" }}>Supplier group</b>
+                <b style={{ fontSize: "14px" }}>{h.groupPreviewTitle}</b>
                 <div className="row">
-                  <span>Ready</span>
-                  <b>1 plot</b>
+                  <span>{h.readyLabel}</span>
+                  <b>{h.onePlot}</b>
                 </div>
                 <div className="bar">
                   <i style={{ width: "34%" }} />
                 </div>
                 <div className="row">
-                  <span>Inside protected forest</span>
-                  <b>2 plots</b>
+                  <span>{h.insideProtectedLabel}</span>
+                  <b>{h.twoPlots}</b>
                 </div>
                 <div className="bar">
                   <i style={{ width: "66%", background: "#FF7A66" }} />
@@ -247,50 +246,50 @@ export function HomePageClient() {
             </div>
           </StaggerItem>
         </StaggerGroup>
-        <span className="sample-tag">Sample screens</span>
+        <span className="sample-tag">{h.sampleTag}</span>
       </section>
 
       <section className="band wrap">
         <p className="statement rv">
-          {BRAND.appName} checks every rubber plot against forest maps from{" "}
+          {interpolate(h.statementPrefix, { app: BRAND.appName })}{" "}
           <span
             className="inl-img"
             style={{ backgroundImage: "url(/img/sat-clean-2020.jpg)" }}
             aria-hidden="true"
           />{" "}
-          2020 and today, <b>so farmers keep selling</b> and{" "}
-          <b>rainforests stay standing.</b>
+          {h.statementMid} <b>{h.statementBold1}</b> {h.statementAnd}{" "}
+          <b>{h.statementBold2}</b>
         </p>
       </section>
 
       <section className="wrap">
         <div className="doors">
           <article className="door l rv">
-            <span className="tag">For farmers, collectors and field officers</span>
-            <h2>Plot Check</h2>
-            <p>
-              Check one rubber plot in a few minutes, in your own language. No account needed.
-            </p>
+            <span className="tag">{h.plotDoorTag}</span>
+            <h2>{h.plotDoorTitle}</h2>
+            <p>{h.plotDoorBody}</p>
             <ul>
               <li>
                 <CrosshairSimple size={20} weight="light" aria-hidden="true" />
-                <span>Use your location or draw the corners</span>
+                <span>{h.plotDoorB1}</span>
               </li>
               <li>
                 <Camera size={20} weight="light" aria-hidden="true" />
-                <span>Snap your deed, {BRAND.assistantName} fills the details</span>
+                <span>
+                  {interpolate(h.plotDoorB2, { assistant: BRAND.assistantName })}
+                </span>
               </li>
               <li>
                 <WhatsappLogo size={20} weight="light" aria-hidden="true" />
-                <span>Share your land report on WhatsApp</span>
+                <span>{h.plotDoorB3}</span>
               </li>
               <li>
                 <WifiSlash size={20} weight="light" aria-hidden="true" />
-                <span>Save plots and send them when you&apos;re back online</span>
+                <span>{h.plotDoorB4}</span>
               </li>
             </ul>
             <Link className="btn btn-lime btn-split" href="/check">
-              <span>Check my land</span>
+              <span>{h.checkCta}</span>
               <span className="bi" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
@@ -307,35 +306,32 @@ export function HomePageClient() {
           </article>
 
           <article className="door d rv">
-            <span className="tag">For exporters, auditors, government officers and NGOs</span>
-            <h2>Forest Watch</h2>
-            <p>
-              Check groups of plots on satellite maps, watch protected forests, confirm replanting,
-              and sign off the EU file.
-            </p>
+            <span className="tag">{h.watchDoorTag}</span>
+            <h2>{h.watchDoorTitle}</h2>
+            <p>{h.watchDoorBody}</p>
             <ul>
               <li>
                 <MapTrifold size={20} weight="light" aria-hidden="true" />
-                <span>Whole groups of plots on one satellite map</span>
+                <span>{h.watchDoorB1}</span>
               </li>
               <li>
                 <Plant size={20} weight="light" aria-hidden="true" />
-                <span>Confirm normal replanting so farmers keep selling</span>
+                <span>{h.watchDoorB2}</span>
               </li>
               <li>
                 <Scales size={20} weight="light" aria-hidden="true" />
-                <span>Rubber amounts checked against the land</span>
+                <span>{h.watchDoorB3}</span>
               </li>
               <li>
                 <Signature size={20} weight="light" aria-hidden="true" />
-                <span>Human sign-off, then the EU (TRACES) file</span>
+                <span>{h.watchDoorB4}</span>
               </li>
             </ul>
             <Link
               className="btn btn-lime btn-split"
               href={signedIn ? "/watch" : "/signin"}
             >
-              <span>Open Forest Watch</span>
+              <span>{h.watchCta}</span>
               <span className="bi" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
@@ -380,36 +376,31 @@ export function HomePageClient() {
             <span className="ic" aria-hidden="true">
               <Scales size={26} weight="light" />
             </span>
-            <h3>Fixed rules decide every result</h3>
-            <p>
-              Every map check and result comes from fixed, tested rules. 50 of 50 test plots got the
-              right result.
-            </p>
+            <h3>{h.fact1Title}</h3>
+            <p>{h.fact1Body}</p>
           </div>
           <div className="fact rv">
             <span className="ic" aria-hidden="true">
               <ShieldCheck size={26} weight="light" />
             </span>
-            <h3>Your photos are never saved</h3>
-            <p>
-              Deed and permit photos are read in memory and deleted straight away. ID numbers are
-              hidden, under Sri Lanka&apos;s data protection law.
-            </p>
+            <h3>{h.fact2Title}</h3>
+            <p>{h.fact2Body}</p>
           </div>
           <div className="fact rv">
             <span className="ic" aria-hidden="true">
               <Sparkle size={26} weight="light" />
             </span>
-            <h3>{BRAND.assistantName} explains, it never decides</h3>
+            <h3>
+              {interpolate(h.fact3Title, { assistant: BRAND.assistantName })}
+            </h3>
             <p>
-              {BRAND.assistantName} reads papers and explains results in your language. It never
-              changes a result, makes up a location or signs off.
+              {interpolate(h.fact3Body, { assistant: BRAND.assistantName })}
             </p>
           </div>
         </div>
         <div style={{ textAlign: "center", marginTop: "22px" }} className="rv">
           <Link className="btn btn-line btn-split" href="/accuracy">
-            <span>How we check accuracy</span>
+            <span>{h.accuracyCta}</span>
             <span className="bi" aria-hidden="true">
               <ArrowUpRight size={17} weight="regular" />
             </span>
@@ -420,8 +411,8 @@ export function HomePageClient() {
       <section className="band dark soft" style={{ marginBottom: "24px" }}>
         <div className="wrap deadline">
           <div className="d rv">
-            30 Dec 2026
-            <small>The EU deforestation rule starts for large and medium companies</small>
+            {h.deadlineDate}
+            <small>{h.deadlineSub}</small>
           </div>
           <div className="rv" style={{ maxWidth: "460px", display: "grid", gap: "14px" }}>
             <p
@@ -432,15 +423,14 @@ export function HomePageClient() {
                 color: "rgba(255,255,255,.8)",
               }}
             >
-              Rubber sold to the EU must come from land where no forest was cleared after 2020.
-              Check your plots now, so nothing is stopped at the border.
+              {h.deadlineBody}
             </p>
             <Link
               className="btn btn-lime btn-split"
               style={{ justifySelf: "start" }}
               href="/how-it-works"
             >
-              <span>See how it works</span>
+              <span>{h.howItWorksCta}</span>
               <span className="bi" aria-hidden="true">
                 <ArrowUpRight size={17} weight="regular" />
               </span>
@@ -451,17 +441,17 @@ export function HomePageClient() {
 
       <section className="wrap band tight">
         <div className="cta rv">
-          <b>Check your plot now. It&apos;s free.</b>
+          <b>{h.closingCta}</b>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <Link className="btn btn-lime" href="/check">
-              Check my land
+              {h.checkCta}
             </Link>
             <Link
               className="btn"
               style={{ background: "rgba(255,255,255,.1)", color: "#fff" }}
               href={signedIn ? "/watch" : "/signin"}
             >
-              Open Forest Watch
+              {h.watchCta}
             </Link>
           </div>
         </div>

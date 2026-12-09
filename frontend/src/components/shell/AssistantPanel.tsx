@@ -41,6 +41,7 @@ import {
 } from "@/components/shell/AssistantOrb";
 import { BRAND } from "@/config/brand";
 import {
+  ApiError,
   assistWithAtlas,
   type AtlasActiveTab,
   type AtlasAssistResponse,
@@ -58,6 +59,7 @@ import {
   validateComposerAttachment,
 } from "@/lib/atlasFormatting";
 import { getBlockCodeLabel, getToolLabel } from "@/lib/humanLabels";
+import { interpolate } from "@/lib/i18n";
 
 interface BrowserSpeechRecognitionAlternative {
   transcript: string;
@@ -332,7 +334,9 @@ export function AssistantPanel({
 
     if (isOffline) {
       setLocalError(
-        `You are offline. Connect to the internet to ask ${BRAND.assistantName}.`,
+        interpolate(messages.atlas.offlineNote, {
+          assistant: BRAND.assistantName,
+        }),
       );
       return;
     }
@@ -412,14 +416,24 @@ export function AssistantPanel({
         },
       ]);
     } catch (err) {
-      const detail =
-        err instanceof Error ? err.message : "Could not reach assistant right now.";
+      const isQuota =
+        err instanceof ApiError &&
+        (err.status === 429 || /budget|limit|quota/i.test(err.detail));
+      const detail = isQuota
+        ? interpolate(messages.common.quotaNotice, {
+            assistant: BRAND.assistantName,
+          })
+        : err instanceof Error
+          ? err.message
+          : "Could not reach assistant right now.";
       setTurns((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           role: "assistant",
-          content: "Please check your connection or try again in a moment.",
+          content: isQuota
+            ? detail
+            : "Please check your connection or try again in a moment.",
           errorMessage: detail,
         },
       ]);

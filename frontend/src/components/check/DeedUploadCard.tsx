@@ -202,10 +202,10 @@ export default function DeedUploadCard({
         <span className="flex-1">
           <b className="block text-[14.5px] text-[var(--ink)]">
             {isReading
-              ? "Reading your deed..."
+              ? m.check.deedReading
               : intakeResult && !intakeResult.degraded
-                ? "Deed read, photo deleted"
-                : "Snap or upload your deed or permit"}
+                ? m.check.deedReadingSuccess
+                : m.check.deedTitle}
           </b>
           {isReading ? (
             <span
@@ -215,10 +215,10 @@ export default function DeedUploadCard({
           ) : (
             <span className="small block">
               {intakeResult && !intakeResult.degraded
-                ? `${foundCount} details found. Check the highlighted ones.`
+                ? interpolate(m.check.deedReadingFoundCount, { count: foundCount })
                 : fileName
                   ? `${m.check.deedSelected}: ${fileName}`
-                  : "Photo or PDF, up to 5 MB"}
+                  : m.check.deedSubtitle}
             </span>
           )}
         </span>
