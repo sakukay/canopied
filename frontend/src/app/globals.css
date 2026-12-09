@@ -1,33 +1,36 @@
 @import "tailwindcss";
 @import "./tokens.css";
+@import "../styles/canopied.css";
+@import "../styles/app.css";
+@import "../styles/site.css";
 
 @layer base {
   html {
-    background-color: var(--color-canvas);
-    color: var(--color-ink-primary);
+    background-color: var(--bg);
+    color: var(--ink);
     color-scheme: light;
   }
 
   body {
-    background-color: var(--color-canvas);
-    color: var(--color-ink-primary);
-    font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+    background-color: var(--bg);
+    color: var(--ink);
+    font-family: var(--font);
     min-height: 100dvh;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
-  html[lang="si"] body,
   .font-lang-si {
-    font-family: var(--font-sinhala), var(--font-inter), system-ui, -apple-system, sans-serif;
+    font-family: "Noto Sans Sinhala", var(--font);
+    line-height: 1.65;
   }
 
-  html[lang="ta"] body,
   .font-lang-ta {
-    font-family: var(--font-tamil), var(--font-inter), system-ui, -apple-system, sans-serif;
+    font-family: "Noto Sans Tamil", var(--font);
+    line-height: 1.65;
   }
 
   .font-mono {
-    font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
   .tabular-nums {
@@ -60,7 +63,7 @@
     from 0deg,
     var(--color-atlas),
     var(--color-brand),
-    var(--color-atlas-soft),
+    var(--color-lime-soft),
     var(--color-atlas)
   );
   animation: atlas-ring-spin 1.2s linear infinite;
@@ -71,15 +74,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-
   .atlas-thinking-ring {
     animation: none !important;
   }

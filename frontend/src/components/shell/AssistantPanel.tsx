@@ -1,0 +1,1143 @@
+"use client";
+
+import {
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import {
+  ArrowsInSimple,
+  ArrowsOutSimple,
+  ArrowUp,
+  BookOpen,
+  Camera,
+  CaretDown,
+  CheckCircle,
+  Circle,
+  ClockCounterClockwise,
+  FolderOpen,
+  Microphone,
+  Paperclip,
+  Plus,
+  Sparkle,
+  WarningCircle,
+  X,
+} from "@phosphor-icons/react";
+import CameraCaptureModal from "@/components/ui/CameraCaptureModal";
+import FormattedReplyText from "@/components/ui/FormattedReplyText";
+import { useLanguage } from "@/components/i18n/LanguageProvider";
+import { IconButton } from "@/components/kit/Button";
+import { Chip, DesignOnlyBadge } from "@/components/kit/Chip";
+import { PopoverMenu } from "@/components/kit/PopoverMenu";
+import { useToast } from "@/components/kit/ToastProvider";
+import {
+  AssistantOrb,
+  type AssistantOrbState,
+} from "@/components/shell/AssistantOrb";
+import { BRAND } from "@/config/brand";
+import {
+  assistWithAtlas,
+  type AtlasActiveTab,
+  type AtlasAssistResponse,
+  type AtlasMatchedPlotSummary,
+  type AtlasUiAction,
+  type DocumentIntakeResult,
+  type KBCitation,
+  type TraceStep,
+} from "@/lib/api";
+import {
+  buildAtlasHistoryPayload,
+  formatAttachmentSize,
+  getSpeechRecognitionLang,
+  validateComposerAttachment,
+} from "@/lib/atlasFormatting";
+import { getBlockCodeLabel, getToolLabel } from "@/lib/humanLabels";
+
+interface BrowserSpeechRecognitionAlternative {
+  transcript: string;
+}
+
+interface BrowserSpeechRecognitionResult {
+  isFinal: boolean;
+  length: number;
+  [index: number]: BrowserSpeechRecognitionAlternative;
+}
+
+interface BrowserSpeechRecognitionEvent {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: BrowserSpeechRecognitionResult;
+  };
+}
+
+interface BrowserSpeechRecognitionErrorEvent {
+  error: string;
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
+  if (typeof window === "undefined") return null;
+  const win = window as unknown as {
+    SpeechRecognition?: BrowserSpeechRecognitionCtor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+export interface AssistantSuggestion {
+  label: string;
+  query: string;
+  icon?: ReactNode;
+}
+
+export interface AssistantTurn {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  transcript?: string | null;
+  attachmentName?: string | null;
+  attachmentSize?: number | null;
+  blocked?: boolean;
+  blockCode?: string | null;
+  errorMessage?: string | null;
+  citations?: KBCitation[];
+  toolTrace?: TraceStep[];
+  matchedPlots?: AtlasMatchedPlotSummary[];
+}
+
+export interface AssistantPanelProps {
+  open: boolean;
+  onClose: () => void;
+  activeTab: AtlasActiveTab;
+  idToken?: string | null;
+  userName?: string;
+  question?: string;
+  hint?: string;
+  suggestions?: readonly AssistantSuggestion[];
+  screenContext?: Record<string, unknown>;
+  isOffline?: boolean;
+  initialPrompt?: string | null;
+  onInitialPromptConsumed?: () => void;
+  onUiActions?: (actions: AtlasUiAction[]) => void;
+  onIntakeResult?: (intake: DocumentIntakeResult) => void;
+  onSelectPlot?: (plot: AtlasMatchedPlotSummary) => void;
+  onOrbStateChange?: (state: AssistantOrbState) => void;
+}
+
+const SAMPLE_EARLIER_CHATS = [
+  { title: "Plots near Sinharaja", meta: "Today, 10:42" },
+  { title: "Why is RT-KAL-011 blocked?", meta: "Yesterday" },
+  { title: "Fill land details from my deed", meta: "7 Dec" },
+];
+
+export function AssistantPanel({
+  open,
+  onClose,
+  activeTab,
+  idToken = null,
+  userName = "there",
+  question = "How can I help?",
+  hint = "Ask about a plot, EU forest rules, or attach a deed photo.",
+  suggestions = [],
+  screenContext = {},
+  isOffline = false,
+  initialPrompt = null,
+  onInitialPromptConsumed,
+  onUiActions,
+  onIntakeResult,
+  onSelectPlot,
+  onOrbStateChange,
+}: AssistantPanelProps) {
+  const { lang, messages } = useLanguage();
+  const { showToast } = useToast();
+
+  const [wide, setWide] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<
+    "listening" | "paused" | "thinking"
+  >("listening");
+  const [voiceTranscript, setVoiceTranscript] = useState(
+    "Speak in Sinhala, Tamil or English.",
+  );
+
+  const [turns, setTurns] = useState<AssistantTurn[]>([]);
+  const [inputText, setInputText] = useState("");
+  const [attachedFile, setAttachedFile] = useState<File | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const attachBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dragCounterRef = useRef(0);
+
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const voiceTranscriptRef = useRef("");
+
+  const orbState: AssistantOrbState = voiceOpen
+    ? voiceStatus === "thinking"
+      ? "thinking"
+      : voiceStatus === "listening"
+        ? "listening"
+        : "idle"
+    : isBusy
+      ? "thinking"
+      : "idle";
+
+  useEffect(() => {
+    onOrbStateChange?.(orbState);
+  }, [orbState, onOrbStateChange]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.body.classList.toggle("atlas-open", open);
+    return () => {
+      document.body.classList.remove("atlas-open");
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const timer = window.setTimeout(() => {
+      textareaRef.current?.focus({ preventScroll: true });
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const nextHeight = Math.min(120, Math.max(38, el.scrollHeight));
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > 120 ? "auto" : "hidden";
+  }, [inputText]);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [turns.length, isBusy]);
+
+  const stopVoiceCapture = (submitRecordedAudio: boolean) => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onresult = null;
+        recognitionRef.current.onerror = null;
+        recognitionRef.current.onend = null;
+        if (submitRecordedAudio) {
+          recognitionRef.current.stop();
+        } else {
+          recognitionRef.current.abort();
+        }
+      } catch {
+        // Ignore stop errors.
+      }
+      recognitionRef.current = null;
+    }
+
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      try {
+        if (!submitRecordedAudio) {
+          recorderRef.current.onstop = null;
+          recorderRef.current.onerror = null;
+        }
+        recorderRef.current.stop();
+      } catch {
+        // Ignore stop errors.
+      }
+    }
+    recorderRef.current = null;
+
+    if (!submitRecordedAudio) {
+      audioChunksRef.current = [];
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopVoiceCapture(false);
+    };
+  }, []);
+
+  function attachValidatedFile(file: File | null | undefined) {
+    if (!file) return;
+    const verdict = validateComposerAttachment({
+      name: file.name,
+      size: file.size,
+      type: file.type,
+    });
+    if (!verdict.ok) {
+      if (verdict.code === "empty") setLocalError(messages.atlas.attachmentEmpty);
+      else if (verdict.code === "too_large") {
+        setLocalError(messages.atlas.attachmentTooLarge);
+      } else {
+        setLocalError(messages.atlas.attachmentUnsupported);
+      }
+      return;
+    }
+    setLocalError(null);
+    setAttachedFile(file);
+  }
+
+  async function sendTurn(options: {
+    text?: string;
+    documentFile?: File | null;
+    audioFile?: Blob | null;
+    audioMime?: string;
+  }) {
+    if (isBusy) return;
+    const cleanText = (options.text ?? "").trim();
+    const doc = options.documentFile ?? null;
+    const audio = options.audioFile ?? null;
+
+    if (!cleanText && !doc && !audio) return;
+
+    if (isOffline) {
+      setLocalError(
+        `You are offline. Connect to the internet to ask ${BRAND.assistantName}.`,
+      );
+      return;
+    }
+
+    setLocalError(null);
+    setHistoryOpen(false);
+
+    const userTurnId = `u-${Date.now()}`;
+    const userDisplay =
+      cleanText ||
+      (doc ? `Attached: ${doc.name}` : messages.atlas.voiceNoteFallbackLabel);
+
+    const historyPayload = buildAtlasHistoryPayload(
+      turns.map((t) => ({ role: t.role, content: t.content })),
+      6,
+    );
+
+    setTurns((prev) => [
+      ...prev,
+      {
+        id: userTurnId,
+        role: "user",
+        content: userDisplay,
+        attachmentName: doc?.name ?? null,
+        attachmentSize: doc?.size ?? null,
+      },
+    ]);
+
+    setIsBusy(true);
+
+    try {
+      const res: AtlasAssistResponse = await assistWithAtlas({
+        message: cleanText || null,
+        activeTab,
+        language: lang,
+        screenContext,
+        history: historyPayload,
+        idToken,
+        documentFile: doc,
+        audioFile: audio,
+        audioFileName: options.audioMime?.includes("mp4")
+          ? "voice-note.m4a"
+          : "voice-note.webm",
+      });
+
+      if (res.transcript) {
+        setTurns((prev) =>
+          prev.map((turn) =>
+            turn.id === userTurnId
+              ? { ...turn, transcript: res.transcript }
+              : turn,
+          ),
+        );
+      }
+
+      if (res.ui_actions && res.ui_actions.length > 0) {
+        onUiActions?.(res.ui_actions);
+      }
+      if (res.intake) {
+        onIntakeResult?.(res.intake);
+      }
+
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          content: res.reply_text,
+          blocked: res.blocked,
+          blockCode: res.block_code,
+          citations: res.citations,
+          toolTrace: res.tool_trace,
+          matchedPlots: res.matched_plots,
+        },
+      ]);
+    } catch (err) {
+      const detail =
+        err instanceof Error ? err.message : "Could not reach assistant right now.";
+      setTurns((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          content: "Please check your connection or try again in a moment.",
+          errorMessage: detail,
+        },
+      ]);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!open || !initialPrompt) return;
+    const prompt = initialPrompt.trim();
+    onInitialPromptConsumed?.();
+    if (prompt) {
+      void sendTurn({ text: prompt });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, initialPrompt]);
+
+  function handleFormSubmit(event: FormEvent) {
+    event.preventDefault();
+    const pendingText = inputText.trim();
+    const pendingFile = attachedFile;
+    if (!pendingText && !pendingFile) return;
+    setInputText("");
+    setAttachedFile(null);
+    void sendTurn({ text: pendingText, documentFile: pendingFile });
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      const pendingText = inputText.trim();
+      const pendingFile = attachedFile;
+      if (!pendingText && !pendingFile) return;
+      setInputText("");
+      setAttachedFile(null);
+      void sendTurn({ text: pendingText, documentFile: pendingFile });
+    }
+  }
+
+  function handlePaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = event.clipboardData?.files;
+    if (files && files.length > 0) {
+      event.preventDefault();
+      attachValidatedFile(files[0]);
+    }
+  }
+
+  function handleDragEnter(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    dragCounterRef.current += 1;
+    setIsDragging(true);
+  }
+
+  function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDragging(false);
+    }
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    dragCounterRef.current = 0;
+    setIsDragging(false);
+    attachValidatedFile(event.dataTransfer.files?.[0]);
+  }
+
+  async function startVoiceOverlay() {
+    if (isOffline) {
+      setLocalError(
+        `You are offline. Connect to the internet to talk to ${BRAND.assistantName}.`,
+      );
+      return;
+    }
+
+    setVoiceOpen(true);
+    setVoiceStatus("listening");
+    setVoiceTranscript("Speak in Sinhala, Tamil or English.");
+    voiceTranscriptRef.current = "";
+
+    const SpeechCtor = getSpeechRecognitionCtor();
+    if (SpeechCtor) {
+      try {
+        const recognition = new SpeechCtor();
+        recognition.lang = getSpeechRecognitionLang(lang);
+        recognition.continuous = false;
+        recognition.interimResults = true;
+
+        recognition.onresult = (event: BrowserSpeechRecognitionEvent) => {
+          const segments: string[] = [];
+          for (let i = 0; i < event.results.length; i += 1) {
+            const phrase = event.results[i]?.[0]?.transcript?.trim();
+            if (phrase) segments.push(phrase);
+          }
+          const combined = segments.join(" ").trim();
+          if (combined) {
+            voiceTranscriptRef.current = combined;
+            setVoiceTranscript(combined);
+          }
+        };
+
+        recognition.onerror = (event: BrowserSpeechRecognitionErrorEvent) => {
+          recognitionRef.current = null;
+          if (
+            event.error === "not-allowed" ||
+            event.error === "service-not-allowed"
+          ) {
+            setVoiceStatus("paused");
+            setVoiceTranscript(messages.atlas.micDenied);
+          }
+        };
+
+        recognition.onend = () => {
+          recognitionRef.current = null;
+          const spoken = voiceTranscriptRef.current.trim();
+          if (spoken) {
+            setVoiceStatus("thinking");
+            setVoiceOpen(false);
+            void sendTurn({ text: spoken });
+          } else {
+            setVoiceStatus("paused");
+          }
+        };
+
+        recognitionRef.current = recognition;
+        recognition.start();
+        return;
+      } catch {
+        recognitionRef.current = null;
+      }
+    }
+
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia ||
+      typeof MediaRecorder === "undefined"
+    ) {
+      setVoiceStatus("paused");
+      setVoiceTranscript(messages.atlas.micDenied);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      audioChunksRef.current = [];
+      const preferred = ["audio/webm", "audio/mp4", "audio/wav"];
+      const supported =
+        preferred.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+      const recorder = supported
+        ? new MediaRecorder(stream, { mimeType: supported })
+        : new MediaRecorder(stream);
+
+      recorderRef.current = recorder;
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+      recorder.onstop = () => {
+        const finalMime = (recorder.mimeType || supported || "audio/webm").split(
+          ";",
+        )[0];
+        const blob = new Blob(audioChunksRef.current, { type: finalMime });
+        audioChunksRef.current = [];
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setVoiceOpen(false);
+        if (blob.size > 0) {
+          void sendTurn({ audioFile: blob, audioMime: finalMime });
+        }
+      };
+      recorder.onerror = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setVoiceStatus("paused");
+        setVoiceTranscript(messages.atlas.micDenied);
+      };
+      recorder.start();
+    } catch {
+      setVoiceStatus("paused");
+      setVoiceTranscript(messages.atlas.micDenied);
+    }
+  }
+
+  function handleToggleVoiceOverlayMic() {
+    if (voiceStatus === "listening") {
+      if (recorderRef.current && recorderRef.current.state !== "inactive") {
+        setVoiceStatus("thinking");
+        recorderRef.current.stop();
+        return;
+      }
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore stop errors.
+        }
+        return;
+      }
+      setVoiceStatus("paused");
+      return;
+    }
+    void startVoiceOverlay();
+  }
+
+  function handleCloseVoiceOverlay() {
+    stopVoiceCapture(false);
+    setVoiceOpen(false);
+  }
+
+  return (
+    <>
+      <section
+        className={`atlas ${open ? "on" : ""} ${wide ? "wide" : ""}`.trim()}
+        aria-label={`${BRAND.assistantName} assistant`}
+        aria-hidden={!open}
+        inert={!open}
+      >
+        <div className="grab" />
+
+        <div className="at-head">
+          <AssistantOrb size="sm" state={orbState} />
+          <div>
+            <b>{BRAND.assistantName}</b>
+            <span className="sub">
+              {isBusy ? "Working..." : "Your plot assistant"}
+            </span>
+          </div>
+          <span className="grow" />
+          <IconButton
+            flat
+            sm
+            onClick={() => {
+              setTurns([]);
+              setHistoryOpen(false);
+              setLocalError(null);
+            }}
+            aria-label="New chat"
+            title="New chat"
+          >
+            <Plus size={17} weight="light" aria-hidden="true" />
+          </IconButton>
+          <IconButton
+            flat
+            sm
+            onClick={() => setHistoryOpen((prev) => !prev)}
+            aria-label="Chat history"
+            aria-expanded={historyOpen}
+            title="Chat history"
+          >
+            <ClockCounterClockwise size={17} weight="light" aria-hidden="true" />
+          </IconButton>
+          <IconButton
+            flat
+            sm
+            onClick={() => setWide((prev) => !prev)}
+            aria-label={wide ? "Restore panel width" : "Expand"}
+            title={wide ? "Restore panel width" : "Expand"}
+          >
+            {wide ? (
+              <ArrowsInSimple size={17} weight="light" aria-hidden="true" />
+            ) : (
+              <ArrowsOutSimple size={17} weight="light" aria-hidden="true" />
+            )}
+          </IconButton>
+          <IconButton flat sm onClick={onClose} aria-label="Close" title="Close">
+            <X size={17} weight="light" aria-hidden="true" />
+          </IconButton>
+        </div>
+
+        <div ref={bodyRef} className="at-body" role="log" aria-live="polite">
+          {turns.length === 0 ? (
+            <div className="at-empty">
+              <AssistantOrb size="md" state={orbState} />
+              <h2 className="at-hello">
+                <span className="g">Hello, {userName}</span>
+                <span className="q">{question}</span>
+              </h2>
+              <div className="small">{hint}</div>
+              {suggestions.length > 0 ? (
+                <div className="sugs">
+                  {suggestions.map((sug) => (
+                    <button
+                      key={sug.label}
+                      type="button"
+                      className="sug"
+                      onClick={() => void sendTurn({ text: sug.query })}
+                    >
+                      <span className="ph-light" aria-hidden="true">
+                        {sug.icon ?? <Sparkle size={20} weight="light" />}
+                      </span>
+                      <span>{sug.label}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              {turns.map((turn) => {
+                if (turn.role === "user") {
+                  return (
+                    <div key={turn.id} className="msg me">
+                      <div className="bub">
+                        {turn.transcript ? (
+                          <div className="small mb-1 font-medium text-[var(--forest-3)]">
+                            {messages.atlas.youSaidPrefix} {turn.transcript}
+                          </div>
+                        ) : null}
+                        <div>{turn.content}</div>
+                        {turn.attachmentName ? (
+                          <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[var(--ink-2)]">
+                            <Paperclip size={13} weight="light" aria-hidden="true" />
+                            <span>{turn.attachmentName}</span>
+                            {turn.attachmentSize ? (
+                              <span className="num">
+                                ({formatAttachmentSize(turn.attachmentSize)})
+                              </span>
+                            ) : null}
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                }
+
+                const citations = turn.citations ?? [];
+                const toolTrace = turn.toolTrace ?? [];
+                const matchedPlots = turn.matchedPlots ?? [];
+
+                return (
+                  <div key={turn.id} className="msg ai">
+                    <span className="mt-1">
+                      <AssistantOrb size="xs" />
+                    </span>
+                    <div className="body">
+                      {toolTrace.length > 0 ? (
+                        <div className="steps-live">
+                          {toolTrace.slice(0, 3).map((step, idx) => (
+                            <div key={step.step_id || idx}>
+                              <CheckCircle
+                                size={15}
+                                weight="fill"
+                                className="ph-fill shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span>{getToolLabel(step.tool, lang)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {turn.errorMessage ? (
+                        <div
+                          role="alert"
+                          className="rounded-[12px] bg-[var(--review-bg)] p-3 text-xs text-[var(--review)]"
+                        >
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <WarningCircle size={15} weight="fill" aria-hidden="true" />
+                            <span>{turn.errorMessage}</span>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {turn.blocked ? (
+                        <div
+                          role="alert"
+                          className="rounded-[14px] bg-[var(--block-bg)] p-3 text-[var(--block)]"
+                        >
+                          {turn.blockCode ? (
+                            <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold">
+                              <WarningCircle size={15} weight="fill" aria-hidden="true" />
+                              <span>{getBlockCodeLabel(turn.blockCode, lang)}</span>
+                            </div>
+                          ) : null}
+                          <FormattedReplyText text={turn.content} />
+                        </div>
+                      ) : (
+                        <FormattedReplyText text={turn.content} />
+                      )}
+
+                      {matchedPlots.length > 0 ? (
+                        <div className="grid gap-2">
+                          {matchedPlots.map((plot) => (
+                            <button
+                              key={plot.plot_id}
+                              type="button"
+                              onClick={() => onSelectPlot?.(plot)}
+                              className="act-card w-full border-0 text-left"
+                            >
+                              <div className="ah">
+                                <span className="flex-1">
+                                  {plot.plot_ref}
+                                  {plot.admin_unit ? ` (${plot.admin_unit})` : ""}
+                                </span>
+                                <Chip
+                                  variant={
+                                    plot.verdict === "GREEN"
+                                      ? "pass"
+                                      : plot.verdict === "AMBER"
+                                        ? "review"
+                                        : "block"
+                                  }
+                                >
+                                  {plot.verdict}
+                                </Chip>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {citations.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {citations.slice(0, 3).map((cit, idx) => (
+                            <span key={idx} className="src">
+                              <BookOpen size={13} weight="light" aria-hidden="true" />
+                              <span>
+                                {cit.doc_source} ({cit.section_ref})
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {toolTrace.length > 0 ? (
+                        <details className="trace">
+                          <summary>
+                            <span>
+                              See how {BRAND.assistantName} checked this (
+                              {toolTrace.length} steps)
+                            </span>
+                            <CaretDown
+                              size={15}
+                              weight="light"
+                              className="trace-chevron"
+                              aria-hidden="true"
+                            />
+                          </summary>
+                          <ol>
+                            {toolTrace.map((step, idx) => (
+                              <li key={step.step_id || idx}>
+                                <b>{getToolLabel(step.tool, lang)}</b>
+                                {step.summary ? ` - ${step.summary}` : ""}
+                              </li>
+                            ))}
+                          </ol>
+                        </details>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {isBusy ? (
+                <div className="msg ai">
+                  <span className="mt-1">
+                    <AssistantOrb size="xs" state="thinking" />
+                  </span>
+                  <div className="body">
+                    <div className="steps-live">
+                      <div>
+                        <span className="spin" aria-hidden="true" />
+                        <span>Checking rules and plot context...</span>
+                      </div>
+                    </div>
+                    <div className="typing" aria-hidden="true">
+                      <i />
+                      <i />
+                      <i />
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+
+        <div
+          className="at-foot"
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+        >
+          {isDragging ? (
+            <div className="small mb-2 font-medium text-[var(--forest-3)]">
+              {messages.atlas.dropFileHint}
+            </div>
+          ) : null}
+
+          {attachedFile ? (
+            <div className="mb-2 flex items-center gap-2">
+              <Chip
+                icon={<Paperclip size={14} weight="light" />}
+                className="max-w-full"
+              >
+                <span className="truncate">{attachedFile.name}</span>
+                <span className="num text-[var(--muted)]">
+                  {formatAttachmentSize(attachedFile.size)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAttachedFile(null)}
+                  aria-label="Remove attachment"
+                  className="ml-1 inline-flex items-center border-0 bg-transparent p-0 text-[var(--ink)]"
+                >
+                  <X size={13} weight="light" aria-hidden="true" />
+                </button>
+              </Chip>
+            </div>
+          ) : null}
+
+          {localError ? (
+            <div
+              role="alert"
+              className="mb-2 flex items-center gap-1.5 rounded-[10px] bg-[var(--block-bg)] px-3 py-2 text-xs text-[var(--block)]"
+            >
+              <WarningCircle size={15} weight="fill" aria-hidden="true" />
+              <span>{localError}</span>
+            </div>
+          ) : null}
+
+          <form className="composer" onSubmit={handleFormSubmit}>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,application/pdf"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                attachValidatedFile(file);
+              }}
+            />
+
+            <button
+              ref={attachBtnRef}
+              type="button"
+              className="icon-btn"
+              title="Attach a photo of your deed or permit, or a file"
+              aria-label="Attach"
+              aria-expanded={attachMenuOpen}
+              onClick={() => setAttachMenuOpen((prev) => !prev)}
+            >
+              <Paperclip size={19} weight="light" aria-hidden="true" />
+            </button>
+
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              placeholder={`Ask ${BRAND.assistantName} anything...`}
+              aria-label={`Ask ${BRAND.assistantName}`}
+            />
+
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={`Talk to ${BRAND.assistantName}`}
+              onClick={() => void startVoiceOverlay()}
+            >
+              <Microphone size={19} weight="light" aria-hidden="true" />
+            </button>
+
+            <button
+              type="submit"
+              className="icon-btn send"
+              disabled={isBusy || (!inputText.trim() && !attachedFile)}
+              aria-label="Send"
+            >
+              <ArrowUp size={18} weight="regular" aria-hidden="true" />
+            </button>
+          </form>
+
+          <div className="at-note">
+            {BRAND.assistantName} can make mistakes. Check what it fills in before
+            you continue.
+          </div>
+        </div>
+
+        {/* Earlier chats drawer */}
+        <div
+          className={`hist ${historyOpen ? "on" : ""}`.trim()}
+          aria-hidden={!historyOpen}
+          inert={!historyOpen}
+        >
+          <div className="flex items-center gap-2 px-1.5 pb-2.5 pt-1">
+            <b>Earlier chats</b>
+            <DesignOnlyBadge />
+          </div>
+          {SAMPLE_EARLIER_CHATS.map((item) => (
+            <button
+              key={item.title}
+              type="button"
+              onClick={() => {
+                setHistoryOpen(false);
+                showToast("Earlier chats list is design only for now", "info");
+              }}
+            >
+              <b>{item.title}</b>
+              <small>{item.meta}</small>
+            </button>
+          ))}
+        </div>
+
+        {/* Live voice overlay */}
+        <div
+          className={`voice ${voiceOpen ? "on" : ""}`.trim()}
+          aria-hidden={!voiceOpen}
+          inert={!voiceOpen}
+        >
+          <span className="vs">
+            {voiceStatus === "listening" ? (
+              <>
+                <span style={{ color: "#E24B3B", display: "inline-flex" }}>
+                  <Circle size={10} weight="fill" aria-hidden="true" />
+                </span>
+                <span>Listening</span>
+              </>
+            ) : voiceStatus === "thinking" ? (
+              <span>Thinking</span>
+            ) : (
+              <span>Paused</span>
+            )}
+          </span>
+
+          <AssistantOrb
+            size="xl"
+            state={
+              voiceStatus === "listening"
+                ? "listening"
+                : voiceStatus === "thinking"
+                  ? "thinking"
+                  : "idle"
+            }
+          />
+
+          <div className="vt">{voiceTranscript}</div>
+
+          <div className="vb">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Leave voice mode"
+              onClick={handleCloseVoiceOverlay}
+            >
+              <X size={24} weight="light" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${voiceStatus === "listening" ? "rec" : ""}`.trim()}
+              aria-label={
+                voiceStatus === "listening"
+                  ? "Stop listening"
+                  : "Start listening"
+              }
+              onClick={handleToggleVoiceOverlayMic}
+            >
+              <Microphone size={24} weight="fill" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <PopoverMenu
+        open={attachMenuOpen}
+        anchorRef={attachBtnRef}
+        onClose={() => setAttachMenuOpen(false)}
+        side="top-left"
+        ariaLabel="Attachment options"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setAttachMenuOpen(false);
+            setCameraOpen(true);
+          }}
+        >
+          <Camera size={18} weight="light" aria-hidden="true" />
+          <span>{messages.atlas.attachPhotoBtn}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setAttachMenuOpen(false);
+            fileInputRef.current?.click();
+          }}
+        >
+          <FolderOpen size={18} weight="light" aria-hidden="true" />
+          <span>{messages.atlas.attachFileBtn}</span>
+        </button>
+      </PopoverMenu>
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(file) => {
+          setCameraOpen(false);
+          attachValidatedFile(file);
+        }}
+        onFallbackFileSelect={() => {
+          fileInputRef.current?.click();
+        }}
+        fileNamePrefix="deed-photo"
+        labels={messages.camera}
+      />
+    </>
+  );
+}
+
+export default AssistantPanel;

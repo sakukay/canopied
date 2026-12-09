@@ -2,37 +2,40 @@
   --color-*: initial;
 
   /* Neutral Daylight Surfaces */
-  --color-canvas: #F7F8F6;
+  --color-canvas: #ECEFEA;
   --color-surface: #FFFFFF;
-  --color-surface-subtle: #EEF1EC;
-  --color-border: #D6DDD5;
-  --color-border-strong: #B4C0B3;
+  --color-surface-subtle: #F3F5F1;
+  --color-border: #E1E6DF;
+  --color-border-strong: #C3CCC2;
 
   /* Typography Ink */
-  --color-ink-primary: #111C16;
-  --color-ink-secondary: #43534A;
-  --color-ink-muted: #5C6D63;
+  --color-ink-primary: #0E1B14;
+  --color-ink-secondary: #2C3A31;
+  --color-ink-muted: #66746B;
 
-  /* Brand Botanical Primary Accent */
-  --color-brand: #14532D;
-  --color-brand-hover: #0F3F22;
-  --color-brand-soft: #E8F3EC;
+  /* Brand Botanical Primary & Lime Accents */
+  --color-brand: #123524;
+  --color-brand-hover: #1D4A33;
+  --color-brand-soft: #DCF1E2;
+  --color-lime: #C9F24B;
+  --color-lime-hover: #B6E034;
+  --color-lime-soft: #F0FBD2;
 
   /* Assistant Accent */
-  --color-atlas: #0F4C5C;
-  --color-atlas-soft: #ECFEFF;
+  --color-atlas: #123524;
+  --color-atlas-soft: #F0FBD2;
 
   /* Semantic Status */
-  --color-pass-ink: #14532D;
-  --color-pass-bg: #ECFDF3;
+  --color-pass-ink: #11784C;
+  --color-pass-bg: #E2F3E9;
   --color-pass-border: #86EFAC;
 
-  --color-review-ink: #854D0E;
-  --color-review-bg: #FEFCE8;
-  --color-review-border: #FCD34D;
+  --color-review-ink: #A86400;
+  --color-review-bg: #FFF0D3;
+  --color-review-border: #F0B94A;
 
-  --color-block-ink: #991B1B;
-  --color-block-bg: #FEF2F2;
+  --color-block-ink: #C1352A;
+  --color-block-bg: #FCE5E2;
   --color-block-border: #FCA5A5;
 
   --color-white: #FFFFFF;
