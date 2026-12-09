@@ -87,22 +87,22 @@ test("parseReplyBlocks parses bold, code, bullet lists, numbered lists, and keep
   assert.equal(blocks[2].items[1][0].value, "Run check <script>alert(1)</script>.");
 });
 
-test("buildAtlasHistoryPayload caps turns at 6, truncates to 500 chars, and skips blanks", () => {
+test("buildAtlasHistoryPayload caps turns at 10, truncates to 2000 chars, and skips blanks", () => {
   const { buildAtlasHistoryPayload } = loadAtlasFormattingModule();
 
   const turns = [];
-  for (let i = 1; i <= 10; i += 1) {
+  for (let i = 1; i <= 14; i += 1) {
     turns.push({
       role: i % 2 === 1 ? "user" : "assistant",
-      content: i === 10 ? "A".repeat(700) : `Turn ${i}`,
+      content: i === 14 ? "A".repeat(2500) : `Turn ${i}`,
     });
   }
   turns.push({ role: "user", content: "   " });
 
-  const bounded = buildAtlasHistoryPayload(turns, 6);
-  assert.equal(bounded.length, 6);
+  const bounded = buildAtlasHistoryPayload(turns, 10);
+  assert.equal(bounded.length, 10);
   assert.equal(bounded[0].content, "Turn 5");
-  assert.equal(bounded[5].content.length, 500);
+  assert.equal(bounded[9].content.length, 2000);
 });
 
 test("validateComposerAttachment, formatAttachmentSize, and getSpeechRecognitionLang enforce rules", () => {
@@ -160,6 +160,7 @@ test("trilingual atlas dictionary keys match and chat UI uses zero dangerouslySe
   for (const rel of [
     "src/components/ui/FormattedReplyText.tsx",
     "src/components/shell/AssistantPanel.tsx",
+    "src/components/shell/AssistantResultCard.tsx",
     "src/components/check/PlotCheckClient.tsx",
     "src/components/watch/ForestWatchClient.tsx",
   ]) {
@@ -177,4 +178,63 @@ test("trilingual atlas dictionary keys match and chat UI uses zero dangerouslySe
       `${rel} must use BRAND.assistantName / BRAND.appName instead of hardcoded strings`,
     );
   }
+});
+
+test("atlasActionExecutor executes client actions, dedupes pending actions, and caps round trips at 6", async () => {
+  const apiPath = path.join(FRONTEND_DIR, "src", "lib", "api.ts");
+  const geoPath = path.join(FRONTEND_DIR, "src", "lib", "geo.ts");
+  const execPath = path.join(FRONTEND_DIR, "src", "lib", "atlasActionExecutor.ts");
+
+  const transpile = (filePath, reqMap) => {
+    const src = fs.readFileSync(filePath, "utf8");
+    const out = ts.transpileModule(src, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+      fileName: filePath,
+    });
+    const mod = { exports: {} };
+    const req = (spec) => (reqMap[spec] ? reqMap[spec] : createRequire(filePath)(spec));
+    new Function("exports", "require", "module", "__filename", "__dirname", out.outputText)(
+      mod.exports,
+      req,
+      mod,
+      filePath,
+      path.dirname(filePath),
+    );
+    return mod.exports;
+  };
+
+  const apiMod = transpile(apiPath, {});
+  const geoMod = transpile(geoPath, { "./api": apiMod });
+  const execMod = transpile(execPath, { "./api": apiMod, "./geo": geoMod });
+
+  assert.equal(execMod.MAX_ACTION_ROUND_TRIPS, 6);
+
+  const results = await execMod.executeClientActions(
+    [
+      { action_id: "a1", type: "CAPTURE_GPS", payload: { accuracy_needed_m: 20 } },
+      { action_id: "a2", type: "MISSING_TOOL", payload: {} },
+    ],
+    {
+      CAPTURE_GPS: async () => ({ lat: 6.58, lon: 80.12, accuracy_m: 12 }),
+    },
+  );
+  assert.equal(results.length, 2);
+  assert.equal(results[0].ok, true);
+  assert.equal(results[0].data.accuracy_m, 12);
+  assert.equal(results[1].ok, false);
+  assert.ok(results[1].error.includes("No client handler"));
+
+  const deduped = execMod.dedupeUiActionsAgainstPending(
+    [
+      { action_id: "a1", type: "CAPTURE_GPS", payload: {} },
+      { action_id: "a3", type: "FILL_FORM", payload: { fields: { district: "Kalutara" } } },
+    ],
+    [{ action_id: "a1", type: "CAPTURE_GPS", payload: {} }],
+  );
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].type, "FILL_FORM");
 });

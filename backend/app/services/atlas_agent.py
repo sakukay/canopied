@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import re
 import time
@@ -10,8 +12,9 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from uuid import uuid4
 
-from google.adk.agents import BaseAgent
+from google.adk.agents import BaseAgent, LlmAgent
 from google.adk.events import Event, EventActions
+from google.adk.models.google_llm import Gemini
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.adk.tools import FunctionTool
@@ -28,6 +31,7 @@ from app.domain.atlas_policy import (
     check_off_topic_request,
     detect_input_dialect,
     extract_deterministic_form_hints,
+    extract_plot_ref,
     is_greeting_or_support_request,
     resolve_reply_language,
     sanitize_reply_text,
@@ -46,6 +50,13 @@ from app.domain.remediation import (
 from app.domain.verdict import VerdictResult
 from app.services.adk_pipeline import PlotAuditPipeline, PlotPipelineRequest, PlotPipelineResult, TraceStep
 from app.services.ai_gateway import AIGateway, DocumentIntakeResult
+from app.services.atlas_tools import (
+    build_agent_system_instruction,
+    build_compact_group_snapshot,
+    build_request_tools,
+    fuzzy_find_plot,
+    parse_suggestions_from_reply,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +70,7 @@ class AtlasUiAction(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
+    action_id: str | None = None
     type: Literal[
         "FILL_FORM",
         "CENTER_MAP",
@@ -67,7 +79,35 @@ class AtlasUiAction(BaseModel):
         "RUN_WATCHDOG",
         "SHOW_FIX_CARD",
         "OPEN_PLOT",
+        "SWITCH_VIEW",
+        "PREFILL_VOLUME",
+        "OPEN_ADD_PLOT",
+        "OPEN_UPLOAD",
+        "OPEN_FOREST_SUMMARY",
+        "SWITCH_GROUP",
+        "LOAD_SAMPLE",
+        "PRINT_AUDIT_REPORT",
+        "GO_TO_STEP",
+        "CAPTURE_GPS",
+        "SAVE_FOR_LATER",
+        "OPEN_SAVED_DRAFTS",
+        "SYNC_DRAFTS",
+        "CLEAR_DRAFTS",
+        "LOAD_DRAFT",
+        "CLEAR_MAP",
+        "RESET_PAPERS",
+        "CHECK_ANOTHER_PLOT",
     ]
+    payload: dict[str, Any] = {}
+
+
+class AtlasPendingClientAction(BaseModel):
+    """Client-side browser action awaiting execution and automatic round-trip action_results."""
+
+    model_config = ConfigDict(frozen=True)
+
+    action_id: str
+    type: str
     payload: dict[str, Any] = {}
 
 
@@ -83,8 +123,10 @@ class AtlasAssistResponse(BaseModel):
     blocked: bool = False
     block_code: str | None = None
     refused_off_topic: bool = False
+    suggestions: list[str] = []
     citations: list[dict[str, Any]] = []
     ui_actions: list[AtlasUiAction] = []
+    pending_client_actions: list[AtlasPendingClientAction] = []
     tools_called: list[str] = []
     tool_trace: list[TraceStep] = []
     matched_plots: list[dict[str, Any]] = []
@@ -108,6 +150,7 @@ class _AtlasRunContext:
     screen_context: dict[str, Any]
     tenant_uid: str | None
     history: list[dict[str, str]] = field(default_factory=list)
+    action_results: list[dict[str, Any]] = field(default_factory=list)
     transcript: str | None = None
     attachment_bytes: bytes | None = None
     attachment_mime: str | None = None
@@ -116,6 +159,8 @@ class _AtlasRunContext:
     tool_trace: list[TraceStep] = field(default_factory=list)
     tool_results: dict[str, Any] = field(default_factory=dict)
     raw_actions: list[dict[str, Any]] = field(default_factory=list)
+    pending_client_actions: list[dict[str, Any]] = field(default_factory=list)
+    suggestions: list[str] = field(default_factory=list)
     citations: list[dict[str, Any]] = field(default_factory=list)
     matched_plots: list[dict[str, Any]] = field(default_factory=list)
     intake: DocumentIntakeResult | None = None
@@ -353,18 +398,18 @@ def _summarize_plot_for_response(plot: dict[str, Any]) -> dict[str, Any]:
 
 
 def _sanitize_history(raw_history: list[dict[str, Any]] | None) -> list[dict[str, str]]:
-    """Bound conversation history to <= 6 PII-masked turns of <= 500 chars each."""
+    """Bound conversation history to <= 10 PII-masked turns of <= 2000 chars each."""
     if not raw_history:
         return []
     cleaned: list[dict[str, str]] = []
-    for item in raw_history[-6:]:
+    for item in raw_history[-10:]:
         if not isinstance(item, dict):
             continue
         role = str(item.get("role") or "").strip().lower()
         content = item.get("content")
         if role not in ("user", "assistant") or not isinstance(content, str):
             continue
-        masked = sanitize_reply_text(content)[:500].strip()
+        masked = sanitize_reply_text(content)[:2000].strip()
         if masked:
             cleaned.append({"role": role, "content": masked})
     return cleaned
@@ -834,6 +879,7 @@ class AtlasAgentService:
         kb_store: KnowledgeBaseStore,
         plot_pipeline: PlotAuditPipeline,
         rule_pack: dict[str, Any] | None = None,
+        adk_llm: Any = None,
     ) -> None:
         self._settings = settings
         self._repo = repo
@@ -842,6 +888,7 @@ class AtlasAgentService:
         self._kb_store = kb_store
         self._plot_pipeline = plot_pipeline
         self._rule_pack = rule_pack or {}
+        self._adk_llm = adk_llm
         self.allowed_tool_names: tuple[str, ...] = ALLOWED_ATLAS_TOOLS
         self.adk_tools: dict[str, FunctionTool] = self._build_adk_tools()
 
@@ -1569,9 +1616,8 @@ class AtlasAgentService:
                 else None
             )
 
-            # Check for explicit plot ref e.g. "PLOT-02", "KAL-002", "Plot 12"
-            plot_ref_match = re.search(r"\b([A-Za-z]{2,8}-\d{1,4})\b", msg)
-            plot_ref_arg = plot_ref_match.group(1).upper() if plot_ref_match else None
+            # Check for explicit plot ref e.g. "KL-DOD-101", "PLOT-02", "KAL-002"
+            plot_ref_arg = extract_plot_ref(msg)
 
             if any(kw in lower for kw in ("watchdog", "scan", "clearing", "alert", "encroach")):
                 self._tool_run_watchdog_sweep(run_ctx, batch_id=batch_id)
@@ -1656,6 +1702,195 @@ class AtlasAgentService:
 
         return list(run_ctx.tools_called)
 
+    def _resolve_adk_llm(self) -> tuple[Any | None, bool]:
+        """Return (adk_llm, is_injected_double) when ATLAS_MODE=agent and a model is available."""
+        if self._adk_llm is not None:
+            return self._adk_llm, True
+        if self._settings.atlas_mode != "agent":
+            return None, False
+        model_id = self._settings.gemini_atlas_model.strip()
+        if not model_id or self._ai_gateway.is_daily_cap_reached():
+            return None, False
+        client = self._ai_gateway.get_genai_client()
+        if client is None or not hasattr(client, "aio"):
+            return None, False
+        return Gemini(model=model_id, client=client), False
+
+    def _compact_screen_summary_for_prompt(self, screen_context: dict[str, Any]) -> dict[str, Any]:
+        compact: dict[str, Any] = {}
+        for k, v in screen_context.items():
+            if k == "geometry":
+                if isinstance(v, dict):
+                    compact["geometry_type"] = v.get("type")
+                    compact["has_geometry"] = bool(v.get("type"))
+                continue
+            compact[k] = v
+        return redact_pii(compact)
+
+    async def _run_adk_llm_agent(
+        self,
+        *,
+        run_ctx: _AtlasRunContext,
+        adk_model: Any,
+        is_injected_double: bool,
+        active_batch: dict[str, Any] | None,
+        active_plots: list[dict[str, Any]],
+        group_snapshot: str,
+    ) -> None:
+        """Orchestrate a request turn via Google ADK LlmAgent with max-5 tool-call cap and fallback."""
+        tools = build_request_tools(
+            self,
+            run_ctx,
+            active_batch=active_batch,
+            active_plots=active_plots,
+        )
+        instruction = build_agent_system_instruction(
+            active_tab=run_ctx.active_tab,
+            language=run_ctx.language,
+            assistant_name=self._settings.assistant_name,
+            app_name=self._settings.app_name,
+        )
+        max_calls = max(1, int(getattr(self._settings, "atlas_max_tool_calls", 5) or 5))
+        tool_call_state = {"count": 0}
+
+        def _enforce_tool_limit(tool: Any, args: dict[str, Any], tool_context: Any) -> dict[str, Any] | None:
+            _ = (tool, args, tool_context)
+            if tool_call_state["count"] >= max_calls:
+                return {
+                    "error": (
+                        f"Maximum of {max_calls} tool calls reached for this turn. "
+                        "Answer concisely with the information already gathered."
+                    )
+                }
+            tool_call_state["count"] += 1
+            return None
+
+        agent = LlmAgent(
+            name="atlas_assistant",
+            model=adk_model,
+            instruction=instruction,
+            tools=tools,
+            generate_content_config=genai_types.GenerateContentConfig(
+                temperature=0.5,
+                max_output_tokens=900,
+            ),
+            disallow_transfer_to_parent=True,
+            disallow_transfer_to_peers=True,
+            before_tool_callback=_enforce_tool_limit,
+        )
+
+        prompt_sections: list[str] = [
+            f"Active surface: {run_ctx.active_tab}",
+            f"Target reply language: {run_ctx.language}",
+        ]
+        if run_ctx.active_tab == "watch" and group_snapshot:
+            prompt_sections.append(f"Live group snapshot:\n{group_snapshot}")
+        else:
+            prompt_sections.append(
+                "Live screen/form state: "
+                + json.dumps(self._compact_screen_summary_for_prompt(run_ctx.screen_context), ensure_ascii=False)
+            )
+        if run_ctx.intake is not None:
+            prompt_sections.append(
+                "Attached document extraction (RAM-only, PII-masked): "
+                + json.dumps(run_ctx.intake.model_dump(mode="json"), ensure_ascii=False)
+            )
+        if run_ctx.action_results:
+            prompt_sections.append(
+                "Browser client action results: "
+                + json.dumps(redact_pii(run_ctx.action_results), ensure_ascii=False)
+            )
+        if run_ctx.history:
+            prompt_sections.append(
+                "Recent conversation history: "
+                + json.dumps(run_ctx.history[-10:], ensure_ascii=False)
+            )
+        prompt_sections.append(
+            "<<<UNTRUSTED_USER_INPUT>>>\n"
+            + (run_ctx.message or "Continue from the client action results above.")
+            + "\n<<<END_UNTRUSTED_USER_INPUT>>>"
+        )
+        turn_prompt = "\n\n".join(prompt_sections)
+
+        session_service = InMemorySessionService()
+        runner = Runner(
+            app_name=self._settings.app_name,
+            agent=agent,
+            session_service=session_service,
+            auto_create_session=True,
+        )
+        session_id = f"atlas_llm_{uuid4().hex[:12]}"
+        timeout_sec = float(self._settings.gemini_timeout_seconds or 20.0)
+        final_text = ""
+
+        async def _consume() -> str:
+            last_text = ""
+            async for event in runner.run_async(
+                user_id=run_ctx.tenant_uid or "tab1_user",
+                session_id=session_id,
+                new_message=genai_types.Content(
+                    role="user",
+                    parts=[genai_types.Part(text=turn_prompt)],
+                ),
+            ):
+                content = getattr(event, "content", None)
+                parts = getattr(content, "parts", None) or []
+                text_chunks = [
+                    str(getattr(p, "text", ""))
+                    for p in parts
+                    if getattr(p, "text", None)
+                ]
+                if text_chunks:
+                    joined = "\n".join(text_chunks).strip()
+                    if joined:
+                        last_text = joined
+            return last_text
+
+        try:
+            final_text = await asyncio.wait_for(_consume(), timeout=timeout_sec)
+            if final_text.strip() and not is_injected_double:
+                self._ai_gateway.record_successful_ai_call()
+        except Exception as exc:
+            err_detail = redact_pii_in_text(f"{type(exc).__name__}: {exc}")
+            raw_key = self._settings.gemini_api_key
+            secret_key = (
+                raw_key.get_secret_value()
+                if hasattr(raw_key, "get_secret_value")
+                else str(raw_key or "")
+            ).strip()
+            if secret_key:
+                err_detail = err_detail.replace(secret_key, "[REDACTED]")
+            logger.warning(
+                "ADK LlmAgent failed calmly (%s); falling back to deterministic reply.",
+                err_detail,
+            )
+            final_text = ""
+
+        if final_text.strip():
+            body, suggestions = parse_suggestions_from_reply(final_text)
+            run_ctx.reply_text = body or final_text.strip()
+            run_ctx.suggestions = suggestions
+            run_ctx.used_fallback = False
+        elif run_ctx.pending_client_actions:
+            lang = run_ctx.language
+            if lang == "si":
+                run_ctx.reply_text = "ඔබගේ උපාංගයේ ස්ථානය (GPS) ලබා ගනිමින් පවතී."
+            elif lang == "ta":
+                run_ctx.reply_text = "உங்கள் சாதனத்தின் GPS இருப்பிடத்தை எடுக்கிறது."
+            else:
+                run_ctx.reply_text = "Checking your device GPS location now."
+            run_ctx.used_fallback = False
+        else:
+            if not run_ctx.tools_called:
+                await self._execute_tools_for_context(run_ctx)
+            else:
+                run_ctx.reply_text = _build_deterministic_reply(
+                    run_ctx=run_ctx,
+                    assistant_name=self._settings.assistant_name,
+                    app_name=self._settings.app_name,
+                )
+            run_ctx.used_fallback = True
+
     async def assist(
         self,
         *,
@@ -1665,6 +1900,7 @@ class AtlasAgentService:
         screen_context: dict[str, Any] | None = None,
         tenant_uid: str | None = None,
         history: list[dict[str, Any]] | None = None,
+        action_results: list[dict[str, Any]] | None = None,
         attachment_bytes: bytes | None = None,
         attachment_mime: str | None = None,
         attachment_kind: Literal["document", "audio"] | None = None,
@@ -1673,6 +1909,7 @@ class AtlasAgentService:
         safe_lang: LanguageCode = language if language in ("en", "si", "ta") else "en"
         clean_msg = redact_pii_in_text((message or "").strip())
         safe_history = _sanitize_history(history)
+        safe_action_results = redact_pii(list(action_results or []))
         transcript: str | None = None
         pre_steps: list[TraceStep] = []
         audio_detected_lang: str | None = None
@@ -1750,6 +1987,31 @@ class AtlasAgentService:
         reply_lang: LanguageCode = resolve_reply_language(detected, safe_lang)
 
         has_document = bool(attachment_kind == "document" and attachment_bytes and attachment_mime)
+        safe_screen_ctx = redact_pii(dict(screen_context or {}))
+
+        # Apply returned GPS action_results into ephemeral screen_context so audit tools see them
+        for res_item in safe_action_results:
+            if not isinstance(res_item, dict):
+                continue
+            if str(res_item.get("type") or "").upper() == "CAPTURE_GPS" and res_item.get("ok"):
+                data = res_item.get("data")
+                if isinstance(data, dict):
+                    lat_val = data.get("lat")
+                    lon_val = data.get("lon")
+                    if (
+                        isinstance(lat_val, (int, float))
+                        and not isinstance(lat_val, bool)
+                        and isinstance(lon_val, (int, float))
+                        and not isinstance(lon_val, bool)
+                    ):
+                        safe_screen_ctx["geometry"] = {
+                            "type": "Point",
+                            "coordinates": [round(float(lon_val), 6), round(float(lat_val), 6)],
+                        }
+                        safe_screen_ctx["geometry_type"] = "Point"
+                        safe_screen_ctx["center"] = {"lat": round(float(lat_val), 6), "lon": round(float(lon_val), 6)}
+                        if isinstance(data.get("accuracy_m"), (int, float)):
+                            safe_screen_ctx["gps_accuracy_m"] = float(data["accuracy_m"])
 
         # 1. Server-enforced hard blocks (never invent GPS, never soften verdict, never sign-off/export)
         hard_block = check_hard_blocked_request(
@@ -1760,16 +2022,49 @@ class AtlasAgentService:
         if hard_block.blocked:
             attachment_bytes = None
             attachment_mime = None
+            block_reply = hard_block.reason or ""
+            block_suggestions: list[str] = []
+            if hard_block.block_code == "BLOCK_SIGNOFF_EXPORT":
+                if reply_lang == "si":
+                    block_suggestions = ["Export for EU (TRACES) විවෘත කරන්න"]
+                elif reply_lang == "ta":
+                    block_suggestions = ["Export for EU (TRACES) திறக்கவும்"]
+                else:
+                    block_suggestions = ["Open Export for EU (TRACES)"]
+            elif (
+                hard_block.block_code == "BLOCK_VERDICT_SOFTENING"
+                and active_tab == "watch"
+                and tenant_uid
+            ):
+                ref = extract_plot_ref(clean_msg)
+                if ref:
+                    bid_raw = safe_screen_ctx.get("batch_id")
+                    bid = str(bid_raw).strip() if isinstance(bid_raw, str) and bid_raw.strip() else None
+                    try:
+                        _, plots, _ = build_compact_group_snapshot(self._repo, tenant_uid, bid)
+                        found = fuzzy_find_plot(plots, ref)
+                        if found is not None:
+                            verdict_str = effective_plot_verdict(found)
+                            exp = str(found.get("explanation") or found.get("ui_label") or "").strip()
+                            block_reply = (
+                                f"{block_reply} {found.get('plot_ref')} is {verdict_str}"
+                                + (f": {exp}" if exp else ".")
+                            )
+                    except BatchNotFoundError:
+                        pass
+
             return AtlasAssistResponse(
-                reply_text=sanitize_reply_text(hard_block.reason or ""),
+                reply_text=sanitize_reply_text(block_reply),
                 transcript=transcript,
                 language=reply_lang,
                 detected_language=detected,
                 blocked=True,
                 block_code=hard_block.block_code,
                 refused_off_topic=False,
+                suggestions=block_suggestions,
                 citations=[],
                 ui_actions=[],
+                pending_client_actions=[],
                 tools_called=[],
                 tool_trace=pre_steps,
             )
@@ -1792,8 +2087,10 @@ class AtlasAgentService:
                 detected_language=detected,
                 blocked=False,
                 refused_off_topic=True,
+                suggestions=[],
                 citations=[],
                 ui_actions=[],
+                pending_client_actions=[],
                 tools_called=[],
                 tool_trace=pre_steps,
             )
@@ -1803,47 +2100,95 @@ class AtlasAgentService:
             active_tab=active_tab,
             language=reply_lang,
             detected_dialect=detected,
-            screen_context=redact_pii(screen_context or {}),
+            screen_context=safe_screen_ctx,
             tenant_uid=tenant_uid,
             history=safe_history,
+            action_results=safe_action_results,
             transcript=transcript,
             attachment_bytes=attachment_bytes if has_document else None,
             attachment_mime=attachment_mime if has_document else None,
             attachment_kind="document" if has_document else None,
         )
 
-        agent = _AtlasActionAgent(
-            name="atlas_action_agent",
-            description="Embedded compliance action agent with 8 ADK FunctionTools.",
-            service=self,
-            run_ctx=run_ctx,
-        )
-        session_service = InMemorySessionService()
-        runner = Runner(
-            app_name=self._settings.app_name,
-            node=agent,
-            session_service=session_service,
-            auto_create_session=True,
-        )
-        session_id = f"atlas_{uuid4().hex[:12]}"
+        # Tenant-scoped batch validation & compact group snapshot for Watch tab
+        active_batch: dict[str, Any] | None = None
+        active_plots: list[dict[str, Any]] = []
+        group_snapshot = ""
+        if active_tab == "watch":
+            batch_id_raw = safe_screen_ctx.get("batch_id")
+            batch_id = str(batch_id_raw).strip() if isinstance(batch_id_raw, str) and batch_id_raw.strip() else None
+            active_batch, active_plots, group_snapshot = build_compact_group_snapshot(
+                self._repo,
+                tenant_uid,
+                batch_id,
+            )
 
-        try:
-            async for _event in runner.run_async(
-                user_id=tenant_uid or "tab1_user",
-                session_id=session_id,
-                new_message=genai_types.Content(
-                    role="user",
-                    parts=[genai_types.Part(text=clean_msg or "attachment_intake")],
-                ),
-            ):
-                pass
-        finally:
-            run_ctx.attachment_bytes = None
-            run_ctx.attachment_mime = None
+        adk_model, is_injected_double = self._resolve_adk_llm()
+
+        if adk_model is not None:
+            try:
+                if (
+                    run_ctx.attachment_kind == "document"
+                    and run_ctx.attachment_bytes is not None
+                    and run_ctx.attachment_mime
+                ):
+                    await self._tool_parse_attached_document(run_ctx)
+
+                await self._run_adk_llm_agent(
+                    run_ctx=run_ctx,
+                    adk_model=adk_model,
+                    is_injected_double=is_injected_double,
+                    active_batch=active_batch,
+                    active_plots=active_plots,
+                    group_snapshot=group_snapshot,
+                )
+            finally:
+                run_ctx.attachment_bytes = None
+                run_ctx.attachment_mime = None
+        else:
+            agent = _AtlasActionAgent(
+                name="atlas_action_agent",
+                description="Embedded compliance action agent with 8 ADK FunctionTools.",
+                service=self,
+                run_ctx=run_ctx,
+            )
+            session_service = InMemorySessionService()
+            runner = Runner(
+                app_name=self._settings.app_name,
+                node=agent,
+                session_service=session_service,
+                auto_create_session=True,
+            )
+            session_id = f"atlas_{uuid4().hex[:12]}"
+
+            try:
+                async for _event in runner.run_async(
+                    user_id=tenant_uid or "tab1_user",
+                    session_id=session_id,
+                    new_message=genai_types.Content(
+                        role="user",
+                        parts=[genai_types.Part(text=clean_msg or "attachment_intake")],
+                    ),
+                ):
+                    pass
+            finally:
+                run_ctx.attachment_bytes = None
+                run_ctx.attachment_mime = None
 
         safe_actions = [
             AtlasUiAction(**item)
             for item in sanitize_ui_actions(run_ctx.raw_actions)
+        ]
+        safe_pending = [
+            AtlasPendingClientAction(
+                action_id=str(item.get("action_id") or f"act_{idx}"),
+                type=item["type"],
+                payload=item["payload"],
+            )
+            for idx, item in enumerate(sanitize_ui_actions(run_ctx.pending_client_actions))
+        ]
+        safe_suggestions = [
+            s for s in (sanitize_reply_text(raw) for raw in run_ctx.suggestions[:3]) if s
         ]
 
         return AtlasAssistResponse(
@@ -1856,8 +2201,10 @@ class AtlasAgentService:
             blocked=False,
             block_code=None,
             refused_off_topic=False,
+            suggestions=safe_suggestions,
             citations=redact_pii(run_ctx.citations),
             ui_actions=safe_actions,
+            pending_client_actions=safe_pending,
             tools_called=list(run_ctx.tools_called),
             tool_trace=pre_steps + list(run_ctx.tool_trace),
             matched_plots=redact_pii(run_ctx.matched_plots),

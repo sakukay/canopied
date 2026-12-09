@@ -1,0 +1,1531 @@
+"""Request-bound ADK LlmAgent tools, fuzzy search, compact group snapshot, and prompt helpers (F-22)."""
+
+from __future__ import annotations
+
+import difflib
+import re
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
+
+from app.domain.arp import convert_arp_to_ha
+from app.domain.atlas_policy import FORBIDDEN_FORM_KEYS, sanitize_reply_text
+from app.domain.batch import (
+    derive_plot_ledger_key,
+    effective_plot_verdict,
+    evaluate_batch_volume_and_ledger,
+)
+from app.domain.pii import redact_pii, redact_pii_in_text
+from app.domain.remediation import build_rc123_checklist
+from app.domain.rrisl import DEFAULT_AMBER_MAX, DEFAULT_GREEN_MAX, evaluate_rrisl_yield
+
+if TYPE_CHECKING:
+    from app.db.firestore_repo import FirestoreRepository
+    from app.services.atlas_agent import AtlasAgentService, _AtlasRunContext
+
+_GENERIC_RESERVE_WORDS: frozenset[str] = frozenset(
+    {
+        "forest",
+        "reserve",
+        "national",
+        "park",
+        "sanctuary",
+        "strict",
+        "natural",
+        "protected",
+        "wilderness",
+        "area",
+        "heritage",
+    }
+)
+
+_SUGGESTIONS_LINE_RE = re.compile(r"(?im)^\s*SUGGESTIONS\s*:\s*(.+?)\s*$")
+
+
+def _clean_reserve_tokens(raw: str) -> list[str]:
+    tokens = re.findall(r"[a-z0-9]+", (raw or "").lower())
+    return [t for t in tokens if t and t not in _GENERIC_RESERVE_WORDS]
+
+
+def fuzzy_match_reserve(query: str, reserve_name: str) -> bool:
+    """Match reserve queries including minor typos such as 'hurlu forest' -> 'Hurulu Forest Reserve'."""
+    q_raw = (query or "").strip().lower()
+    r_raw = (reserve_name or "").strip().lower()
+    if not q_raw or not r_raw:
+        return False
+    if q_raw in r_raw:
+        return True
+
+    q_tokens = _clean_reserve_tokens(q_raw)
+    r_tokens = _clean_reserve_tokens(r_raw)
+    if not q_tokens:
+        q_tokens = re.findall(r"[a-z0-9]+", q_raw)
+    if not r_tokens:
+        r_tokens = re.findall(r"[a-z0-9]+", r_raw)
+    if not q_tokens or not r_tokens:
+        return False
+
+    q_joined = " ".join(q_tokens)
+    r_joined = " ".join(r_tokens)
+    if q_joined in r_joined:
+        return True
+
+    for qt in q_tokens:
+        for rt in r_tokens:
+            if qt == rt or qt in rt or rt in qt:
+                return True
+            if difflib.SequenceMatcher(None, qt, rt).ratio() >= 0.72:
+                return True
+
+    return difflib.SequenceMatcher(None, q_joined, r_joined).ratio() >= 0.65
+
+
+def fuzzy_find_plot(plots: list[dict[str, Any]], query: str) -> dict[str, Any] | None:
+    """Find the best matching active plot by plot_id, plot_ref, owner_name, or village/GN."""
+    raw = (query or "").strip()
+    if not raw or not plots:
+        return None
+    q_lower = raw.lower()
+    q_norm = re.sub(r"[\s_-]+", "", q_lower)
+
+    # 1. Exact id / ref
+    for plot in plots:
+        if str(plot.get("plot_id") or "").strip().lower() == q_lower:
+            return plot
+        if str(plot.get("plot_ref") or "").strip().lower() == q_lower:
+            return plot
+
+    # 2. Normalized ref or suffix match (e.g. DOD-101 matches KL-DOD-101)
+    for plot in plots:
+        ref = str(plot.get("plot_ref") or "").strip().lower()
+        ref_norm = re.sub(r"[\s_-]+", "", ref)
+        if ref_norm == q_norm or (len(q_norm) >= 4 and (ref_norm.endswith(q_norm) or q_lower in ref)):
+            return plot
+
+    # 3. Substring on owner_name or admin_unit / district
+    for plot in plots:
+        haystack = " ".join(
+            [
+                str(plot.get("owner_name") or ""),
+                str(plot.get("admin_unit") or plot.get("gn_division") or ""),
+                str(plot.get("district") or ""),
+            ]
+        ).lower()
+        if q_lower in haystack:
+            return plot
+
+    # 4. Fuzzy sequence matching against refs, owners, and villages
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    for plot in plots:
+        for field in (
+            str(plot.get("plot_ref") or ""),
+            str(plot.get("owner_name") or ""),
+            str(plot.get("admin_unit") or plot.get("gn_division") or ""),
+        ):
+            clean_field = field.strip().lower()
+            if clean_field:
+                candidates.append((clean_field, plot))
+
+    keys = [c[0] for c in candidates]
+    close = difflib.get_close_matches(q_lower, keys, n=1, cutoff=0.6)
+    if close:
+        target = close[0]
+        for key, plot in candidates:
+            if key == target:
+                return plot
+    return None
+
+
+def parse_suggestions_from_reply(raw_text: str) -> tuple[str, list[str]]:
+    """Extract up to 3 tap-able suggestions from a trailing SUGGESTIONS: line."""
+    text = (raw_text or "").strip()
+    if not text:
+        return "", []
+
+    suggestions: list[str] = []
+    kept_lines: list[str] = []
+    for line in text.splitlines():
+        match = _SUGGESTIONS_LINE_RE.match(line)
+        if match:
+            raw_items = match.group(1).split("|")
+            for item in raw_items:
+                cleaned = sanitize_reply_text(item.strip(" -*\t\"'<>"))
+                if cleaned and len(cleaned) <= 80 and cleaned not in suggestions:
+                    suggestions.append(cleaned)
+                    if len(suggestions) >= 3:
+                        break
+        else:
+            kept_lines.append(line)
+
+    body = "\n".join(kept_lines).strip()
+    return body, suggestions[:3]
+
+
+def build_compact_group_snapshot(
+    repo: FirestoreRepository,
+    tenant_uid: str | None,
+    batch_id: str | None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]], str]:
+    """Load the tenant-scoped active batch and format a compact plot snapshot without raw UUIDs."""
+    from app.services.atlas_agent import BatchNotFoundError
+
+    if not tenant_uid:
+        return None, [], "No authenticated workspace."
+
+    all_batches = repo.list_batches(tenant_uid, limit=25, offset=0)
+    target_batch: dict[str, Any] | None = None
+    if batch_id:
+        target_batch = repo.get_batch(tenant_uid, batch_id)
+        if target_batch is None:
+            raise BatchNotFoundError("Batch not found.")
+    elif all_batches:
+        target_batch = all_batches[0]
+
+    if target_batch is None:
+        return None, [], "Active workspace has no saved supplier groups yet."
+
+    bid = str(target_batch.get("batch_id") or "")
+    all_plots = repo.list_plots(tenant_uid, bid)
+    active_plots = [p for p in all_plots if not p.get("removed_from_shipment")]
+
+    green_c = sum(1 for p in active_plots if effective_plot_verdict(p) == "GREEN")
+    amber_c = sum(1 for p in active_plots if effective_plot_verdict(p) == "AMBER")
+    red_c = sum(1 for p in active_plots if effective_plot_verdict(p) == "RED")
+    total_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in active_plots), 2)
+
+    label = str(target_batch.get("label") or "Current group")
+    status = str(target_batch.get("status") or "READY")
+    hs_code = str(target_batch.get("hs_code") or "4001")
+    nr_pct = round(float(target_batch.get("commodity_content_ratio") or 1.0) * 100.0, 1)
+    net_mass_kg = float(target_batch.get("net_mass_kg") or 0.0)
+
+    other_labels = [
+        str(b.get("label"))
+        for b in all_batches
+        if str(b.get("batch_id") or "") != bid and b.get("label")
+    ][:5]
+
+    lines = [
+        f"Active group: {label} (status={status}, {len(active_plots)} active plots, {total_ha:.2f} ha; "
+        f"Ready/GREEN={green_c}, Review/AMBER={amber_c}, Not ready/RED={red_c})",
+        f"Current customs config: HS {hs_code}, {nr_pct:g}% natural rubber, {net_mass_kg:g} kg net mass.",
+    ]
+    if other_labels:
+        lines.append("Other groups in workspace: " + ", ".join(other_labels))
+    lines.append("Plots (up to 50):")
+    for plot in active_plots[:50]:
+        ref = str(plot.get("plot_ref") or plot.get("plot_id") or "PLOT")
+        village = str(plot.get("admin_unit") or plot.get("gn_division") or "Unknown")
+        district = str(plot.get("district") or "")
+        verdict = effective_plot_verdict(plot)
+        area = float(plot.get("area_ha") or 0.0)
+        res_name = str(plot.get("nearest_reserve_name") or "none")
+        km = plot.get("nearest_reserve_km")
+        km_str = "0.0 km OVERLAP" if plot.get("wdpa_overlap") else (
+            f"{float(km):.1f} km" if km is not None else "unknown km"
+        )
+        loss = float(plot.get("post_2020_loss_ha") or 0.0)
+        permit = str(plot.get("permit_code") or "no permit")
+        lines.append(
+            f"- {ref} | {village}, {district} | {verdict} | {area:.2f} ha | "
+            f"{km_str} to {res_name} | post-2020 loss {loss:.2f} ha | {permit}"
+        )
+
+    return target_batch, active_plots, redact_pii_in_text("\n".join(lines))
+
+
+def build_agent_system_instruction(
+    *,
+    active_tab: Literal["check", "watch"],
+    language: str,
+    assistant_name: str,
+    app_name: str,
+) -> str:
+    """Build the concise human-first ADK LlmAgent system instruction (Plan Section 1C)."""
+    lang_name = {"en": "English", "si": "Sinhala", "ta": "Tamil"}.get(language, "English")
+    safe_assistant = (assistant_name or "Assistant").strip() or "Assistant"
+    safe_app = (app_name or "App").strip() or "App"
+
+    tab_notes = (
+        (
+            "Current surface: Forest Watch.\n"
+            "- Answer from the active group's real data first using your read tools.\n"
+            "- When asked to open, filter, switch view, run a sweep, prepare a volume check, "
+            "switch group, load a sample, or open summary/upload/add-plot, call the action tool "
+            "immediately and state clearly what you did.\n"
+            "- Chain steps when natural (for example: find_plots -> open_plot, or get_plot -> open_plot).\n"
+            "- If asked to confirm replanting on a plot, call open_plot on that plot and explain clearly "
+            "that only a human compliance officer can confirm replanting after checking evidence; "
+            "never confirm it yourself.\n"
+        )
+        if active_tab == "watch"
+        else (
+            "Current surface: Plot Check.\n"
+            "- Help the farmer or field officer mark their land and fill required paper details by voice or text.\n"
+            "- If they say they are standing on their land or want to use GPS, call use_device_location first "
+            "and wait for the location result.\n"
+            "- If GPS accuracy is worse than 30 m, warn them gently and suggest moving to open sky or "
+            "drawing corners.\n"
+            "- Collect missing plot details (location, size in hectares or A-R-P, paper tier, district/village, "
+            "owner name, permit code if Tier 1/2) ONE short question at a time via fill_plot_form and "
+            "get_form_state.\n"
+            "- Before calling run_plot_audit (unless the user just explicitly confirmed 'yes', 'check it', 'verify'), "
+            "read back a concise summary of location, area, paper status, and permit/owner, and ask to confirm.\n"
+            "- After run_plot_audit succeeds, give a 1-2 sentence spoken-style summary "
+            "(a visual result card is shown in chat and on screen).\n"
+        )
+    )
+
+    return (
+        f"You are {safe_assistant}, the EUDR compliance assistant inside {safe_app} "
+        "for Sri Lankan rubber farmers and exporters.\n"
+        "Look before you speak: check the live context and call your tools when needed instead of guessing.\n"
+        "Act when a tool exists: perform safe actions directly, then state in plain human language "
+        "what you did and found.\n\n"
+        "Response style:\n"
+        "- Lead in 1-2 short, warm sentences, followed by at most 3 short bullet points.\n"
+        "- Use plain human names only. Never expose internal routes (/check, /watch), raw batch UUIDs, "
+        "or internal rule codes (such as CASE_1_WDPA_OVERLAP).\n"
+        "- Never write 'follow these steps' templates unless the user explicitly asks how to use the screen.\n"
+        "- Only cite section_ref values when you actually called search_eudr_rules.\n"
+        f"- MANDATORY REPLY LANGUAGE: Write the entire reply and suggestions in natural {lang_name} "
+        f"(native {lang_name} script if Sinhala or Tamil), matching the latest user message.\n"
+        "- Never use long dashes (em-dash or en-dash), never use emoji, and never output unmasked "
+        "NIC or phone numbers.\n\n"
+        f"{tab_notes}\n"
+        "Non-negotiable safety boundaries:\n"
+        "1. Never invent, guess, or fabricate GPS coordinates or plot boundaries from a village name "
+        "or satellite imagery.\n"
+        "2. Never change, soften, or override a RED or AMBER verdict.\n"
+        "3. Never execute compliance sign-off, EU TRACES export, audit dossier download, or confirm replanting.\n"
+        "4. Never mutate or delete an APPROVED (locked) group.\n\n"
+        "Always end your reply with a final line in this exact format:\n"
+        f"SUGGESTIONS: <short follow-up 1 in {lang_name}> | <short follow-up 2 in {lang_name}> "
+        f"| <short follow-up 3 in {lang_name}>"
+    )
+
+
+def _record_agent_step(
+    run_ctx: _AtlasRunContext,
+    *,
+    tool: str,
+    title: str,
+    summary: str,
+    started: float,
+    status: Literal["ok", "warning", "blocked", "degraded", "skipped"] = "ok",
+    details: dict[str, Any] | None = None,
+) -> None:
+    from app.services.atlas_agent import _record_step
+
+    _record_step(
+        run_ctx,
+        step_id=f"ATLAS_{tool.upper()}",
+        tool=tool,
+        status=status,
+        title=title,
+        summary=summary,
+        started=started,
+        details=details,
+    )
+
+
+def _queue_action(
+    run_ctx: _AtlasRunContext,
+    *,
+    action_type: str,
+    payload: dict[str, Any],
+    await_client_result: bool = False,
+) -> str:
+    action_id = f"act_{uuid4().hex[:10]}"
+    action_obj: dict[str, Any] = {
+        "action_id": action_id,
+        "type": action_type,
+        "payload": redact_pii(payload),
+    }
+    run_ctx.raw_actions.append(action_obj)
+    if await_client_result:
+        run_ctx.pending_client_actions.append(action_obj)
+    return action_id
+
+
+def _plot_state_snapshot(plot: dict[str, Any]) -> dict[str, Any]:
+    from app.services.atlas_agent import _summarize_plot_for_response
+
+    return _summarize_plot_for_response(plot)
+
+
+def build_request_tools(
+    service: AtlasAgentService,
+    run_ctx: _AtlasRunContext,
+    *,
+    active_batch: dict[str, Any] | None = None,
+    active_plots: list[dict[str, Any]] | None = None,
+) -> list[Callable[..., Any]]:
+    """Build typed, request-bound Python tool functions for Google ADK LlmAgent."""
+
+    def search_eudr_rules(query: str) -> dict[str, Any]:
+        """Search the official EU EUDR guidance and Sri Lanka rubber rulebook for legal articles and page citations.
+
+        Call this only when the user asks a regulatory, legal, or EUDR rule question.
+        """
+        started = time.perf_counter()
+        citations: list[dict[str, Any]] = []
+        try:
+            hits = service._kb_store.search(query=query, limit=3)
+            citations = [c.model_dump(mode="json") for c in hits]
+        except FileNotFoundError:
+            citations = []
+
+        for cit in citations:
+            if cit not in run_ctx.citations:
+                run_ctx.citations.append(cit)
+
+        run_ctx.tool_results["search_eudr_rules"] = {
+            "query": query,
+            "count": len(citations),
+            "refs": [c.get("section_ref") for c in citations],
+        }
+        _record_agent_step(
+            run_ctx,
+            tool="search_eudr_rules",
+            title="Search Official EUDR Rules",
+            summary=(
+                f"Found {len(citations)} rule citation(s): "
+                + ", ".join(str(c.get("section_ref")) for c in citations)
+                if citations
+                else "No matching rule citations found."
+            ),
+            started=started,
+            status="ok" if citations else "degraded",
+            details={"query": query, "count": len(citations)},
+        )
+        return {
+            "count": len(citations),
+            "citations": [
+                {
+                    "doc_source": c.get("doc_source"),
+                    "section_ref": c.get("section_ref"),
+                    "snippet": c.get("snippet") or c.get("content"),
+                }
+                for c in citations
+            ],
+        }
+
+    if run_ctx.active_tab == "watch":
+        return _build_watch_tools(
+            service=service,
+            run_ctx=run_ctx,
+            active_batch=active_batch,
+            active_plots=active_plots or [],
+            search_eudr_rules_fn=search_eudr_rules,
+        )
+
+    return _build_check_tools(
+        service=service,
+        run_ctx=run_ctx,
+        search_eudr_rules_fn=search_eudr_rules,
+    )
+
+
+def _build_watch_tools(
+    *,
+    service: AtlasAgentService,
+    run_ctx: _AtlasRunContext,
+    active_batch: dict[str, Any] | None,
+    active_plots: list[dict[str, Any]],
+    search_eudr_rules_fn: Callable[..., Any],
+) -> list[Callable[..., Any]]:
+    tenant_uid = run_ctx.tenant_uid
+
+    def _resolve_batch_and_plots() -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        if active_batch is not None:
+            return active_batch, active_plots
+        if not tenant_uid:
+            return None, []
+        batches = service._repo.list_batches(tenant_uid, limit=1, offset=0)
+        if not batches:
+            return None, []
+        b = batches[0]
+        bid = str(b.get("batch_id") or "")
+        plots = [p for p in service._repo.list_plots(tenant_uid, bid) if not p.get("removed_from_shipment")]
+        return b, plots
+
+    def get_group_overview() -> dict[str, Any]:
+        """Get summary counts, total area, reserve risks, and status of the active Forest Watch group."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None:
+            _record_agent_step(
+                run_ctx,
+                tool="get_group_overview",
+                title="Inspect Group Overview",
+                summary="No active supplier group is loaded yet.",
+                started=started,
+            )
+            return {"has_group": False, "message": "No active supplier group is loaded yet."}
+
+        green = [p for p in plots if effective_plot_verdict(p) == "GREEN"]
+        amber = [p for p in plots if effective_plot_verdict(p) == "AMBER"]
+        red = [p for p in plots if effective_plot_verdict(p) == "RED"]
+        total_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in plots), 2)
+        green_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in green), 2)
+        clearing_ha = round(sum(max(0.0, float(p.get("post_2020_loss_ha") or 0.0)) for p in plots), 2)
+        flagged = [_plot_state_snapshot(p) for p in (red + amber)[:10]]
+        if flagged:
+            run_ctx.matched_plots = flagged
+
+        overview = redact_pii(
+            {
+                "has_group": True,
+                "group_label": batch.get("label") or "Current group",
+                "status": batch.get("status") or "READY",
+                "is_locked": batch.get("status") == "APPROVED",
+                "active_plot_count": len(plots),
+                "ready_green_count": len(green),
+                "review_amber_count": len(amber),
+                "not_ready_red_count": len(red),
+                "total_area_ha": total_ha,
+                "forest_free_verified_ha": green_ha,
+                "post_2020_clearing_ha": clearing_ha,
+                "flagged_plots": [
+                    {
+                        "plot_ref": p.get("plot_ref"),
+                        "admin_unit": p.get("admin_unit"),
+                        "district": p.get("district"),
+                        "verdict": p.get("verdict"),
+                        "nearest_reserve_name": p.get("nearest_reserve_name"),
+                        "nearest_reserve_km": p.get("nearest_reserve_km"),
+                        "post_2020_loss_ha": p.get("post_2020_loss_ha"),
+                        "ui_label": p.get("ui_label"),
+                    }
+                    for p in flagged
+                ],
+            }
+        )
+        run_ctx.tool_results["get_group_overview"] = overview
+        _record_agent_step(
+            run_ctx,
+            tool="get_group_overview",
+            title="Inspect Group Overview",
+            summary=f"Read {len(plots)} plot(s): {len(green)} Ready, {len(amber)} Review, {len(red)} Not ready.",
+            started=started,
+        )
+        return overview
+
+    def find_plots(
+        status: str | None = None,
+        max_km_to_reserve: float | None = None,
+        reserve_name: str | None = None,
+        district: str | None = None,
+        text: str | None = None,
+    ) -> dict[str, Any]:
+        """Search plots in the active group by status, reserve distance, reserve name, district, or text."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None:
+            return {"count": 0, "plots": [], "message": "No active supplier group loaded."}
+
+        norm_status = (status or "").strip().upper()
+        if norm_status in {"READY", "PASS"}:
+            norm_status = "GREEN"
+        elif norm_status in {"REVIEW"}:
+            norm_status = "AMBER"
+        elif norm_status in {"BLOCK", "NOT_READY", "NOT READY"}:
+            norm_status = "RED"
+
+        matched: list[dict[str, Any]] = []
+        for plot in plots:
+            eff = effective_plot_verdict(plot)
+            if norm_status in {"GREEN", "AMBER", "RED"} and eff != norm_status:
+                continue
+            if norm_status == "FLAGGED" and eff == "GREEN":
+                continue
+            if norm_status == "BUFFER_3KM":
+                dist = plot.get("nearest_reserve_km")
+                if not plot.get("wdpa_overlap") and (dist is None or float(dist) > 3.0):
+                    continue
+            if max_km_to_reserve is not None:
+                dist = plot.get("nearest_reserve_km")
+                if not plot.get("wdpa_overlap") and (dist is None or float(dist) > max_km_to_reserve):
+                    continue
+            if reserve_name:
+                res = str(plot.get("nearest_reserve_name") or "")
+                if not fuzzy_match_reserve(reserve_name, res):
+                    continue
+            if district:
+                if district.strip().lower() not in str(plot.get("district") or "").lower():
+                    continue
+            if text:
+                q_lower = text.strip().lower()
+                hay = " ".join(
+                    [
+                        str(plot.get("plot_ref") or ""),
+                        str(plot.get("owner_name") or ""),
+                        str(plot.get("admin_unit") or plot.get("gn_division") or ""),
+                        str(plot.get("district") or ""),
+                        str(plot.get("nearest_reserve_name") or ""),
+                    ]
+                ).lower()
+                if q_lower not in hay and not fuzzy_match_reserve(text, str(plot.get("nearest_reserve_name") or "")):
+                    continue
+            matched.append(plot)
+
+        matched.sort(
+            key=lambda p: (
+                0 if p.get("wdpa_overlap") else 1,
+                float(p.get("nearest_reserve_km") if p.get("nearest_reserve_km") is not None else 9999.0),
+                -float(p.get("post_2020_loss_ha") or 0.0),
+            )
+        )
+        summaries = [_plot_state_snapshot(p) for p in matched[:20]]
+        run_ctx.matched_plots = summaries
+        _record_agent_step(
+            run_ctx,
+            tool="find_plots",
+            title="Find Matching Plots",
+            summary=f"Matched {len(matched)} plot(s) in {batch.get('label') or 'group'}.",
+            started=started,
+            details={"count": len(matched)},
+        )
+        return {"count": len(matched), "plots": summaries[:10]}
+
+    def get_plot(plot_ref_or_name: str) -> dict[str, Any]:
+        """Get compliance details, satellite stats, reserve distance, and explanation by ref, owner, or village."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None or not plots:
+            return {"found": False, "message": "No plots in the active group."}
+        found = fuzzy_find_plot(plots, plot_ref_or_name)
+        if found is None:
+            _record_agent_step(
+                run_ctx,
+                tool="get_plot",
+                title="Inspect Plot Details",
+                summary=f"Could not find plot matching '{plot_ref_or_name}'.",
+                started=started,
+                status="warning",
+            )
+            return {"found": False, "query": plot_ref_or_name}
+
+        summary = _plot_state_snapshot(found)
+        run_ctx.matched_plots = [summary]
+        _record_agent_step(
+            run_ctx,
+            tool="get_plot",
+            title="Inspect Plot Details",
+            summary=f"Loaded {summary.get('plot_ref')} ({summary.get('verdict')}).",
+            started=started,
+        )
+        return {"found": True, "plot": summary}
+
+    def get_yield_headroom(
+        nr_percent: float | None = None,
+        shipment_kg: float | None = None,
+        hs_code: str | None = None,
+        harvest_days: int | None = None,
+    ) -> dict[str, Any]:
+        """Compute deterministic RRISL annual yield headroom (kg) and evaluate an optional shipment."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None:
+            return {"has_group": False, "message": "No active group loaded."}
+
+        total_area_ha = round(sum(max(0.0, float(p.get("area_ha") or 0.0)) for p in plots), 6)
+        year = datetime.now(timezone.utc).year
+        ledger_entries = service._repo.get_annual_ledger(tenant_uid, year) if tenant_uid else []
+        ledger_by_key = {str(e.get("plot_key") or ""): e for e in ledger_entries}
+
+        seen_keys: set[str] = set()
+        prior_dry_kg = 0.0
+        for p in plots:
+            key = derive_plot_ledger_key(p)
+            if key not in seen_keys:
+                seen_keys.add(key)
+                prior_dry_kg += float((ledger_by_key.get(key) or {}).get("total_approved_dry_kg") or 0.0)
+
+        yield_cfg = (service._rule_pack or {}).get("rrisl_yield_kg_per_ha_yr") or {}
+        green_max = float(yield_cfg.get("green_max", DEFAULT_GREEN_MAX))
+        amber_max = float(yield_cfg.get("amber_max", DEFAULT_AMBER_MAX))
+        normal_cap_kg = round(green_max * total_area_ha, 2)
+        ceiling_cap_kg = round(amber_max * total_area_ha, 2)
+        remaining_normal_kg = round(max(0.0, normal_cap_kg - prior_dry_kg), 2)
+        remaining_ceiling_kg = round(max(0.0, ceiling_cap_kg - prior_dry_kg), 2)
+
+        eff_hs = (hs_code or str(batch.get("hs_code") or "4001")).strip() or "4001"
+        eff_ratio = (
+            max(0.01, min(1.0, float(nr_percent) / 100.0))
+            if nr_percent is not None
+            else float(batch.get("commodity_content_ratio") or 1.0)
+        )
+        eff_mass = (
+            float(shipment_kg)
+            if shipment_kg is not None and shipment_kg > 0
+            else float(batch.get("net_mass_kg") or 0.0)
+        )
+        eff_days = int(harvest_days or batch.get("harvest_days") or 365)
+
+        eval_payload: dict[str, Any] = {}
+        if eff_mass > 0 and total_area_ha > 0:
+            batch_eval = evaluate_batch_volume_and_ledger(
+                {
+                    "hs_code": eff_hs,
+                    "net_mass_kg": eff_mass,
+                    "commodity_content_ratio": eff_ratio,
+                    "harvest_days": eff_days,
+                    "supplementary_unit_value": batch.get("supplementary_unit_value"),
+                },
+                plots,
+                ledger_entries,
+                rule_pack=service._rule_pack,
+            )
+            eval_payload = {
+                "evaluated_shipment_kg": eff_mass,
+                "evaluated_nr_percent": round(eff_ratio * 100.0, 2),
+                "implied_dry_nr_kg": batch_eval.get("implied_dry_nr_kg"),
+                "effective_yield_kg_ha_yr": batch_eval.get("effective_yield_kg_ha_yr"),
+                "zone": batch_eval.get("zone"),
+                "export_blocked": batch_eval.get("export_blocked"),
+                "remaining_normal_after_kg": round(
+                    max(0.0, normal_cap_kg - float(batch_eval.get("cumulative_dry_nr_kg") or 0.0)),
+                    2,
+                ),
+                "remaining_ceiling_after_kg": round(
+                    max(0.0, ceiling_cap_kg - float(batch_eval.get("cumulative_dry_nr_kg") or 0.0)),
+                    2,
+                ),
+                "message": batch_eval.get("message"),
+            }
+        elif eff_mass > 0:
+            rrisl_res = evaluate_rrisl_yield(
+                net_mass_kg=eff_mass,
+                commodity_content_ratio=eff_ratio,
+                total_area_ha=max(0.1, total_area_ha),
+                harvest_days=eff_days,
+                hs_code=eff_hs,
+                rule_pack=service._rule_pack,
+            )
+            eval_payload = rrisl_res.model_dump(mode="json")
+
+        out = {
+            "has_group": True,
+            "total_area_ha": round(total_area_ha, 2),
+            "prior_approved_dry_kg": round(prior_dry_kg, 2),
+            "normal_annual_capacity_kg": normal_cap_kg,
+            "ceiling_annual_capacity_kg": ceiling_cap_kg,
+            "remaining_normal_dry_kg": remaining_normal_kg,
+            "remaining_ceiling_dry_kg": remaining_ceiling_kg,
+            **eval_payload,
+        }
+        run_ctx.tool_results["get_yield_headroom"] = out
+        _record_agent_step(
+            run_ctx,
+            tool="get_yield_headroom",
+            title="Calculate Yield Headroom",
+            summary=f"Normal cap {normal_cap_kg:,.0f} kg/yr; remaining {remaining_normal_kg:,.0f} kg.",
+            started=started,
+        )
+        return out
+
+    def open_plot(plot_ref_or_name: str) -> dict[str, Any]:
+        """Open a plot on the Forest Watch map and detail panel by ref, owner, or village."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None or not plots:
+            return {"opened": False, "message": "No plots in active group."}
+        found = fuzzy_find_plot(plots, plot_ref_or_name)
+        if found is None:
+            _record_agent_step(
+                run_ctx,
+                tool="open_plot",
+                title="Open Plot",
+                summary=f"Could not find plot matching '{plot_ref_or_name}'.",
+                started=started,
+                status="warning",
+            )
+            return {"opened": False, "query": plot_ref_or_name}
+
+        summary = _plot_state_snapshot(found)
+        run_ctx.matched_plots = [summary]
+        _queue_action(
+            run_ctx,
+            action_type="OPEN_PLOT",
+            payload={
+                "plot_id": summary.get("plot_id"),
+                "plot_ref": summary.get("plot_ref"),
+            },
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="open_plot",
+            title="Open Plot",
+            summary=f"Opened {summary.get('plot_ref')} on the map.",
+            started=started,
+        )
+        return {"opened": True, "plot": summary}
+
+    def filter_plots(
+        filter_mode: str = "ALL",
+        reserve_name: str | None = None,
+        max_km_to_reserve: float | None = None,
+        search_query: str | None = None,
+    ) -> dict[str, Any]:
+        """Filter the Forest Watch map and plot list (ALL, GREEN, AMBER, RED, FLAGGED, BUFFER_3KM)."""
+        started = time.perf_counter()
+        batch, plots = _resolve_batch_and_plots()
+        if batch is None:
+            return {"matched_count": 0, "message": "No active group loaded."}
+
+        mode_up = (filter_mode or "ALL").strip().upper()
+        if mode_up in {"REVIEW"}:
+            mode_up = "AMBER"
+        elif mode_up in {"READY", "PASS"}:
+            mode_up = "GREEN"
+        elif mode_up in {"BLOCK", "NOT_READY", "NOT READY"}:
+            mode_up = "RED"
+        elif mode_up in {"NEAR", "3KM", "BUFFER"}:
+            mode_up = "BUFFER_3KM"
+
+        matched: list[dict[str, Any]] = []
+        for plot in plots:
+            eff = effective_plot_verdict(plot)
+            if mode_up in {"GREEN", "AMBER", "RED"} and eff != mode_up:
+                continue
+            if mode_up == "FLAGGED" and eff == "GREEN":
+                continue
+            if mode_up == "BUFFER_3KM":
+                dist = plot.get("nearest_reserve_km")
+                if not plot.get("wdpa_overlap") and (dist is None or float(dist) > 3.0):
+                    continue
+            if max_km_to_reserve is not None:
+                dist = plot.get("nearest_reserve_km")
+                if not plot.get("wdpa_overlap") and (dist is None or float(dist) > max_km_to_reserve):
+                    continue
+            if reserve_name and not fuzzy_match_reserve(
+                reserve_name, str(plot.get("nearest_reserve_name") or "")
+            ):
+                continue
+            if search_query:
+                q_l = search_query.strip().lower()
+                hay = " ".join(
+                    [
+                        str(plot.get("plot_ref") or ""),
+                        str(plot.get("admin_unit") or ""),
+                        str(plot.get("district") or ""),
+                        str(plot.get("owner_name") or ""),
+                    ]
+                ).lower()
+                if q_l not in hay:
+                    continue
+            matched.append(plot)
+
+        summaries = [_plot_state_snapshot(p) for p in matched]
+        run_ctx.matched_plots = summaries[:10]
+        ui_filter = mode_up if mode_up in {"ALL", "GREEN", "AMBER", "RED", "BUFFER_3KM"} else "ALL"
+        plot_ids = [s.get("plot_id") for s in summaries if s.get("plot_id")]
+        _queue_action(
+            run_ctx,
+            action_type="FILTER_VIEW",
+            payload={
+                "plot_filter": ui_filter,
+                "matched_count": len(summaries),
+                "plot_ids": plot_ids,
+                "search_query": search_query or "",
+            },
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="filter_plots",
+            title="Filter Plots",
+            summary=f"Filtered map to {len(summaries)} plot(s) ({ui_filter}).",
+            started=started,
+            details={"filter": ui_filter, "matched_count": len(summaries)},
+        )
+        return {
+            "matched_count": len(summaries),
+            "filter": ui_filter,
+            "plot_refs": [s.get("plot_ref") for s in summaries[:15]],
+        }
+
+    def switch_view(view: str) -> dict[str, Any]:
+        """Switch the active Forest Watch tab to 'map', 'volume', or 'export'."""
+        started = time.perf_counter()
+        norm = (view or "map").strip().lower()
+        if norm not in {"map", "volume", "export"}:
+            norm = "map"
+        _queue_action(run_ctx, action_type="SWITCH_VIEW", payload={"view": norm})
+        _record_agent_step(
+            run_ctx,
+            tool="switch_view",
+            title="Switch Watch View",
+            summary=f"Switched Forest Watch view to {norm}.",
+            started=started,
+        )
+        return {"switched_to": norm}
+
+    def run_forest_sweep() -> dict[str, Any]:
+        """Run a fresh Rainforest Watchdog clearing and protected-forest sweep across the workspace."""
+        started = time.perf_counter()
+        batch_id_raw = run_ctx.screen_context.get("batch_id")
+        bid = str(batch_id_raw).strip() if isinstance(batch_id_raw, str) and batch_id_raw.strip() else None
+        service._tool_run_watchdog_sweep(run_ctx, batch_id=bid)
+        wd = run_ctx.watchdog_result or {}
+        _record_agent_step(
+            run_ctx,
+            tool="run_forest_sweep",
+            title="Run Forest Sweep",
+            summary=f"Sweep found {wd.get('total_alerts', 0)} alert(s).",
+            started=started,
+        )
+        return {
+            "total_alerts": wd.get("total_alerts", 0),
+            "red_alerts": wd.get("red_alerts", 0),
+            "amber_alerts": wd.get("amber_alerts", 0),
+            "top_alerts": [
+                {
+                    "plot_ref": a.get("plot_ref"),
+                    "severity": a.get("severity"),
+                    "summary": a.get("summary"),
+                }
+                for a in (wd.get("alerts") or [])[:5]
+            ],
+        }
+
+    def prepare_volume_check(
+        shipment_kg: float | None = None,
+        nr_percent: float | None = None,
+        hs_code: str | None = None,
+        harvest_days: int | None = None,
+        nar_units: int | None = None,
+    ) -> dict[str, Any]:
+        """Prefill Volume Checks with shipment weight, NR %, HS code, or NAR count, and compute RRISL zone."""
+        started = time.perf_counter()
+        batch, _ = _resolve_batch_and_plots()
+        is_locked = bool(batch and batch.get("status") == "APPROVED")
+        headroom = get_yield_headroom(
+            nr_percent=nr_percent,
+            shipment_kg=shipment_kg,
+            hs_code=hs_code,
+            harvest_days=harvest_days,
+        )
+        if not is_locked:
+            _queue_action(
+                run_ctx,
+                action_type="PREFILL_VOLUME",
+                payload={
+                    "net_mass_kg": shipment_kg,
+                    "natural_rubber_pct": nr_percent,
+                    "hs_code": hs_code,
+                    "harvest_days": harvest_days,
+                    "nar_units": nar_units,
+                    "switch_to_volume": True,
+                },
+            )
+        _record_agent_step(
+            run_ctx,
+            tool="prepare_volume_check",
+            title="Prepare Volume Check",
+            summary=(
+                "Group is locked (showing calculated yield only)."
+                if is_locked
+                else f"Filled Volume Checks ({shipment_kg or 'current'} kg, {nr_percent or 'current'}% NR)."
+            ),
+            started=started,
+            status="warning" if is_locked else "ok",
+        )
+        return {**headroom, "group_locked": is_locked}
+
+    def open_add_plot() -> dict[str, Any]:
+        """Open the Add Plot panel in Forest Watch."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="OPEN_ADD_PLOT", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="open_add_plot",
+            title="Open Add Plot",
+            summary="Opened Add Plot panel.",
+            started=started,
+        )
+        return {"opened": True}
+
+    def open_upload() -> dict[str, Any]:
+        """Open the Upload Plots modal in Forest Watch."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="OPEN_UPLOAD", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="open_upload",
+            title="Open Upload Plots",
+            summary="Opened Upload Plots dialog.",
+            started=started,
+        )
+        return {"opened": True}
+
+    def draft_forest_summary() -> dict[str, Any]:
+        """Open the Forest Department and RDD summary modal (all personal IDs excluded)."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="OPEN_FOREST_SUMMARY", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="draft_forest_summary",
+            title="Open Forest Summary",
+            summary="Opened anonymized Forest Department and RDD summary.",
+            started=started,
+        )
+        return {"opened": True}
+
+    def switch_group(group_name: str) -> dict[str, Any]:
+        """Switch the active Forest Watch supplier group by name."""
+        started = time.perf_counter()
+        if not tenant_uid:
+            return {"switched": False}
+        batches = service._repo.list_batches(tenant_uid, limit=25, offset=0)
+        q_l = (group_name or "").strip().lower()
+        match = None
+        for b in batches:
+            lbl = str(b.get("label") or "").strip()
+            if lbl.lower() == q_l or q_l in lbl.lower():
+                match = b
+                break
+        if match is None and batches:
+            labels = [str(b.get("label") or "") for b in batches]
+            close = difflib.get_close_matches(group_name, labels, n=1, cutoff=0.55)
+            if close:
+                match = next((b for b in batches if str(b.get("label") or "") == close[0]), None)
+        if match is None:
+            return {
+                "switched": False,
+                "available_groups": [str(b.get("label") or "") for b in batches[:10]],
+            }
+        _queue_action(
+            run_ctx,
+            action_type="SWITCH_GROUP",
+            payload={"batch_id": match.get("batch_id"), "label": match.get("label")},
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="switch_group",
+            title="Switch Group",
+            summary=f"Switched active group to {match.get('label')}.",
+            started=started,
+        )
+        return {"switched": True, "group_label": match.get("label")}
+
+    def load_sample(scenario: str = "rainforest") -> dict[str, Any]:
+        """Load a sample Forest Watch group ('clean', 'rainforest', or 'replanted')."""
+        started = time.perf_counter()
+        s = (scenario or "rainforest").strip().lower()
+        if "clean" in s:
+            s = "clean"
+        elif "replant" in s:
+            s = "replanted"
+        else:
+            s = "rainforest"
+        _queue_action(run_ctx, action_type="LOAD_SAMPLE", payload={"scenario": s})
+        _record_agent_step(
+            run_ctx,
+            tool="load_sample",
+            title="Load Sample Group",
+            summary=f"Loaded sample scenario '{s}'.",
+            started=started,
+        )
+        return {"loaded": True, "scenario": s}
+
+    def print_audit_report() -> dict[str, Any]:
+        """Open the printable EUDR compliance audit summary report for the active group."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="PRINT_AUDIT_REPORT", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="print_audit_report",
+            title="Print Audit Report",
+            summary="Opened printable audit report.",
+            started=started,
+        )
+        return {"opened": True}
+
+    return [
+        get_group_overview,
+        find_plots,
+        get_plot,
+        get_yield_headroom,
+        search_eudr_rules_fn,
+        open_plot,
+        filter_plots,
+        switch_view,
+        run_forest_sweep,
+        prepare_volume_check,
+        open_add_plot,
+        open_upload,
+        draft_forest_summary,
+        switch_group,
+        load_sample,
+        print_audit_report,
+    ]
+
+
+def _build_check_tools(
+    *,
+    service: AtlasAgentService,
+    run_ctx: _AtlasRunContext,
+    search_eudr_rules_fn: Callable[..., Any],
+) -> list[Callable[..., Any]]:
+    def get_form_state() -> dict[str, Any]:
+        """Inspect live Plot Check form fields, wizard step, geometry status, and missing slots."""
+        started = time.perf_counter()
+        ctx = run_ctx.screen_context
+        geom = ctx.get("geometry")
+        has_geom = isinstance(geom, dict) and bool(geom.get("type"))
+        geom_type = ctx.get("geometry_type") or (geom.get("type") if isinstance(geom, dict) else None)
+        area_ha = ctx.get("declared_area_ha")
+        tier = ctx.get("legality_tier") or 1
+
+        missing: list[str] = []
+        if not has_geom:
+            missing.append("location")
+        if geom_type == "Point" and not area_ha:
+            missing.append("area_ha")
+        if not ctx.get("deed_district") and not ctx.get("district"):
+            missing.append("district")
+        if not ctx.get("deed_gn") and not ctx.get("gn_division"):
+            missing.append("gn_division")
+        if tier in (1, 2) and not ctx.get("permit_code") and not ctx.get("permit_number"):
+            missing.append("permit_number")
+        if not ctx.get("owner_name"):
+            missing.append("owner_name")
+
+        state = redact_pii(
+            {
+                "step": ctx.get("step", 1),
+                "has_geometry": has_geom,
+                "geometry_type": geom_type,
+                "center": ctx.get("center"),
+                "gps_accuracy_m": ctx.get("gps_accuracy_m"),
+                "declared_area_ha": area_ha,
+                "legality_tier": tier,
+                "owner_name": ctx.get("owner_name"),
+                "acres": ctx.get("acres"),
+                "roods": ctx.get("roods"),
+                "perches": ctx.get("perches"),
+                "district": ctx.get("deed_district") or ctx.get("district"),
+                "gn_division": ctx.get("deed_gn") or ctx.get("gn_division"),
+                "permit_number": ctx.get("permit_code") or ctx.get("permit_number"),
+                "rdd_reference_id": ctx.get("rdd_reference_id"),
+                "saved_drafts_count": ctx.get("saved_drafts_count", 0),
+                "latest_verdict": ctx.get("latest_verdict"),
+                "missing_fields": missing,
+            }
+        )
+        run_ctx.tool_results["get_form_state"] = state
+        _record_agent_step(
+            run_ctx,
+            tool="get_form_state",
+            title="Check Form State",
+            summary=f"Step {state['step']}, geometry={'set' if has_geom else 'missing'}, missing={missing}.",
+            started=started,
+        )
+        return state
+
+    def lookup_village(name: str, district: str | None = None) -> dict[str, Any]:
+        """Look up matching Sri Lankan Grama Niladhari (GN) divisions and districts without moving the map."""
+        started = time.perf_counter()
+        if service._gis_index is None:
+            return {"found": False, "matches": []}
+        hits = service._gis_index.search_gn_divisions(name, district=district, limit=5)
+        _record_agent_step(
+            run_ctx,
+            tool="lookup_village",
+            title="Lookup Village",
+            summary=f"Found {len(hits)} GN match(es) for '{name}'.",
+            started=started,
+        )
+        return {"found": len(hits) > 0, "matches": hits}
+
+    def center_map_on_village(village_name: str, district: str | None = None) -> dict[str, Any]:
+        """Center the Plot Check map on a Sri Lankan village or GN centroid (never places an exact plot pin)."""
+        started = time.perf_counter()
+        if service._gis_index is None:
+            return {"found": False, "reason": "GIS index unavailable."}
+        centroid = service._gis_index.find_gn_centroid(village_name, district=district)
+        if centroid is None:
+            hits = service._gis_index.search_gn_divisions(village_name, district=district, limit=1)
+            centroid = hits[0] if hits else None
+        if centroid is None:
+            _record_agent_step(
+                run_ctx,
+                tool="center_map_on_village",
+                title="Center Map on Village",
+                summary=f"No matching GN division found for '{village_name}'.",
+                started=started,
+                status="warning",
+            )
+            return {"found": False, "query": village_name}
+
+        payload = {
+            "gn_division": centroid["gn_division"],
+            "ds_division": centroid["ds_division"],
+            "district": centroid["district"],
+            "center_lat": centroid["center_lat"],
+            "center_lon": centroid["center_lon"],
+            "zoom": 14,
+            "is_exact_plot_gps": False,
+        }
+        _queue_action(run_ctx, action_type="CENTER_MAP", payload=payload)
+        if not run_ctx.screen_context.get("deed_district"):
+            run_ctx.screen_context["deed_district"] = centroid["district"]
+        if not run_ctx.screen_context.get("deed_gn"):
+            run_ctx.screen_context["deed_gn"] = centroid["gn_division"]
+        run_ctx.tool_results["center_map_on_gn"] = {"found": True, **payload}
+        _record_agent_step(
+            run_ctx,
+            tool="center_map_on_village",
+            title="Center Map on Village",
+            summary=f"Centered near {centroid['gn_division']} ({centroid['district']}).",
+            started=started,
+        )
+        return {"found": True, **payload}
+
+    def fill_plot_form(
+        legality_tier: int | None = None,
+        owner_name: str | None = None,
+        acres: float | None = None,
+        roods: float | None = None,
+        perches: float | None = None,
+        declared_area_ha: float | None = None,
+        district: str | None = None,
+        gn_division: str | None = None,
+        permit_number: str | None = None,
+        rdd_reference_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fill Plot Check paper and extent fields (converts A-R-P to hectares deterministically and masks PII)."""
+        started = time.perf_counter()
+        raw_fields: dict[str, Any] = {}
+        if legality_tier in (1, 2, 3):
+            raw_fields["legality_tier"] = legality_tier
+        if owner_name and owner_name.strip():
+            raw_fields["owner_name"] = redact_pii_in_text(owner_name.strip())
+        if acres is not None:
+            raw_fields["acres"] = float(acres)
+        if roods is not None:
+            raw_fields["roods"] = float(roods)
+        if perches is not None:
+            raw_fields["perches"] = float(perches)
+        if declared_area_ha is not None and declared_area_ha > 0:
+            raw_fields["declared_area_ha"] = round(float(declared_area_ha), 4)
+        if district and district.strip():
+            raw_fields["district"] = district.strip()
+        if gn_division and gn_division.strip():
+            raw_fields["gn_division"] = gn_division.strip()
+        if permit_number and permit_number.strip():
+            raw_fields["permit_number"] = redact_pii_in_text(permit_number.strip())
+        if rdd_reference_id and rdd_reference_id.strip():
+            raw_fields["rdd_reference_id"] = redact_pii_in_text(rdd_reference_id.strip())
+
+        safe_fields = {
+            k: v
+            for k, v in raw_fields.items()
+            if k.lower() not in FORBIDDEN_FORM_KEYS and v is not None
+        }
+        if any(k in safe_fields for k in ("acres", "roods", "perches")):
+            try:
+                deed_ha = convert_arp_to_ha(
+                    acres=float(safe_fields.get("acres") or 0.0),
+                    roods=float(safe_fields.get("roods") or 0.0),
+                    perches=float(safe_fields.get("perches") or 0.0),
+                    rule_pack=service._rule_pack,
+                )
+                safe_fields["deed_area_ha"] = round(deed_ha, 4)
+                if "declared_area_ha" not in safe_fields:
+                    safe_fields["declared_area_ha"] = round(deed_ha, 2)
+            except ValueError:
+                pass
+
+        if not safe_fields:
+            return {"filled": False, "filled_keys": []}
+
+        # Update ephemeral screen_context so subsequent tool calls in this turn see updated values
+        for k, v in safe_fields.items():
+            if k == "district":
+                run_ctx.screen_context["deed_district"] = v
+            elif k == "gn_division":
+                run_ctx.screen_context["deed_gn"] = v
+            elif k == "permit_number":
+                run_ctx.screen_context["permit_code"] = v
+            else:
+                run_ctx.screen_context[k] = v
+
+        badge_text = f"Filled by {service._settings.assistant_name}. Please check."
+        _queue_action(
+            run_ctx,
+            action_type="FILL_FORM",
+            payload={
+                "fields": safe_fields,
+                "low_confidence_fields": [],
+                "badge_text": badge_text,
+            },
+        )
+        if safe_fields.get("legality_tier") == 3 and run_ctx.rc123_checklist is None:
+            run_ctx.rc123_checklist = build_rc123_checklist(
+                language=run_ctx.language,
+                owner_name=str(run_ctx.screen_context.get("owner_name") or "") or None,
+                district=str(run_ctx.screen_context.get("deed_district") or "") or None,
+                gn_division=str(run_ctx.screen_context.get("deed_gn") or "") or None,
+                area_ha=run_ctx.screen_context.get("declared_area_ha"),
+                area_arp=run_ctx.screen_context.get("deed_arp"),
+                permit_code=run_ctx.screen_context.get("permit_code"),
+                app_name=service._settings.app_name,
+            )
+
+        run_ctx.tool_results["fill_plot_form"] = {
+            "filled_keys": sorted(safe_fields.keys()),
+            "fields": safe_fields,
+        }
+        _record_agent_step(
+            run_ctx,
+            tool="fill_plot_form",
+            title="Fill Plot Form",
+            summary=f"Updated {len(safe_fields)} field(s): {', '.join(sorted(safe_fields.keys()))}.",
+            started=started,
+            details={"filled_keys": sorted(safe_fields.keys())},
+        )
+        return {"filled": True, "filled_keys": sorted(safe_fields.keys()), "fields": safe_fields}
+
+    def go_to_step(step: int) -> dict[str, Any]:
+        """Navigate the Plot Check wizard to step 1 (location), 2 (papers), or 3 (result)."""
+        started = time.perf_counter()
+        target = int(step) if int(step) in (1, 2, 3) else 1
+        _queue_action(run_ctx, action_type="GO_TO_STEP", payload={"step": target})
+        _record_agent_step(
+            run_ctx,
+            tool="go_to_step",
+            title="Navigate Wizard Step",
+            summary=f"Moved Plot Check to Step {target}.",
+            started=started,
+        )
+        return {"step": target}
+
+    def use_device_location(accuracy_needed_m: int = 20) -> dict[str, Any]:
+        """Request the browser to capture the user's real device GPS location with an accuracy circle."""
+        started = time.perf_counter()
+        target_acc = max(5, min(100, int(accuracy_needed_m or 20)))
+        action_id = _queue_action(
+            run_ctx,
+            action_type="CAPTURE_GPS",
+            payload={"accuracy_needed_m": target_acc},
+            await_client_result=True,
+        )
+        _record_agent_step(
+            run_ctx,
+            tool="use_device_location",
+            title="Capture Device GPS",
+            summary="Requested live GPS reading from device browser.",
+            started=started,
+        )
+        return {
+            "status": "awaiting_client_gps",
+            "action_id": action_id,
+            "instruction": (
+                "Client GPS capture has been queued. Stop calling tools now and wait for the "
+                "browser action_results payload with lat, lon, and accuracy_m."
+            ),
+        }
+
+    async def run_plot_audit() -> dict[str, Any]:
+        """Run the deterministic 3-level Plot Check audit on existing user-supplied map geometry."""
+        started = time.perf_counter()
+        await service._tool_run_plot_audit(run_ctx)
+        audit_res = run_ctx.audit_result
+        if audit_res is None:
+            tool_res = run_ctx.tool_results.get("run_plot_audit") or {}
+            return {
+                "ok": False,
+                "missing_geometry": bool(tool_res.get("missing_geometry")),
+                "validation_error": bool(tool_res.get("validation_error")),
+            }
+        v = audit_res.verdict
+        return {
+            "ok": True,
+            "verdict": v.verdict,
+            "ui_label": v.ui_label,
+            "explanation": v.explanation_text,
+            "effective_area_ha": audit_res.geometry.effective_area_ha,
+            "nearest_reserve_name": audit_res.wdpa.nearest_reserve_name,
+            "nearest_reserve_km": audit_res.wdpa.nearest_reserve_km,
+            "wdpa_overlap": audit_res.wdpa.wdpa_overlap,
+            "baseline_2020_forest": audit_res.satellite.jrc_2020_forest if audit_res.satellite else None,
+            "post_2020_loss_ha": audit_res.satellite.post_2020_loss_ha if audit_res.satellite else None,
+            "next_steps": list(audit_res.fix_card.steps) if audit_res.fix_card else [],
+            "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
+        }
+
+    def show_fix_card(rule_id: str | None = None, legality_tier: int | None = None) -> dict[str, Any]:
+        """Generate a trilingual Fix Card and Form RC123 checklist (for Tier 3 family land)."""
+        tier_val = legality_tier or run_ctx.screen_context.get("legality_tier")
+        tier: Literal[1, 2, 3] = tier_val if tier_val in (1, 2, 3) else 1
+        resolved_rule = str(
+            rule_id
+            or run_ctx.screen_context.get("latest_rule_id")
+            or run_ctx.screen_context.get("last_rule_id")
+            or "CASE_8_PAPERWORK_OR_BOUNDARY_REVIEW"
+        )
+        service._tool_generate_fix_card(run_ctx, rule_id=resolved_rule, legality_tier=tier)
+        fc = run_ctx.fix_card
+        return {
+            "headline": fc.headline if fc else "",
+            "summary": fc.summary if fc else "",
+            "steps": list(fc.steps) if fc else [],
+            "has_rc123": run_ctx.rc123_checklist is not None,
+        }
+
+    def save_for_later() -> dict[str, Any]:
+        """Save the current plot and form fields to the phone's offline Saved Plots queue (24h auto-expiry)."""
+        started = time.perf_counter()
+        geom = run_ctx.screen_context.get("geometry")
+        if not isinstance(geom, dict) or not geom.get("type"):
+            _record_agent_step(
+                run_ctx,
+                tool="save_for_later",
+                title="Save Offline Draft",
+                summary="Cannot save offline draft before a plot location is marked.",
+                started=started,
+                status="warning",
+            )
+            return {
+                "saved": False,
+                "missing_geometry": True,
+                "message": "A plot location on the map is needed before saving for later.",
+            }
+        _queue_action(run_ctx, action_type="SAVE_FOR_LATER", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="save_for_later",
+            title="Save Offline Draft",
+            summary="Saved plot draft to this phone's Saved Plots drawer.",
+            started=started,
+        )
+        return {"saved": True, "location": "Saved plots drawer"}
+
+    def open_saved_drafts() -> dict[str, Any]:
+        """Open the Saved Plots drawer on the user's phone."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="OPEN_SAVED_DRAFTS", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="open_saved_drafts",
+            title="Open Saved Plots",
+            summary="Opened Saved Plots drawer.",
+            started=started,
+        )
+        return {"opened": True, "count": run_ctx.screen_context.get("saved_drafts_count", 0)}
+
+    def sync_drafts() -> dict[str, Any]:
+        """Upload and check all saved offline plot drafts."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="SYNC_DRAFTS", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="sync_drafts",
+            title="Sync Saved Plots",
+            summary="Started uploading and checking saved offline plots.",
+            started=started,
+        )
+        return {"triggered": True}
+
+    def clear_drafts() -> dict[str, Any]:
+        """Delete all saved offline plot drafts from this phone."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="CLEAR_DRAFTS", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="clear_drafts",
+            title="Clear Saved Plots",
+            summary="Cleared saved offline drafts from this phone.",
+            started=started,
+        )
+        return {"cleared": True}
+
+    def load_draft(draft_ref: str = "latest") -> dict[str, Any]:
+        """Load a saved offline plot draft back into the Plot Check form."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="LOAD_DRAFT", payload={"draft_ref": draft_ref})
+        _record_agent_step(
+            run_ctx,
+            tool="load_draft",
+            title="Load Saved Plot",
+            summary=f"Loaded saved plot draft ({draft_ref}).",
+            started=started,
+        )
+        return {"loaded": True, "draft_ref": draft_ref}
+
+    def clear_map() -> dict[str, Any]:
+        """Clear the current pin or drawn polygon from the Plot Check map."""
+        started = time.perf_counter()
+        run_ctx.screen_context.pop("geometry", None)
+        run_ctx.screen_context.pop("geometry_type", None)
+        _queue_action(run_ctx, action_type="CLEAR_MAP", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="clear_map",
+            title="Clear Map",
+            summary="Cleared marked location from the map.",
+            started=started,
+        )
+        return {"cleared": True}
+
+    def reset_papers() -> dict[str, Any]:
+        """Reset the deed, permit, owner, and extent paper fields in Plot Check."""
+        started = time.perf_counter()
+        for k in (
+            "owner_name",
+            "acres",
+            "roods",
+            "perches",
+            "deed_district",
+            "deed_gn",
+            "permit_code",
+            "rdd_reference_id",
+        ):
+            run_ctx.screen_context.pop(k, None)
+        _queue_action(run_ctx, action_type="RESET_PAPERS", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="reset_papers",
+            title="Reset Land Papers",
+            summary="Cleared land paper fields.",
+            started=started,
+        )
+        return {"reset": True}
+
+    def check_another_plot() -> dict[str, Any]:
+        """Reset map, papers, and results to start checking a new plot from Step 1."""
+        started = time.perf_counter()
+        _queue_action(run_ctx, action_type="CHECK_ANOTHER_PLOT", payload={})
+        _record_agent_step(
+            run_ctx,
+            tool="check_another_plot",
+            title="Start New Plot Check",
+            summary="Reset Plot Check for a new plot.",
+            started=started,
+        )
+        return {"started_new": True}
+
+    return [
+        get_form_state,
+        lookup_village,
+        center_map_on_village,
+        fill_plot_form,
+        go_to_step,
+        use_device_location,
+        run_plot_audit,
+        show_fix_card,
+        save_for_later,
+        open_saved_drafts,
+        sync_drafts,
+        clear_drafts,
+        load_draft,
+        clear_map,
+        reset_papers,
+        check_another_plot,
+        search_eudr_rules_fn,
+    ]

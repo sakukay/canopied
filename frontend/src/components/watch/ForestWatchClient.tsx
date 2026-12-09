@@ -340,6 +340,9 @@ export default function ForestWatchClient() {
   const [selectedPlotId, setSelectedPlotId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [plotFilter, setPlotFilter] = useState<PlotFilter>("all");
+  const [highlightedPlotIds, setHighlightedPlotIds] = useState<string[] | null>(
+    null,
+  );
 
   const [rcWide, setRcWide] = useState(false);
   const [sumCardMin, setSumCardMin] = useState(false);
@@ -403,6 +406,7 @@ export default function ForestWatchClient() {
   const mountedRef = useRef(true);
   const selectedPlotIdRef = useRef<string | null>(null);
   selectedPlotIdRef.current = selectedPlotId;
+  const screenContextRef = useRef<Record<string, unknown>>({});
 
   const isAuthenticated = Boolean(authUser);
 
@@ -645,7 +649,12 @@ export default function ForestWatchClient() {
 
   const filteredPlots = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const idSet =
+      highlightedPlotIds && highlightedPlotIds.length > 0
+        ? new Set(highlightedPlotIds)
+        : null;
     return activePlots.filter((plot) => {
+      if (idSet && !idSet.has(plot.id)) return false;
       const sk = statusKeyOf(plot);
       if (plotFilter === "pass" && sk !== "pass") return false;
       if (plotFilter === "review" && sk !== "review") return false;
@@ -666,7 +675,7 @@ export default function ForestWatchClient() {
         .toLowerCase()
         .includes(q);
     });
-  }, [activePlots, plotFilter, searchQuery]);
+  }, [activePlots, highlightedPlotIds, plotFilter, searchQuery]);
 
   const kpis = useMemo(() => {
     let greenHa = 0;
@@ -1463,14 +1472,136 @@ export default function ForestWatchClient() {
         const f = String(action.payload.plot_filter || "");
         setActiveView("map");
         setLeftMode("list");
+        restoreLp();
         if (f === "GREEN") setPlotFilter("pass");
         else if (f === "AMBER") setPlotFilter("review");
         else if (f === "RED") setPlotFilter("block");
         else if (f === "BUFFER_3KM") setPlotFilter("near");
         else setPlotFilter("all");
-      } else if (action.type === "OPEN_PLOT" && typeof action.payload.plot_id === "string") {
-        const match = activePlots.find((p) => p.id === action.payload.plot_id);
-        if (match) selectPlot(match);
+
+        const rawIds = action.payload.plot_ids;
+        if (Array.isArray(rawIds) && rawIds.length > 0) {
+          setHighlightedPlotIds(rawIds.map(String));
+        } else {
+          setHighlightedPlotIds(null);
+        }
+        if (typeof action.payload.search_query === "string") {
+          setSearchQuery(action.payload.search_query);
+        } else {
+          setSearchQuery("");
+        }
+      } else if (action.type === "OPEN_PLOT") {
+        const targetId =
+          typeof action.payload.plot_id === "string"
+            ? action.payload.plot_id
+            : null;
+        const targetRef =
+          typeof action.payload.plot_ref === "string"
+            ? action.payload.plot_ref.toLowerCase()
+            : null;
+        const match = activePlots.find(
+          (p) =>
+            (targetId && p.id === targetId) ||
+            (targetRef && p.plotRef.toLowerCase() === targetRef),
+        );
+        if (match) {
+          setHighlightedPlotIds(null);
+          selectPlot(match);
+        }
+      } else if (action.type === "SWITCH_VIEW") {
+        const nextView = String(action.payload.view || "").toLowerCase();
+        if (
+          nextView === "map" ||
+          nextView === "volume" ||
+          nextView === "export"
+        ) {
+          if (nextView !== "map") closeAddPlotMode();
+          setActiveView(nextView);
+        }
+      } else if (action.type === "RUN_WATCHDOG") {
+        setActiveView("map");
+        setAlertsCardMin(false);
+        void handleWatchdogScan();
+      } else if (action.type === "PREFILL_VOLUME") {
+        const nextCustoms: {
+          hsCode?: string;
+          naturalRubberPct?: number;
+          netMassKg?: number;
+          harvestDays?: number;
+          narUnits?: number | null;
+        } = {};
+        if (
+          typeof action.payload.hs_code === "string" &&
+          action.payload.hs_code.trim()
+        ) {
+          nextCustoms.hsCode = action.payload.hs_code.trim();
+        }
+        if (
+          action.payload.natural_rubber_pct !== undefined &&
+          action.payload.natural_rubber_pct !== null &&
+          Number.isFinite(Number(action.payload.natural_rubber_pct))
+        ) {
+          nextCustoms.naturalRubberPct = Number(
+            action.payload.natural_rubber_pct,
+          );
+        }
+        if (
+          action.payload.net_mass_kg !== undefined &&
+          action.payload.net_mass_kg !== null &&
+          Number.isFinite(Number(action.payload.net_mass_kg))
+        ) {
+          nextCustoms.netMassKg = Number(action.payload.net_mass_kg);
+        }
+        if (
+          action.payload.harvest_days !== undefined &&
+          action.payload.harvest_days !== null &&
+          Number.isFinite(Number(action.payload.harvest_days))
+        ) {
+          nextCustoms.harvestDays = Number(action.payload.harvest_days);
+        }
+        if (
+          action.payload.nar_units !== undefined &&
+          action.payload.nar_units !== null &&
+          Number.isFinite(Number(action.payload.nar_units))
+        ) {
+          nextCustoms.narUnits = Number(action.payload.nar_units);
+        }
+        if (action.payload.switch_to_volume !== false) {
+          closeAddPlotMode();
+          setActiveView("volume");
+        }
+        if (Object.keys(nextCustoms).length > 0) {
+          void handleSaveCustoms(nextCustoms);
+        }
+      } else if (action.type === "OPEN_ADD_PLOT") {
+        openAddPlotMode();
+      } else if (action.type === "OPEN_UPLOAD") {
+        openUploadModal(false);
+      } else if (action.type === "OPEN_FOREST_SUMMARY") {
+        setSummaryOpen(true);
+      } else if (
+        action.type === "SWITCH_GROUP" &&
+        typeof action.payload.batch_id === "string"
+      ) {
+        const targetBatchId = action.payload.batch_id;
+        void (async () => {
+          const token = await getCurrentIdToken();
+          if (!token) return;
+          setWatchdogAlerts(null);
+          setSelectedPlotId(null);
+          setHighlightedPlotIds(null);
+          setLeftMode("list");
+          await loadBatchById(token, targetBatchId);
+        })();
+      } else if (action.type === "LOAD_SAMPLE") {
+        const rawScenario = String(action.payload.scenario || "rainforest");
+        const scenario: SampleScenarioId =
+          rawScenario === "clean" || rawScenario === "replanted"
+            ? rawScenario
+            : "rainforest";
+        void handleLoadSample(scenario);
+      } else if (action.type === "PRINT_AUDIT_REPORT") {
+        handlePrintAuditReport();
       }
     }
   }
@@ -2412,7 +2543,10 @@ export default function ForestWatchClient() {
               />
               <input
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
+                onChange={(e) => {
+                  setHighlightedPlotIds(null);
+                  setSearchQuery(e.target.value);
+                }}
                 placeholder={wm.searchPlaceholder}
                 aria-label={wm.searchPlaceholder}
               />
@@ -2421,15 +2555,21 @@ export default function ForestWatchClient() {
             <div className="filters">
               <button
                 type="button"
-                aria-pressed={plotFilter === "all"}
-                onClick={() => setPlotFilter("all")}
+                aria-pressed={plotFilter === "all" && !highlightedPlotIds}
+                onClick={() => {
+                  setHighlightedPlotIds(null);
+                  setPlotFilter("all");
+                }}
               >
                 {wm.filterAll}
               </button>
               <button
                 type="button"
                 aria-pressed={plotFilter === "pass"}
-                onClick={() => setPlotFilter("pass")}
+                onClick={() => {
+                  setHighlightedPlotIds(null);
+                  setPlotFilter("pass");
+                }}
               >
                 <span className="dot pass" />
                 <span>{wm.filterReady}</span>
@@ -2437,7 +2577,10 @@ export default function ForestWatchClient() {
               <button
                 type="button"
                 aria-pressed={plotFilter === "review"}
-                onClick={() => setPlotFilter("review")}
+                onClick={() => {
+                  setHighlightedPlotIds(null);
+                  setPlotFilter("review");
+                }}
               >
                 <span className="dot review" />
                 <span>{wm.filterReview}</span>
@@ -2445,7 +2588,10 @@ export default function ForestWatchClient() {
               <button
                 type="button"
                 aria-pressed={plotFilter === "block"}
-                onClick={() => setPlotFilter("block")}
+                onClick={() => {
+                  setHighlightedPlotIds(null);
+                  setPlotFilter("block");
+                }}
               >
                 <span className="dot block" />
                 <span>{wm.filterNotReady}</span>
@@ -2453,12 +2599,28 @@ export default function ForestWatchClient() {
               <button
                 type="button"
                 aria-pressed={plotFilter === "near"}
-                onClick={() => setPlotFilter("near")}
+                onClick={() => {
+                  setHighlightedPlotIds(null);
+                  setPlotFilter("near");
+                }}
               >
                 <TreeEvergreen size={15} weight="light" aria-hidden="true" />
                 <span>{wm.filterNear}</span>
               </button>
             </div>
+
+            {highlightedPlotIds && highlightedPlotIds.length > 0 ? (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-[10px] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs">
+                <span>Showing {filteredPlots.length} matched plot(s)</span>
+                <button
+                  type="button"
+                  className="btn btn-line btn-sm"
+                  onClick={() => setHighlightedPlotIds(null)}
+                >
+                  Show all
+                </button>
+              </div>
+            ) : null}
 
             <div className="plist">
               {activePlots.length === 0 ? (
@@ -3257,34 +3419,48 @@ export default function ForestWatchClient() {
         />
       </DialogModal>
 
-      <AssistantPanel
-        open={assistantOpen}
-        onClose={() => setAssistantOpen(false)}
-        activeTab="watch"
-        idToken={idToken}
-        userName={orgName}
-        isOffline={isOffline}
-        question="How can I help with this group?"
-        hint={`${BRAND.assistantName} reads your group and the EU rules, and explains results. It never changes a result, signs off or exports.`}
-        suggestions={suggestions}
-        screenContext={{
+      {(() => {
+        const liveWatchScreenContext = {
           batch_id: batch?.isBackendSynced ? batch.id : null,
+          batch_label: batch?.batchLabel ?? null,
+          batch_status: batch?.status ?? null,
           selected_plot_id: selectedPlot?.id ?? null,
+          selected_plot_ref: selectedPlot?.plotRef ?? null,
           active_view: activeView,
           plot_filter: plotFilter,
           is_sample: batch?.isSample ?? false,
-        }}
-        initialPrompt={assistantInitialPrompt}
-        onInitialPromptConsumed={() => setAssistantInitialPrompt(null)}
-        onUiActions={handleAssistantUiActions}
-        onSelectPlot={(summary) => {
-          const match = activePlots.find(
-            (p) => p.id === summary.plot_id || p.plotRef === summary.plot_ref,
-          );
-          if (match) selectPlot(match);
-        }}
-        onOrbStateChange={setAssistantOrbState}
-      />
+          active_plot_count: activePlots.length,
+          hs_code: batch?.hsCode ?? null,
+          natural_rubber_pct: batch?.naturalRubberPct ?? null,
+          net_mass_kg: batch?.netMassKg ?? null,
+        };
+        screenContextRef.current = liveWatchScreenContext;
+        return (
+          <AssistantPanel
+            open={assistantOpen}
+            onClose={() => setAssistantOpen(false)}
+            activeTab="watch"
+            idToken={idToken}
+            userName={orgName}
+            isOffline={isOffline}
+            question="How can I help with this group?"
+            hint={`${BRAND.assistantName} reads your group and the EU rules, and explains results. It never changes a result, signs off or exports.`}
+            suggestions={suggestions}
+            screenContext={liveWatchScreenContext}
+            getScreenContext={() => screenContextRef.current}
+            initialPrompt={assistantInitialPrompt}
+            onInitialPromptConsumed={() => setAssistantInitialPrompt(null)}
+            onUiActions={handleAssistantUiActions}
+            onSelectPlot={(summary) => {
+              const match = activePlots.find(
+                (p) => p.id === summary.plot_id || p.plotRef === summary.plot_ref,
+              );
+              if (match) selectPlot(match);
+            }}
+            onOrbStateChange={setAssistantOrbState}
+          />
+        );
+      })()}
     </div>
   );
 }
