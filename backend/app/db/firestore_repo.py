@@ -106,6 +106,10 @@ class FirestoreRepository(ABC):
         """Update an unsigned DRAFT/PROCESSING/READY batch; reject APPROVED batches."""
 
     @abstractmethod
+    def delete_batch(self, tenant_uid: str, batch_id: str) -> bool:
+        """Delete an unsigned batch and its plots; reject APPROVED batches."""
+
+    @abstractmethod
     def reset_workspace_drafts(self, tenant_uid: str) -> dict[str, int]:
         """Delete only unsigned/demo batches for tenant_uid; preserve APPROVED batches."""
 
@@ -287,6 +291,17 @@ class InMemoryFirestoreRepository(FirestoreRepository):
         safe_updates = {k: deepcopy(v) for k, v in updates.items() if k not in {"tenant_uid", "batch_id"}}
         record.update(safe_updates)
         return deepcopy(record)
+
+    def delete_batch(self, tenant_uid: str, batch_id: str) -> bool:
+        tenant_batches = self._batches.get(tenant_uid, {})
+        record = tenant_batches.get(batch_id)
+        if record is None:
+            return False
+        if record.get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Batch {batch_id} is APPROVED and immutable.")
+        tenant_batches.pop(batch_id, None)
+        self._plots.get(tenant_uid, {}).pop(batch_id, None)
+        return True
 
     def reset_workspace_drafts(self, tenant_uid: str) -> dict[str, int]:
         tenant_batches = self._batches.get(tenant_uid, {})
@@ -571,6 +586,8 @@ class CloudFirestoreRepository(FirestoreRepository):
         batch_id: str,
         updates: dict[str, Any],
     ) -> dict[str, Any] | None:
+        from google.cloud import firestore as gcf
+
         client = self._get_client()
         ref = (
             client.collection("workspaces")
@@ -578,16 +595,47 @@ class CloudFirestoreRepository(FirestoreRepository):
             .collection("batches")
             .document(batch_id)
         )
-        snap = ref.get()
-        if not snap.exists:
-            return None
-        data = snap.to_dict() or {}
-        if data.get("status") == "APPROVED":
-            raise ImmutableBatchError(f"Batch {batch_id} is APPROVED and immutable.")
         safe_updates = {k: v for k, v in updates.items() if k not in {"tenant_uid", "batch_id"}}
-        ref.update(safe_updates)
-        data.update(safe_updates)
-        return data
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> dict[str, Any] | None:
+            snap = ref.get(transaction=transaction)
+            if not snap.exists:
+                return None
+            data = snap.to_dict() or {}
+            if data.get("status") == "APPROVED":
+                raise ImmutableBatchError(f"Batch {batch_id} is APPROVED and immutable.")
+            transaction.update(ref, safe_updates)
+            data.update(safe_updates)
+            return data
+
+        return _txn(client.transaction())
+
+    def delete_batch(self, tenant_uid: str, batch_id: str) -> bool:
+        from google.cloud import firestore as gcf
+
+        client = self._get_client()
+        ref = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+        )
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> bool:
+            snap = ref.get(transaction=transaction)
+            if not snap.exists:
+                return False
+            data = snap.to_dict() or {}
+            if data.get("status") == "APPROVED":
+                raise ImmutableBatchError(f"Batch {batch_id} is APPROVED and immutable.")
+            for plot_snap in ref.collection("plots").stream():
+                transaction.delete(plot_snap.reference)
+            transaction.delete(ref)
+            return True
+
+        return _txn(client.transaction())
 
     def reset_workspace_drafts(self, tenant_uid: str) -> dict[str, int]:
         client = self._get_client()

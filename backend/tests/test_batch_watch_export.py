@@ -494,3 +494,236 @@ def test_batch_integrity_catches_duplicate_permits_overlaps_and_country_mixing()
     assert "DUPLICATE_PERMIT" in codes
     assert "COUNTRY_MIXING" in codes
     assert "OVERLAPPING_BOUNDARY" in codes
+
+
+def test_group_crud_append_plots_and_owner_name_preservation() -> None:
+    repo = InMemoryFirestoreRepository()
+    sat = _TrackingSatelliteProvider()
+    settings = _make_settings()
+    app = create_app(
+        settings=settings,
+        repo=repo,
+        gis_index=_make_gis_index(),
+        satellite_provider=sat,
+        ai_gateway=AIGateway(settings, repo),
+        kb_store=KnowledgeBaseStore(KB_DB_PATH),
+    )
+    headers_a = {"Authorization": "Bearer test-uid:tenant_crud_a"}
+
+    with TestClient(app) as client:
+        # Blank label rejected
+        blank = client.post("/api/v1/workspace/batches", headers=headers_a, json={"label": "   "})
+        assert blank.status_code == 422
+
+        # 1. Create empty draft group
+        created = client.post(
+            "/api/v1/workspace/batches",
+            headers=headers_a,
+            json={"label": "Dec 2026 Shipment #15", "hs_code": "4001", "net_mass_kg": 1500.0},
+        )
+        assert created.status_code == 201
+        created_data = created.json()
+        batch_id = created_data["batch_id"]
+        assert created_data["label"] == "Dec 2026 Shipment #15"
+        assert created_data["status"] == "READY"
+        assert created_data["total_plots"] == 0
+        assert created_data["kpis"]["inside_protected_forest_ha"] == 0.0
+
+        # Empty 0-plot group cannot be signed off (returns 400)
+        empty_sign = client.post(
+            f"/api/v1/workspace/batch/{batch_id}/sign-off",
+            headers=headers_a,
+            json={
+                "officer_name": "A. Officer",
+                "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
+            },
+        )
+        assert empty_sign.status_code == 400
+
+        # Cannot delete a group while PROCESSING
+        repo.update_batch("tenant_crud_a", batch_id, {"status": "PROCESSING"})
+        assert client.delete(f"/api/v1/workspace/batch/{batch_id}", headers=headers_a).status_code == 409
+        repo.update_batch("tenant_crud_a", batch_id, {"status": "READY"})
+
+        # 2. Rename draft group
+        renamed = client.patch(
+            f"/api/v1/workspace/batch/{batch_id}",
+            headers=headers_a,
+            json={"label": "Kalutara Group Renamed"},
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["label"] == "Kalutara Group Renamed"
+
+        # 3. Append single plot (Add-plot relay) with full owner_name + NIC/phone
+        relay_payload = {
+            "plots_geojson": {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {
+                            "plot_ref": "KL-DOD-001",
+                            "declared_area_ha": 1.25,
+                            "owner_name": "Kumara Perera 851234567V 0771234567",
+                            "permit_code": "2018/1/RP/04/S/KL/0088",
+                            "legality_tier": 1,
+                        },
+                        "geometry": {"type": "Point", "coordinates": [80.120001, 6.580001]},
+                    }
+                ],
+            }
+        }
+        append_one = client.post(
+            f"/api/v1/workspace/batch/{batch_id}/plots",
+            headers=headers_a,
+            json=relay_payload,
+        )
+        assert append_one.status_code == 202
+        assert append_one.json()["total_plots"] == 1
+        after_one = _poll_until_ready(client, batch_id, headers_a)
+        assert after_one["status"] == "READY"
+        assert len(after_one["plots"]) == 1
+        plot_one = after_one["plots"][0]
+        assert plot_one["owner_name"].startswith("Kumara Perera")
+        assert "851234567V" not in plot_one["owner_name"]
+        assert "0771234567" not in plot_one["owner_name"]
+        assert not contains_unmasked_pii(json.dumps(after_one))
+
+        # 4. Append 2 more plots (1 overlapping Sinharaja WDPA + 1 clean) -> inside_protected_forest_ha updates
+        append_two = client.post(
+            f"/api/v1/workspace/batch/{batch_id}/plots",
+            headers=headers_a,
+            json={
+                "plots_geojson": {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "plot_ref": "RT-SINH-002",
+                                "declared_area_ha": 1.75,
+                                "owner_name": "Nimali Jayawardena",
+                                "permit_code": "2019/1/NP/06/S/RT/0412",
+                            },
+                            "geometry": {
+                                "type": "Polygon",
+                                "coordinates": [
+                                    [
+                                        [80.456, 6.418],
+                                        [80.457, 6.418],
+                                        [80.457, 6.419],
+                                        [80.456, 6.419],
+                                        [80.456, 6.418],
+                                    ]
+                                ],
+                            },
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {
+                                "plot_ref": "KL-DOD-001",
+                                "declared_area_ha": 1.10,
+                                "owner_name": "S. Silva",
+                            },
+                            "geometry": {"type": "Point", "coordinates": [80.130001, 6.590001]},
+                        },
+                    ],
+                }
+            },
+        )
+        assert append_two.status_code == 202
+        after_two = _poll_until_ready(client, batch_id, headers_a)
+        assert after_two["total_plots"] == 3
+        assert len({p["plot_id"] for p in after_two["plots"]}) == 3
+        assert after_two["kpis"]["inside_protected_forest_ha"] > 0
+
+        # Watchdog sweep strips full owner_name completely
+        sweep = client.post(
+            "/api/v1/workspace/watchdog/sweep",
+            headers=headers_a,
+            json={"batch_id": batch_id},
+        )
+        assert sweep.status_code == 200
+        sweep_dump = json.dumps(sweep.json())
+        assert "Jayawardena" not in sweep_dump
+        assert "Kumara Perera" not in sweep_dump
+
+        # >50 total plots rejected deterministically
+        too_many = [
+            {
+                "type": "Feature",
+                "properties": {"plot_ref": f"EX-{i}", "declared_area_ha": 1.0, "owner_name": "Grower"},
+                "geometry": {"type": "Point", "coordinates": [80.10 + (i * 0.001), 6.56]},
+            }
+            for i in range(48)
+        ]
+        over_cap = client.post(
+            f"/api/v1/workspace/batch/{batch_id}/plots",
+            headers=headers_a,
+            json={"plots_geojson": {"type": "FeatureCollection", "features": too_many}},
+        )
+        assert over_cap.status_code == 422
+
+        # Create a disposable draft and delete it
+        temp = client.post(
+            "/api/v1/workspace/batches",
+            headers=headers_a,
+            json={"label": "Disposable Draft"},
+        )
+        assert temp.status_code == 201
+        temp_id = temp.json()["batch_id"]
+        deleted = client.delete(f"/api/v1/workspace/batch/{temp_id}", headers=headers_a)
+        assert deleted.status_code == 200
+        assert deleted.json()["deleted"] is True
+        assert client.get(f"/api/v1/workspace/batches/{temp_id}", headers=headers_a).status_code == 404
+
+        # Create clean group, approve it, then confirm rename/delete/append return 409 Conflict
+        clean = client.post(
+            "/api/v1/workspace/batches",
+            headers=headers_a,
+            json={"label": "Approved Lock Group", "hs_code": "4001", "net_mass_kg": 900.0},
+        )
+        clean_id = clean.json()["batch_id"]
+        app_clean = client.post(
+            f"/api/v1/workspace/batch/{clean_id}/plots",
+            headers=headers_a,
+            json=relay_payload,
+        )
+        assert app_clean.status_code == 202
+        _poll_until_ready(client, clean_id, headers_a)
+        sign_res = client.post(
+            f"/api/v1/workspace/batch/{clean_id}/sign-off",
+            headers=headers_a,
+            json={
+                "officer_name": "A. Officer",
+                "attest_physical_id": True,
+                "attest_original_permit": True,
+                "attest_eudr_compliance": True,
+            },
+        )
+        assert sign_res.status_code == 200
+
+        # TRACES export must not contain farmer personal names
+        traces = client.get(f"/api/v1/workspace/batch/{clean_id}/export/traces", headers=headers_a)
+        assert traces.status_code == 200
+        assert "Kumara Perera" not in json.dumps(traces.json())
+
+        assert (
+            client.patch(
+                f"/api/v1/workspace/batch/{clean_id}",
+                headers=headers_a,
+                json={"label": "Should Fail"},
+            ).status_code
+            == 409
+        )
+        assert client.delete(f"/api/v1/workspace/batch/{clean_id}", headers=headers_a).status_code == 409
+        assert (
+            client.post(
+                f"/api/v1/workspace/batch/{clean_id}/plots",
+                headers=headers_a,
+                json=relay_payload,
+            ).status_code
+            == 409
+        )

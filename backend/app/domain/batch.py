@@ -90,6 +90,8 @@ def parse_feature_collection_plots(
     plots_geojson: dict[str, Any],
     *,
     max_plots: int = 50,
+    existing_plot_ids: set[str] | None = None,
+    index_offset: int = 0,
 ) -> list[dict[str, Any]]:
     """Validate and extract up to max_plots plot payloads from a GeoJSON FeatureCollection."""
     if not isinstance(plots_geojson, dict) or plots_geojson.get("type") != "FeatureCollection":
@@ -102,8 +104,9 @@ def parse_feature_collection_plots(
         raise ValueError(f"Batch exceeds the Phase 1 maximum of {max_plots} plots per batch.")
 
     parsed: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
+    seen_ids: set[str] = set(existing_plot_ids or ())
     for idx, feat in enumerate(features):
+        global_idx = index_offset + idx
         if not isinstance(feat, dict):
             raise ValueError(f"Feature at index {idx} must be a GeoJSON Feature object.")
         geometry = feat.get("geometry")
@@ -115,12 +118,16 @@ def parse_feature_collection_plots(
 
         base_id = _sanitize_plot_id(
             props_dict.get("plot_id") or props_dict.get("id") or props_dict.get("plot_ref"),
-            idx,
+            global_idx,
         )
-        plot_id = base_id if base_id not in seen_ids else f"{base_id}-{idx + 1}"
+        plot_id = base_id
+        suffix = global_idx + 1
+        while plot_id in seen_ids:
+            plot_id = f"{base_id}-{suffix}"
+            suffix += 1
         seen_ids.add(plot_id)
 
-        plot_ref = _clean_text(props_dict.get("plot_ref") or props_dict.get("name")) or f"PLOT-{idx + 1:03d}"
+        plot_ref = _clean_text(props_dict.get("plot_ref") or props_dict.get("name")) or f"PLOT-{global_idx + 1:03d}"
         permit_code = _clean_text(props_dict.get("permit_code") or props_dict.get("permit_number"))
         deed_arp = _clean_text(props_dict.get("deed_arp") or props_dict.get("arp"))
         owner_name = _clean_text(props_dict.get("owner_name") or props_dict.get("farmer_name"))
@@ -149,7 +156,7 @@ def parse_feature_collection_plots(
 
         parsed.append(
             {
-                "plot_index": idx,
+                "plot_index": global_idx,
                 "plot_id": plot_id,
                 "plot_ref": plot_ref,
                 "geometry": geometry,
@@ -317,6 +324,7 @@ def compute_batch_kpis(plots: list[dict[str, Any]]) -> dict[str, Any]:
 
     forest_free_ha = 0.0
     clearing_found_ha = 0.0
+    inside_protected_forest_ha = 0.0
     farmers_kept_selling = 0
     replanting_pending = 0
     unresolved_red = 0
@@ -331,6 +339,9 @@ def compute_batch_kpis(plots: list[dict[str, Any]]) -> dict[str, Any]:
         eff = effective_plot_verdict(plot)
         raw_verdict = str(plot.get("verdict") or "RED").upper()
         loss_ha = max(0.0, float(plot.get("post_2020_loss_ha") or 0.0))
+
+        if plot.get("wdpa_overlap"):
+            inside_protected_forest_ha += area_ha
 
         if eff == "GREEN":
             forest_free_ha += area_ha
@@ -356,6 +367,7 @@ def compute_batch_kpis(plots: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "forest_free_verified_ha": round(forest_free_ha, 2),
         "forest_clearing_found_ha": round(clearing_found_ha, 2),
+        "inside_protected_forest_ha": round(inside_protected_forest_ha, 2),
         "farmers_kept_selling": farmers_kept_selling,
         "replanting_pending_review": replanting_pending,
         "nearest_flagged_reserve_km": nearest_flagged_km,

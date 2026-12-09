@@ -90,6 +90,43 @@ class WorkspaceBootstrapRequest(BaseModel):
     org_type: Literal["exporter", "auditor", "ngo", "government"] = "exporter"
 
 
+class CreateBatchRequest(BaseModel):
+    """Create an empty draft group in the authenticated tenant workspace."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(..., min_length=1, max_length=140)
+    hs_code: str = Field(default="4001", min_length=4, max_length=12)
+    net_mass_kg: float = Field(default=1000.0, gt=0.0, le=10_000_000.0)
+    commodity_content_ratio: float = Field(default=1.0, gt=0.0, le=1.0)
+    harvest_days: int = Field(default=365, ge=1, le=366)
+    supplementary_unit_value: int | None = Field(default=None, ge=0)
+
+    @field_validator("hs_code")
+    @classmethod
+    def _validate_hs_code(cls, value: str) -> str:
+        digits = re.sub(r"\D", "", value)
+        if len(digits) < 4:
+            raise ValueError("hs_code must contain at least 4 digits (e.g. 4001 or 4011).")
+        return value.strip()
+
+
+class RenameBatchRequest(BaseModel):
+    """Rename an unapproved group in the authenticated tenant workspace."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(..., min_length=1, max_length=140)
+
+
+class AppendBatchPlotsRequest(BaseModel):
+    """Append 1 or more plots into an existing unapproved group."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plots_geojson: dict[str, Any]
+
+
 class BatchAuditRequest(BaseModel):
     """Async multi-plot batch audit submission (up to 50 plots per Phase 1 batch)."""
 
@@ -360,6 +397,264 @@ async def get_workspace_batch(
     return redact_pii(batch)
 
 
+@router.post("/batches", status_code=status.HTTP_201_CREATED)
+async def create_workspace_batch(
+    payload: CreateBatchRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Create an empty draft group scoped strictly to the authenticated tenant."""
+    settings: Settings = request.app.state.settings
+    repo = _get_repo(request)
+    rule_pack = getattr(request.app.state, "rule_pack", None)
+
+    safe_label = redact_pii_in_text(" ".join(payload.label.split())).strip()
+    if not safe_label:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Group name cannot be blank.",
+        )
+
+    hs_heading = re.sub(r"\D", "", payload.hs_code)[:4]
+    nar_required_list = tuple(
+        str(x) for x in ((rule_pack or {}).get("hs_nar_required") or ("4011", "4013"))
+    )
+    sup_code = "NAR" if hs_heading in nar_required_list else None
+
+    batch = repo.create_batch(
+        current_user.uid,
+        {
+            "rule_pack_id": settings.active_rule_pack,
+            "label": safe_label,
+            "is_sample": False,
+            "hs_code": payload.hs_code.strip(),
+            "net_mass_kg": float(payload.net_mass_kg),
+            "commodity_content_ratio": float(payload.commodity_content_ratio),
+            "harvest_days": int(payload.harvest_days),
+            "supplementary_unit_code": sup_code,
+            "supplementary_unit_value": payload.supplementary_unit_value,
+            "status": "READY",
+            "completed_plots": 0,
+            "total_plots": 0,
+            "integrity_issues": [],
+            "kpis": compute_batch_kpis([]),
+        },
+    )
+    annual_ledger = repo.get_annual_ledger(current_user.uid, _current_utc_year())
+    return _build_batch_status_payload(
+        tenant_uid=current_user.uid,
+        batch=batch,
+        plots=[],
+        annual_ledger=annual_ledger,
+        rule_pack=rule_pack,
+    )
+
+
+@router.patch("/batch/{batch_id}")
+async def rename_workspace_batch(
+    batch_id: str,
+    payload: RenameBatchRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Rename an unapproved group scoped strictly to the authenticated tenant."""
+    _validate_resource_id(batch_id, "batch_id")
+    repo = _get_repo(request)
+    batch = repo.get_batch(current_user.uid, batch_id)
+    if batch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Batch not found.",
+        )
+    if batch.get("status") == "APPROVED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is already APPROVED and immutable.",
+        )
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+        )
+
+    safe_label = redact_pii_in_text(" ".join(payload.label.split())).strip()
+    if not safe_label:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Group name cannot be blank.",
+        )
+
+    try:
+        updated = repo.update_batch(current_user.uid, batch_id, {"label": safe_label})
+    except ImmutableBatchError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    plots = repo.list_plots(current_user.uid, batch_id)
+    annual_ledger = repo.get_annual_ledger(current_user.uid, _current_utc_year())
+    rule_pack = getattr(request.app.state, "rule_pack", None)
+    return _build_batch_status_payload(
+        tenant_uid=current_user.uid,
+        batch=updated or batch,
+        plots=plots,
+        annual_ledger=annual_ledger,
+        rule_pack=rule_pack,
+    )
+
+
+@router.delete("/batch/{batch_id}")
+async def delete_workspace_batch(
+    batch_id: str,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Delete an unapproved group and its plots scoped strictly to the authenticated tenant."""
+    _validate_resource_id(batch_id, "batch_id")
+    repo = _get_repo(request)
+    batch = repo.get_batch(current_user.uid, batch_id)
+    if batch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Batch not found.",
+        )
+    if batch.get("status") == "APPROVED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is already APPROVED and immutable.",
+        )
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+        )
+
+    try:
+        deleted = repo.delete_batch(current_user.uid, batch_id)
+    except ImmutableBatchError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Batch not found.",
+        )
+    return {"deleted": True, "batch_id": batch_id}
+
+
+@router.post("/batch/{batch_id}/plots", status_code=status.HTTP_202_ACCEPTED)
+async def append_workspace_batch_plots(
+    batch_id: str,
+    payload: AppendBatchPlotsRequest,
+    request: Request,
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Append 1 or more plots into an existing unapproved group and audit them deterministically."""
+    _validate_resource_id(batch_id, "batch_id")
+    settings: Settings = request.app.state.settings
+    repo = _get_repo(request)
+    rule_pack = getattr(request.app.state, "rule_pack", None)
+
+    batch = repo.get_batch(current_user.uid, batch_id)
+    if batch is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Batch not found.",
+        )
+    if batch.get("status") == "APPROVED":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is already APPROVED and immutable.",
+        )
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+        )
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing another audit. Wait until it finishes.",
+        )
+
+    existing_plots = repo.list_plots(current_user.uid, batch_id)
+    existing_ids = {str(p.get("plot_id") or "") for p in existing_plots if p.get("plot_id")}
+    max_index = max((int(p.get("plot_index", -1)) for p in existing_plots), default=-1)
+    index_offset = max(len(existing_plots), max_index + 1)
+
+    try:
+        new_specs = parse_feature_collection_plots(
+            payload.plots_geojson,
+            max_plots=_MAX_PLOTS_PER_BATCH,
+            existing_plot_ids=existing_ids,
+            index_offset=index_offset,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+
+    new_total = len(existing_plots) + len(new_specs)
+    if new_total > _MAX_PLOTS_PER_BATCH:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=(
+                f"Group would have {new_total} plots, exceeding the Phase 1 maximum of "
+                f"{_MAX_PLOTS_PER_BATCH} plots per group."
+            ),
+        )
+
+    rate_limiter = _get_rate_limiter(request)
+    audit_bucket_key: str | None = None
+    if rate_limiter is not None:
+        try:
+            audit_bucket_key, _ = rate_limiter.reserve_hourly_quota(
+                "audit",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_audit_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
+    try:
+        repo.update_batch(
+            current_user.uid,
+            batch_id,
+            {
+                "status": "PROCESSING",
+                "completed_plots": len(existing_plots),
+                "total_plots": new_total,
+                "error_message": None,
+            },
+        )
+    except ImmutableBatchError as exc:
+        if rate_limiter is not None and audit_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(audit_bucket_key)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except Exception:
+        if rate_limiter is not None and audit_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(audit_bucket_key)
+        raise
+
+    batch_service: BatchAuditService = request.app.state.batch_audit_service
+    pipeline: PlotAuditPipeline = request.app.state.adk_pipeline
+    batch_service.start_append_plots_audit(
+        tenant_uid=current_user.uid,
+        batch_id=batch_id,
+        plot_specs=new_specs,
+        initial_completed=len(existing_plots),
+        pipeline=pipeline,
+        rule_pack=rule_pack,
+    )
+
+    return {
+        "batch_id": batch_id,
+        "status": "PROCESSING",
+        "added_plot_ids": [spec["plot_id"] for spec in new_specs],
+        "completed_plots": len(existing_plots),
+        "total_plots": new_total,
+    }
+
+
 @router.post("/batch/audit", status_code=status.HTTP_202_ACCEPTED)
 async def start_workspace_batch_audit(
     payload: BatchAuditRequest,
@@ -513,6 +808,11 @@ async def update_workspace_batch_customs(
             status_code=status.HTTP_409_CONFLICT,
             detail="Batch is already APPROVED and immutable.",
         )
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+        )
 
     rule_pack = getattr(request.app.state, "rule_pack", None)
     updates: dict[str, Any] = {}
@@ -567,6 +867,11 @@ async def resolve_workspace_batch_plot(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Batch is already APPROVED and immutable.",
+        )
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
         )
 
     plot = repo.get_plot(current_user.uid, batch_id, plot_id)
@@ -936,6 +1241,11 @@ async def sign_off_workspace_batch(
             status_code=status.HTTP_409_CONFLICT,
             detail="Batch is already APPROVED and immutable.",
         )
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before deleting.",
+        )
     if batch.get("status") in {"PROCESSING", "FAILED"}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1023,7 +1333,7 @@ async def sign_off_workspace_batch(
         updated_plots.append(copy_plot)
 
     active_plots = [p for p in updated_plots if not p.get("removed_from_shipment")]
-    if plots and not active_plots:
+    if not active_plots:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot sign off: at least one active plot must remain in the shipment.",

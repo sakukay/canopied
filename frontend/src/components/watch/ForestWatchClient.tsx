@@ -1,0 +1,2746 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowCounterClockwise,
+  ArrowsInLineHorizontal,
+  ArrowsOutLineHorizontal,
+  BookOpenText,
+  CaretDown,
+  CaretLeft,
+  CaretRight,
+  ChartDonut,
+  Check,
+  CheckCircle,
+  Clock,
+  Copy,
+  CrosshairSimple,
+  DotsThree,
+  Export,
+  FileArrowDown,
+  FileCsv,
+  FileText,
+  ListBullets,
+  LockSimple,
+  MagnifyingGlass,
+  MapPinArea,
+  MapTrifold,
+  Minus,
+  PencilSimple,
+  Plant,
+  Plus,
+  Printer,
+  Scales,
+  Scan,
+  ShieldCheck,
+  SidebarSimple,
+  Siren,
+  Stack,
+  StackSimple,
+  Trash,
+  TreeEvergreen,
+  UploadSimple,
+  WarningCircle,
+  WarningOctagon,
+  WhatsappLogo,
+  XCircle,
+} from "@phosphor-icons/react";
+import { IconButton } from "@/components/kit/Button";
+import { Chip } from "@/components/kit/Chip";
+import { CountUpNumber } from "@/components/kit/CountUpNumber";
+import { DialogModal } from "@/components/kit/DialogModal";
+import { Panel } from "@/components/kit/Panel";
+import { usePanelSize } from "@/components/kit/usePanelSize";
+import { PopoverMenu } from "@/components/kit/PopoverMenu";
+import { SegmentedControl } from "@/components/kit/SegmentedControl";
+import { useToast } from "@/components/kit/ToastProvider";
+import { AppRail, type AppRailItem } from "@/components/shell/AppRail";
+import { AssistantOrb, type AssistantOrbState } from "@/components/shell/AssistantOrb";
+import {
+  AssistantPanel,
+  type AssistantSuggestion,
+} from "@/components/shell/AssistantPanel";
+import HowItWorksModal from "@/components/ui/HowItWorksModal";
+import AddPlotPanel from "@/components/watch/AddPlotPanel";
+import ExportSignOffView from "@/components/watch/ExportSignOffView";
+import PlotDetailPanel from "@/components/watch/PlotDetailPanel";
+import UploadPlotsModal from "@/components/watch/UploadPlotsModal";
+import VolumeChecksView from "@/components/watch/VolumeChecksView";
+import WatchAuthGate from "@/components/watch/WatchAuthGate";
+import type {
+  WatchDraftMode,
+  WatchMapHandle,
+} from "@/components/watch/WatchForestMap";
+import WatchMiniMap from "@/components/watch/WatchMiniMap";
+import { BRAND } from "@/config/brand";
+import {
+  appendPlotsToBatch,
+  bootstrapWorkspace,
+  createWorkspaceBatch,
+  deleteWorkspaceBatch,
+  exportBatchDossier,
+  exportBatchTraces,
+  fetchBatchReserves,
+  fetchBatchStatus,
+  fetchWorkspaceLedger,
+  inspectPlotFieldPhoto,
+  listWorkspaceBatches,
+  renameWorkspaceBatch,
+  resetWorkspaceDrafts,
+  resolveBatchPlot,
+  runWatchdogSweep,
+  signOffBatch,
+  startBatchAudit,
+  updateBatchCustoms,
+  type AnnualLedgerEntry,
+  type AtlasUiAction,
+  type BatchAuditRequestPayload,
+  type BatchSummaryItem,
+  type GeoJsonGeometry,
+  type PhotoInspectionResponse,
+  type ReserveFeatureCollection,
+  type WatchdogAlertItem,
+  type WorkspaceOrgType,
+  type WorkspaceProfile,
+} from "@/lib/api";
+import {
+  buildSampleBatchAuditRequest,
+  buildSamplePlotsCsv,
+  buildSinglePlotFeature,
+  mapBatchStatusToViewModel,
+  type SinglePlotRelayInput,
+  type WatchBatchView,
+} from "@/lib/batchUpload";
+import {
+  getCurrentIdToken,
+  signOutUser,
+  subscribeAuthState,
+  type AuthSessionUser,
+} from "@/lib/firebaseAuth";
+import {
+  buildPrintableWatchdogSummaryHtml,
+  buildWatchdogSummaryData,
+  buildWatchdogSummaryPlainText,
+  downloadBlobFile,
+  printHtmlDocument,
+} from "@/lib/landReport";
+import {
+  deriveWatchdogAlerts,
+  SAMPLE_RESERVES,
+  SAMPLE_WATCH_SCENARIOS,
+  type SampleScenarioId,
+  type WatchPlotRecord,
+} from "@/lib/sampleWatchData";
+
+const WatchForestMap = dynamic(
+  () => import("@/components/watch/WatchForestMap"),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="stage">
+        <div className="h-full w-full bg-[#132219]" />
+      </div>
+    ),
+  },
+);
+
+type WatchView = "map" | "volume" | "export";
+type PlotFilter = "all" | "pass" | "review" | "block" | "near";
+type LeftMode = "list" | "detail" | "add";
+
+function effectiveVerdict(plot: WatchPlotRecord) {
+  if (plot.replantingConfirmed && plot.verdict === "AMBER") return "GREEN" as const;
+  return plot.verdict;
+}
+
+function statusKeyOf(plot: WatchPlotRecord): "pass" | "review" | "block" {
+  const v = effectiveVerdict(plot);
+  if (v === "GREEN") return "pass";
+  if (v === "AMBER") return "review";
+  return "block";
+}
+
+function statusLabelOf(key: "pass" | "review" | "block"): string {
+  if (key === "pass") return "Ready";
+  if (key === "review") return "Review";
+  return "Not ready";
+}
+
+function getInitials(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "CW";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0]}${words[1][0]}`.toUpperCase();
+}
+
+function formatCheckedLabel(iso?: string | null): string {
+  if (!iso) return "just now";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "just now";
+  return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function localScenarioToView(id: SampleScenarioId): WatchBatchView {
+  const template = SAMPLE_WATCH_SCENARIOS[id];
+  const plots = template.plots.map((p) => ({ ...p }));
+  let greenHa = 0;
+  let clearingHa = 0;
+  let insideProtectedHa = 0;
+  let unresolvedRed = 0;
+  let unresolvedAmber = 0;
+  let totalHa = 0;
+  for (const p of plots) {
+    totalHa += p.areaHa;
+    if (p.wdpaOverlap) insideProtectedHa += p.areaHa;
+    if (p.verdict === "GREEN") greenHa += p.areaHa;
+    if (p.verdict === "RED") {
+      unresolvedRed += 1;
+      clearingHa += p.post2020LossHa > 0 ? p.post2020LossHa : p.areaHa;
+    }
+    if (p.verdict === "AMBER") {
+      unresolvedAmber += 1;
+      if (p.post2020LossHa > 0) clearingHa += p.post2020LossHa;
+    }
+  }
+  return {
+    id: template.id,
+    batchLabel: template.batchLabel,
+    status: "READY",
+    isSample: true,
+    isBackendSynced: false,
+    hsCode: template.hsCode,
+    naturalRubberPct: template.naturalRubberPct,
+    netMassKg: template.netMassKg,
+    harvestDays: template.harvestDays,
+    narUnits: template.narUnits,
+    completedPlots: plots.length,
+    totalPlots: plots.length,
+    progressPct: 100,
+    signedByName: null,
+    signedAt: null,
+    createdAt: new Date().toISOString(),
+    completedAt: new Date().toISOString(),
+    dossierSha256: null,
+    errorMessage: null,
+    kpis: {
+      forest_free_verified_ha: Math.round(greenHa * 100) / 100,
+      forest_clearing_found_ha: Math.round(clearingHa * 100) / 100,
+      inside_protected_forest_ha: Math.round(insideProtectedHa * 100) / 100,
+      farmers_kept_selling: 0,
+      replanting_pending_review: unresolvedAmber,
+      nearest_flagged_reserve_km: null,
+      nearest_flagged_reserve_name: null,
+      unresolved_red_count: unresolvedRed,
+      unresolved_amber_count: unresolvedAmber,
+      active_plot_count: plots.length,
+      total_active_area_ha: Math.round(totalHa * 100) / 100,
+    },
+    integrityIssues: [],
+    volumeCheck: null,
+    plots,
+  };
+}
+
+function PlotThumbSvg({ plot }: { plot: WatchPlotRecord }) {
+  const st = statusKeyOf(plot);
+  const stroke =
+    st === "pass" ? "#3FD08A" : st === "review" ? "#F5B53C" : "#FF5A4C";
+  if (plot.geometry.type === "Point") {
+    return (
+      <svg viewBox="0 0 100 100" aria-hidden="true">
+        <circle
+          cx="50"
+          cy="50"
+          r="22"
+          fill={stroke}
+          fillOpacity="0.35"
+          stroke={stroke}
+          strokeWidth="6"
+        />
+      </svg>
+    );
+  }
+  const ring =
+    plot.geometry.type === "Polygon"
+      ? plot.geometry.coordinates[0] ?? []
+      : plot.geometry.coordinates[0]?.[0] ?? [];
+  const lons = ring.map((pt) => pt[0]);
+  const lats = ring.map((pt) => pt[1]);
+  const minX = Math.min(...lons);
+  const minY = Math.min(...lats);
+  const span = Math.max(Math.max(...lons) - minX, Math.max(...lats) - minY, 0.0001);
+  const pts = ring
+    .map(([x, y]) => {
+      const px = ((x - minX) / span) * 86 + 7;
+      const py = 93 - ((y - minY) / span) * 86;
+      return `${px.toFixed(1)},${py.toFixed(1)}`;
+    })
+    .join(" ");
+  return (
+    <svg viewBox="0 0 100 100" aria-hidden="true">
+      <polygon
+        points={pts}
+        fill={stroke}
+        fillOpacity="0.35"
+        stroke={stroke}
+        strokeWidth="5"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function maskOfflineOwnerPii(raw: string): string {
+  return raw
+    .replace(/\b\d{12}\b/g, "[NIC masked]")
+    .replace(/\b\d{9}[VvXx]\b/g, "[NIC masked]")
+    .replace(/(?:\+94|0)[\s-]?(?:7\d|\d{2})[\s-]?\d{3}[\s-]?\d{4}\b/g, "[Phone masked]");
+}
+
+export default function ForestWatchClient() {
+  const { showToast } = useToast();
+  const { size: lpSize, setSize: setLpSize, restore: restoreLp } = usePanelSize("watch-list");
+
+  const [authUser, setAuthUser] = useState<AuthSessionUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [idToken, setIdToken] = useState<string | null>(null);
+  const [workspaceProfile, setWorkspaceProfile] = useState<WorkspaceProfile | null>(null);
+  const pendingBootstrapRef = useRef<{
+    org_name?: string;
+    org_type?: WorkspaceOrgType;
+  } | null>(null);
+
+  const [activeView, setActiveView] = useState<WatchView>("map");
+  const [leftMode, setLeftMode] = useState<LeftMode>("list");
+  const [batch, setBatch] = useState<WatchBatchView | null>(null);
+  const [workspaceBatches, setWorkspaceBatches] = useState<BatchSummaryItem[]>([]);
+  const [reservesGeoJson, setReservesGeoJson] =
+    useState<ReserveFeatureCollection>(SAMPLE_RESERVES);
+  const [ledgerEntries, setLedgerEntries] = useState<AnnualLedgerEntry[]>([]);
+  const [ledgerYear, setLedgerYear] = useState<number>(new Date().getUTCFullYear());
+
+  const [selectedPlotId, setSelectedPlotId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [plotFilter, setPlotFilter] = useState<PlotFilter>("all");
+
+  const [rcWide, setRcWide] = useState(false);
+  const [sumCardMin, setSumCardMin] = useState(false);
+  const [alertsCardMin, setAlertsCardMin] = useState(false);
+  const [legendOpen, setLegendOpen] = useState(false);
+
+  const [groupMenuOpen, setGroupMenuOpen] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const groupBtnRef = useRef<HTMLButtonElement | null>(null);
+  const moreBtnMapRef = useRef<HTMLButtonElement | null>(null);
+  const moreBtnWorkRef = useRef<HTMLButtonElement | null>(null);
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFirstVisit, setUploadFirstVisit] = useState(false);
+  const [howItWorksOpen, setHowItWorksOpen] = useState(false);
+
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [newGroupInput, setNewGroupInput] = useState("");
+  const [newGroupThenAdd, setNewGroupThenAdd] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameInput, setRenameInput] = useState("");
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [dialogBusy, setDialogBusy] = useState(false);
+
+  const [addWay, setAddWay] = useState<"gps" | "pin" | "draw" | "file">("pin");
+  const [draftMode, setDraftMode] = useState<WatchDraftMode>("idle");
+  const [draftGeometry, setDraftGeometry] = useState<GeoJsonGeometry | null>(null);
+  const [draftVertexCount, setDraftVertexCount] = useState(0);
+  const [draftEstimatedHa, setDraftEstimatedHa] = useState<number | null>(null);
+  const [addedRelayCount, setAddedRelayCount] = useState(0);
+  const [addSaving, setAddSaving] = useState(false);
+
+  const [watchdogScanning, setWatchdogScanning] = useState(false);
+  const [watchdogAlerts, setWatchdogAlerts] = useState<WatchdogAlertItem[] | null>(null);
+  const [customsSaving, setCustomsSaving] = useState(false);
+  const [signing, setSigning] = useState(false);
+  const [signOffError, setSignOffError] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+
+  const [cmdInput, setCmdInput] = useState("");
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantInitialPrompt, setAssistantInitialPrompt] = useState<string | null>(
+    null,
+  );
+  const [assistantOrbState, setAssistantOrbState] =
+    useState<AssistantOrbState>("idle");
+
+  const mapHandleRef = useRef<WatchMapHandle | null>(null);
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
+
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopPolling();
+    };
+  }, [stopPolling]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeAuthState((user) => {
+      setAuthUser(user);
+      setAuthLoading(false);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const isLocked = batch?.status === "APPROVED";
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const isAuthenticated = Boolean(authUser);
+    document.body.classList.toggle("app", isAuthenticated);
+    document.body.classList.toggle("work", isAuthenticated && activeView !== "map");
+    document.body.classList.toggle("approved", isAuthenticated && Boolean(isLocked));
+    return () => {
+      document.body.classList.remove("app", "work", "approved");
+    };
+  }, [authUser, activeView, isLocked]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const stored = window.localStorage.getItem("cnp.rc-wide");
+      if (stored === "true") setRcWide(true);
+    } catch {
+      // Ignore storage failures.
+    }
+  }, []);
+
+  const toggleRcWide = () => {
+    setRcWide((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("cnp.rc-wide", String(next));
+      } catch {
+        // Ignore storage failures.
+      }
+      return next;
+    });
+  };
+
+  const refreshWorkspaceSummary = useCallback(async (token: string) => {
+    const [batchesList, ledgerRes] = await Promise.all([
+      listWorkspaceBatches(token, 25, 0),
+      fetchWorkspaceLedger(token),
+    ]);
+    setWorkspaceBatches(batchesList);
+    setLedgerEntries(ledgerRes.entries);
+    setLedgerYear(ledgerRes.year);
+    return batchesList;
+  }, []);
+
+  const loadBatchById = useCallback(
+    async (
+      token: string,
+      batchId: string,
+      options?: { wasPolling?: boolean; onFinished?: () => void },
+    ) => {
+      stopPolling();
+      const statusRes = await fetchBatchStatus(token, batchId);
+      const view = mapBatchStatusToViewModel(statusRes);
+      setBatch(view);
+
+      if (statusRes.status === "PROCESSING") {
+        pollTimerRef.current = setTimeout(() => {
+          void (async () => {
+            try {
+              const latestToken = (await getCurrentIdToken()) || token;
+              await loadBatchById(latestToken, batchId, {
+                wasPolling: true,
+                onFinished: options?.onFinished,
+              });
+            } catch {
+              // Stop polling quietly on transient disconnect.
+            }
+          })();
+        }, 700);
+        return;
+      }
+
+      if (options?.wasPolling) {
+        try {
+          const refreshed = await listWorkspaceBatches(token, 25, 0);
+          setWorkspaceBatches(refreshed);
+        } catch {
+          // Non-blocking list refresh.
+        }
+        options?.onFinished?.();
+      }
+
+      try {
+        const reserves = await fetchBatchReserves(token, batchId);
+        setReservesGeoJson(reserves.features.length > 0 ? reserves : SAMPLE_RESERVES);
+      } catch {
+        setReservesGeoJson(SAMPLE_RESERVES);
+      }
+    },
+    [stopPolling],
+  );
+
+  useEffect(() => {
+    if (!authUser) {
+      stopPolling();
+      setIdToken(null);
+      setWorkspaceProfile(null);
+      setBatch(null);
+      setWorkspaceBatches([]);
+      setLedgerEntries([]);
+      setUploadOpen(false);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const token = await getCurrentIdToken();
+        if (!token || cancelled) return;
+        setIdToken(token);
+        const pending = pendingBootstrapRef.current ?? undefined;
+        pendingBootstrapRef.current = null;
+        const res = await bootstrapWorkspace(token, pending);
+        if (cancelled) return;
+        setWorkspaceProfile(res.workspace);
+
+        const list = await refreshWorkspaceSummary(token);
+        if (cancelled) return;
+        if (list.length > 0) {
+          await loadBatchById(token, list[0].batch_id);
+          setUploadOpen(false);
+        } else {
+          setBatch(null);
+          setUploadFirstVisit(true);
+          setUploadOpen(true);
+        }
+      } catch {
+        if (!cancelled) {
+          showToast("Workspace sync will retry when the API is reachable.", "warning");
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, loadBatchById, refreshWorkspaceSummary, showToast, stopPolling]);
+
+  const activePlots = useMemo(
+    () => (batch ? batch.plots.filter((p) => !p.removedFromShipment) : []),
+    [batch],
+  );
+
+  const selectedPlot = useMemo(
+    () => activePlots.find((p) => p.id === selectedPlotId) ?? null,
+    [activePlots, selectedPlotId],
+  );
+
+  const filteredPlots = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return activePlots.filter((plot) => {
+      const sk = statusKeyOf(plot);
+      if (plotFilter === "pass" && sk !== "pass") return false;
+      if (plotFilter === "review" && sk !== "review") return false;
+      if (plotFilter === "block" && sk !== "block") return false;
+      if (plotFilter === "near" && plot.nearestReserveKm > 3.0 && !plot.wdpaOverlap) {
+        return false;
+      }
+      if (!q) return true;
+      return [
+        plot.plotRef,
+        plot.farmerName,
+        plot.gnDivision,
+        plot.dsDivision,
+        plot.district,
+        plot.permitCode || "",
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [activePlots, plotFilter, searchQuery]);
+
+  const kpis = useMemo(() => {
+    let greenHa = 0;
+    let insideProtectedHa = 0;
+    let farmersKept = 0;
+    let nearestName: string | null = null;
+    for (const p of activePlots) {
+      const v = effectiveVerdict(p);
+      if (v === "GREEN") greenHa += p.areaHa;
+      if (p.wdpaOverlap) {
+        insideProtectedHa += p.areaHa;
+        nearestName = nearestName || p.nearestReserveName;
+      }
+      if (p.replantingConfirmed) farmersKept += 1;
+      if (v !== "GREEN" && !nearestName) {
+        nearestName = p.nearestReserveName;
+      }
+    }
+    return {
+      forestFreeHa:
+        batch?.isBackendSynced && batch.kpis
+          ? batch.kpis.forest_free_verified_ha
+          : Math.round(greenHa * 100) / 100,
+      insideProtectedHa:
+        batch?.isBackendSynced &&
+        batch.kpis &&
+        typeof batch.kpis.inside_protected_forest_ha === "number"
+          ? batch.kpis.inside_protected_forest_ha
+          : Math.round(insideProtectedHa * 100) / 100,
+      farmersKept:
+        batch?.isBackendSynced && batch.kpis
+          ? batch.kpis.farmers_kept_selling
+          : farmersKept,
+      nearestName:
+        batch?.kpis?.nearest_flagged_reserve_name || nearestName || "Sinharaja",
+    };
+  }, [activePlots, batch]);
+
+  const displayedAlerts = useMemo<WatchdogAlertItem[]>(() => {
+    if (watchdogAlerts !== null) return watchdogAlerts;
+    if (!batch) return [];
+    return deriveWatchdogAlerts(batch.plots).map((a) => ({
+      alert_id: a.id,
+      batch_id: batch.id,
+      batch_label: batch.batchLabel,
+      plot_id: a.id.replace(/^alert-/, ""),
+      plot_ref: a.plotRef,
+      severity: a.severity,
+      district: a.district,
+      gn_division: a.gnDivision,
+      wdpa_overlap: a.severity === "RED",
+      nearest_reserve_name: a.nearestReserveName,
+      nearest_reserve_km: a.nearestReserveKm,
+      post_2020_loss_ha: a.post2020LossHa,
+      loss_year: null,
+      summary: a.summary,
+      wa_me_url: `https://wa.me/?text=${encodeURIComponent(
+        `Forest Watch Alert (${a.severity}): ${a.summary} No farmer personal data included.`,
+      )}`,
+      anonymized_incident_card: {
+        alert_id: a.id,
+        severity: a.severity,
+        district: a.district,
+        gn_division: a.gnDivision,
+      },
+    }));
+  }, [batch, watchdogAlerts]);
+
+  const flaggedCount = useMemo(
+    () => activePlots.filter((p) => effectiveVerdict(p) !== "GREEN").length,
+    [activePlots],
+  );
+
+  const summaryData = useMemo(
+    () =>
+      buildWatchdogSummaryData(
+        batch?.batchLabel || "Current group",
+        formatCheckedLabel(batch?.completedAt || batch?.createdAt),
+        activePlots,
+      ),
+    [activePlots, batch],
+  );
+
+  function closeAddPlotMode() {
+    setDraftMode("idle");
+    setDraftGeometry(null);
+    setDraftVertexCount(0);
+    setDraftEstimatedHa(null);
+    mapHandleRef.current?.clearDraft();
+    setLeftMode("list");
+  }
+
+  function selectPlot(plot: WatchPlotRecord) {
+    closeAddPlotMode();
+    setSelectedPlotId(plot.id);
+    setLeftMode("detail");
+    setActiveView("map");
+    restoreLp();
+    window.setTimeout(() => {
+      mapHandleRef.current?.flyToPlot(plot.id);
+    }, 60);
+  }
+
+  function openAddPlotMode() {
+    if (isLocked) {
+      showToast(
+        "Approved groups are locked. Start a new group to add plots.",
+        "warning",
+      );
+      return;
+    }
+    if (!batch) {
+      setNewGroupThenAdd(true);
+      setNewGroupInput("");
+      setNewGroupOpen(true);
+      return;
+    }
+    setActiveView("map");
+    setLeftMode("add");
+    setAddWay("pin");
+    setDraftMode("pin");
+    setDraftGeometry(null);
+    setDraftVertexCount(0);
+    setDraftEstimatedHa(null);
+    setAddedRelayCount(0);
+    restoreLp();
+  }
+
+  function openUploadModal(first = false) {
+    if (!first && isLocked) {
+      showToast(
+        "Approved groups are locked. Upload into a new group instead.",
+        "warning",
+      );
+      return;
+    }
+    setUploadFirstVisit(first);
+    setUploadOpen(true);
+  }
+
+  async function handleStartNewGroupAudit(payload: BatchAuditRequestPayload) {
+    const token = await getCurrentIdToken();
+    if (!token) throw new Error("Sign in to upload supplier plots.");
+    setIdToken(token);
+    setWatchdogAlerts(null);
+    setSelectedPlotId(null);
+    setLeftMode("list");
+    const accepted = await startBatchAudit(token, payload);
+    await loadBatchById(token, accepted.batch_id, {
+      onFinished: () => {
+        setUploadOpen(false);
+        setUploadFirstVisit(false);
+        showToast(
+          `${accepted.total_plots} plots checked and added to ${payload.label}`,
+          "check-circle",
+        );
+      },
+    });
+    const list = await listWorkspaceBatches(token, 25, 0);
+    setWorkspaceBatches(list);
+    if (accepted.status !== "PROCESSING") {
+      setUploadOpen(false);
+      setUploadFirstVisit(false);
+    }
+  }
+
+  async function handleAppendToCurrentGroup(
+    plotsGeojson: BatchAuditRequestPayload["plots_geojson"],
+  ) {
+    if (!batch) return;
+    const token = await getCurrentIdToken();
+    if (!token) throw new Error("Sign in to add plots.");
+    setIdToken(token);
+    const res = await appendPlotsToBatch(token, batch.id, plotsGeojson);
+    await loadBatchById(token, batch.id, {
+      onFinished: () => {
+        setUploadOpen(false);
+        setUploadFirstVisit(false);
+        showToast(
+          `${res.added_plot_ids.length} plots checked and added to ${batch.batchLabel}`,
+          "check-circle",
+        );
+      },
+    });
+  }
+
+  async function handleSaveRelayPlot(
+    plotInput: SinglePlotRelayInput,
+    addAnother: boolean,
+  ): Promise<boolean> {
+    if (!batch) return false;
+    setAddSaving(true);
+    try {
+      const feature = buildSinglePlotFeature(plotInput);
+      const fc = { type: "FeatureCollection" as const, features: [feature] };
+
+      if (!batch.isBackendSynced) {
+        const localId = `local-${Date.now()}`;
+        const localPlot: WatchPlotRecord = {
+          id: localId,
+          plotRef:
+            plotInput.plotRef ||
+            `PLT-${String(batch.plots.length + 1).padStart(3, "0")}`,
+          farmerName: maskOfflineOwnerPii(plotInput.ownerName),
+          nicMasked: "Masked under PDPA",
+          district: plotInput.district || "District not set",
+          gnDivision: plotInput.gnDivision || "Village not set",
+          dsDivision: "",
+          areaHa: plotInput.areaHa,
+          arpDisplay: `${plotInput.areaHa.toFixed(2)} ha`,
+          permitCode: plotInput.permitCode || null,
+          permitType: plotInput.permitCode?.includes("/NP/")
+            ? "NP"
+            : plotInput.permitCode
+              ? "RP"
+              : null,
+          replantingYear: null,
+          geometry: plotInput.geometry,
+          wdpaOverlap: false,
+          nearestReserveKm: 8.5,
+          nearestReserveName: "Sinharaja Forest Reserve",
+          baseline2020Forest: false,
+          post2020LossHa: 0,
+          lossYear: null,
+          verdict: "GREEN",
+          verdictRuleId: "CASE_7_PRE_CUTOFF_CLEAN",
+          uiLabel: "Forest-free. Ready to keep selling.",
+          explanation:
+            "Offline sample preview: connect backend API for live satellite and WDPA verification.",
+          replantingConfirmed: false,
+          removedFromShipment: false,
+          allocatedDryKg: plotInput.allocatedMassKg ?? 0,
+          traceSteps: [],
+        };
+        setBatch({ ...batch, plots: [...batch.plots, localPlot] });
+        setAddedRelayCount((c) => c + 1);
+        showToast(`${localPlot.plotRef} saved`, "check-circle");
+        if (!addAnother) {
+          closeAddPlotMode();
+          setSelectedPlotId(localId);
+          setLeftMode("detail");
+        }
+        return true;
+      }
+
+      const token = await getCurrentIdToken();
+      if (!token) throw new Error("Sign in to save plots.");
+      setIdToken(token);
+      const appended = await appendPlotsToBatch(token, batch.id, fc);
+      const addedPlotId = appended.added_plot_ids[0];
+
+      stopPolling();
+      await new Promise<void>((resolve, reject) => {
+        const checkDone = async () => {
+          if (!mountedRef.current) {
+            resolve();
+            return;
+          }
+          try {
+            const activeToken = (await getCurrentIdToken()) ?? token;
+            if (!mountedRef.current) {
+              resolve();
+              return;
+            }
+            const st = await fetchBatchStatus(activeToken, batch.id);
+            if (!mountedRef.current) {
+              resolve();
+              return;
+            }
+            if (st.status === "PROCESSING") {
+              pollTimerRef.current = setTimeout(() => {
+                pollTimerRef.current = null;
+                void checkDone();
+              }, 500);
+              return;
+            }
+            const view = mapBatchStatusToViewModel(st);
+            setBatch(view);
+            const list = await listWorkspaceBatches(activeToken, 25, 0);
+            if (!mountedRef.current) {
+              resolve();
+              return;
+            }
+            setWorkspaceBatches(list);
+            const addedPlot = view.plots.find((p) => p.id === addedPlotId);
+            setAddedRelayCount((c) => c + 1);
+            showToast(
+              `${addedPlot?.plotRef || "Plot"} saved and checked: ${addedPlot ? statusLabelOf(statusKeyOf(addedPlot)) : "Ready"}`,
+              "check-circle",
+            );
+            if (!addAnother && addedPlot) {
+              closeAddPlotMode();
+              setSelectedPlotId(addedPlot.id);
+              setLeftMode("detail");
+              mapHandleRef.current?.flyToPlot(addedPlot.id);
+            }
+            resolve();
+          } catch (err) {
+            reject(err);
+          }
+        };
+        void checkDone();
+      });
+      return true;
+    } finally {
+      if (mountedRef.current) setAddSaving(false);
+    }
+  }
+
+  async function handleLoadSample(id: SampleScenarioId) {
+    const payload = buildSampleBatchAuditRequest(id);
+    try {
+      await handleStartNewGroupAudit(payload);
+    } catch {
+      const localView = localScenarioToView(id);
+      setBatch(localView);
+      setUploadOpen(false);
+      setUploadFirstVisit(false);
+      showToast(`${localView.batchLabel} is open (offline preview)`, "info");
+    }
+  }
+
+  async function handleCreateGroup() {
+    const label = newGroupInput.trim();
+    if (!label) return;
+    setDialogBusy(true);
+    try {
+      const token = await getCurrentIdToken();
+      if (!token) throw new Error("Sign in to create a group.");
+      setIdToken(token);
+      const created = await createWorkspaceBatch(token, { label });
+      const view = mapBatchStatusToViewModel(created);
+      setBatch(view);
+      setSelectedPlotId(null);
+      setLeftMode("list");
+      setWatchdogAlerts(null);
+      const list = await listWorkspaceBatches(token, 25, 0);
+      setWorkspaceBatches(list);
+      setNewGroupOpen(false);
+      setUploadOpen(false);
+      setUploadFirstVisit(false);
+      showToast(`${label} created`, "check-circle");
+      if (newGroupThenAdd) {
+        setNewGroupThenAdd(false);
+        setActiveView("map");
+        setLeftMode("add");
+        setAddWay("pin");
+        setDraftMode("pin");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not create group.", "warning");
+    } finally {
+      setDialogBusy(false);
+    }
+  }
+
+  async function handleRenameGroup() {
+    if (!batch) return;
+    const label = renameInput.trim();
+    if (!label) return;
+    setDialogBusy(true);
+    try {
+      if (batch.isBackendSynced) {
+        const token = await getCurrentIdToken();
+        if (!token) throw new Error("Sign in to rename this group.");
+        const updated = await renameWorkspaceBatch(token, batch.id, label);
+        setBatch(mapBatchStatusToViewModel(updated));
+        const list = await listWorkspaceBatches(token, 25, 0);
+        setWorkspaceBatches(list);
+      } else {
+        setBatch({ ...batch, batchLabel: label });
+      }
+      setRenameOpen(false);
+      showToast("Group renamed", "check-circle");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not rename group.", "warning");
+    } finally {
+      setDialogBusy(false);
+    }
+  }
+
+  async function handleDeleteGroup() {
+    if (!batch) return;
+    const deletedName = batch.batchLabel;
+    setDialogBusy(true);
+    try {
+      if (batch.isBackendSynced) {
+        const token = await getCurrentIdToken();
+        if (!token) throw new Error("Sign in to delete this group.");
+        await deleteWorkspaceBatch(token, batch.id);
+        const list = await listWorkspaceBatches(token, 25, 0);
+        setWorkspaceBatches(list);
+        if (list.length > 0) {
+          await loadBatchById(token, list[0].batch_id);
+        } else {
+          setBatch(null);
+          setUploadFirstVisit(true);
+          setUploadOpen(true);
+        }
+      } else {
+        setBatch(null);
+        setUploadFirstVisit(true);
+        setUploadOpen(true);
+      }
+      setSelectedPlotId(null);
+      setLeftMode("list");
+      setDeleteOpen(false);
+      showToast(`${deletedName} deleted`, "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not delete group.", "warning");
+    } finally {
+      setDialogBusy(false);
+    }
+  }
+
+  async function handleResetWorkspace() {
+    setDialogBusy(true);
+    try {
+      const token = await getCurrentIdToken();
+      if (!token) throw new Error("Sign in to reset your workspace.");
+      const res = await resetWorkspaceDrafts(token);
+      const list = await refreshWorkspaceSummary(token);
+      setWatchdogAlerts(null);
+      setSelectedPlotId(null);
+      setLeftMode("list");
+      if (list.length > 0) {
+        await loadBatchById(token, list[0].batch_id);
+      } else {
+        setBatch(null);
+        setUploadFirstVisit(true);
+        setUploadOpen(true);
+      }
+      setResetOpen(false);
+      showToast(
+        `Workspace reset. ${res.preserved_approved_batches} approved group(s) kept.`,
+        "check-circle",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Workspace reset failed.", "warning");
+    } finally {
+      setDialogBusy(false);
+    }
+  }
+
+  async function handleConfirmReplanting(plotId: string) {
+    if (!batch || isLocked) return;
+    if (!batch.isBackendSynced) {
+      setBatch({
+        ...batch,
+        plots: batch.plots.map((p) =>
+          p.id === plotId ? { ...p, replantingConfirmed: true } : p,
+        ),
+      });
+      showToast("Replanting confirmed. The farmer can keep selling.", "check-circle");
+      return;
+    }
+    const token = await getCurrentIdToken();
+    if (!token) return;
+    const updated = await resolveBatchPlot(token, batch.id, plotId, "CONFIRMED_REPLANTING");
+    setBatch((prev) =>
+      prev
+        ? {
+            ...prev,
+            kpis: updated.kpis,
+            integrityIssues: updated.integrity_issues,
+            volumeCheck: updated.volume_check,
+            plots: prev.plots.map((p) =>
+              p.id === plotId ? { ...p, replantingConfirmed: true } : p,
+            ),
+          }
+        : prev,
+    );
+    showToast("Replanting confirmed. The farmer can keep selling.", "check-circle");
+  }
+
+  async function handleRemovePlot(plotId: string) {
+    if (!batch || isLocked) return;
+    const targetPlot = batch.plots.find((p) => p.id === plotId);
+    if (!batch.isBackendSynced) {
+      setBatch({
+        ...batch,
+        plots: batch.plots.map((p) =>
+          p.id === plotId ? { ...p, removedFromShipment: true } : p,
+        ),
+      });
+    } else {
+      const token = await getCurrentIdToken();
+      if (!token) return;
+      const updated = await resolveBatchPlot(token, batch.id, plotId, "REMOVED");
+      setBatch((prev) =>
+        prev
+          ? {
+              ...prev,
+              kpis: updated.kpis,
+              integrityIssues: updated.integrity_issues,
+              volumeCheck: updated.volume_check,
+              plots: prev.plots.map((p) =>
+                p.id === plotId ? { ...p, removedFromShipment: true } : p,
+              ),
+            }
+          : prev,
+      );
+    }
+    setSelectedPlotId(null);
+    setLeftMode("list");
+    showToast(`${targetPlot?.plotRef || "Plot"} removed from this group`, "info");
+  }
+
+  async function handleInspectPhoto(
+    plotId: string,
+    file: File,
+  ): Promise<PhotoInspectionResponse | null> {
+    if (!batch || !batch.isBackendSynced) return null;
+    const token = await getCurrentIdToken();
+    if (!token) throw new Error("Sign in to inspect field photos.");
+    const res = await inspectPlotFieldPhoto(token, batch.id, plotId, file, "en");
+    setBatch((prev) =>
+      prev
+        ? {
+            ...prev,
+            plots: prev.plots.map((p) =>
+              p.id === plotId
+                ? {
+                    ...p,
+                    photoObservationNote: res.observation_note,
+                    photoCanopyAssessment: res.canopy_assessment,
+                  }
+                : p,
+            ),
+          }
+        : prev,
+    );
+    return res;
+  }
+
+  async function handleWatchdogScan() {
+    if (!batch) return;
+    setWatchdogScanning(true);
+    try {
+      if (batch.isBackendSynced) {
+        const token = await getCurrentIdToken();
+        if (token) {
+          const res = await runWatchdogSweep(token, batch.id);
+          setWatchdogAlerts(res.alerts);
+          showToast(
+            res.total_alerts > 0
+              ? `Scan finished. ${res.total_alerts} alert(s) found.`
+              : "Scan finished. No new clearing found.",
+            "check-circle",
+          );
+          return;
+        }
+      }
+      showToast("Scan finished. No new clearing found.", "check-circle");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Scan failed.", "warning");
+    } finally {
+      setWatchdogScanning(false);
+    }
+  }
+
+  async function handleSaveCustoms(next: {
+    hsCode?: string;
+    naturalRubberPct?: number;
+    netMassKg?: number;
+    harvestDays?: number;
+    narUnits?: number | null;
+  }) {
+    if (!batch || isLocked) return;
+    const merged: WatchBatchView = {
+      ...batch,
+      hsCode: next.hsCode ?? batch.hsCode,
+      naturalRubberPct: next.naturalRubberPct ?? batch.naturalRubberPct,
+      netMassKg: next.netMassKg ?? batch.netMassKg,
+      harvestDays: next.harvestDays ?? batch.harvestDays,
+      narUnits: next.narUnits !== undefined ? next.narUnits : batch.narUnits,
+    };
+    setBatch(merged);
+    if (!merged.isBackendSynced) return;
+    setCustomsSaving(true);
+    try {
+      const token = await getCurrentIdToken();
+      if (!token) return;
+      const updated = await updateBatchCustoms(token, merged.id, {
+        hs_code: merged.hsCode,
+        net_mass_kg: Math.max(1, merged.netMassKg),
+        commodity_content_ratio: Math.min(1, Math.max(0.01, merged.naturalRubberPct / 100)),
+        harvest_days: merged.harvestDays,
+        supplementary_unit_value: merged.narUnits,
+      });
+      setBatch(mapBatchStatusToViewModel(updated));
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not save volume settings.", "warning");
+    } finally {
+      setCustomsSaving(false);
+    }
+  }
+
+  async function handleSignOff(payload: {
+    officerName: string;
+    hsCode?: string;
+    naturalRubberPct?: number;
+    narUnits?: number | null;
+  }) {
+    if (!batch || isLocked) return;
+    setSigning(true);
+    setSignOffError(null);
+    try {
+      if (!batch.isBackendSynced) {
+        setBatch({
+          ...batch,
+          status: "APPROVED",
+          signedByName: payload.officerName,
+          signedAt: new Date().toISOString(),
+        });
+        showToast("Signed off. This group is now approved and locked.", "check-circle");
+        return;
+      }
+      const token = await getCurrentIdToken();
+      if (!token) throw new Error("Sign in to sign off.");
+      await signOffBatch(token, batch.id, {
+        officer_name: payload.officerName,
+        attest_physical_id: true,
+        attest_original_permit: true,
+        attest_eudr_compliance: true,
+        hs_code: payload.hsCode,
+        commodity_content_ratio: payload.naturalRubberPct
+          ? Math.min(1, Math.max(0.01, payload.naturalRubberPct / 100))
+          : undefined,
+        supplementary_unit_value: payload.narUnits,
+      });
+      await loadBatchById(token, batch.id);
+      await refreshWorkspaceSummary(token);
+      showToast("Signed off. This group is now approved and locked.", "check-circle");
+    } catch (err) {
+      setSignOffError(err instanceof Error ? err.message : "Sign-off failed.");
+    } finally {
+      setSigning(false);
+    }
+  }
+
+  async function handleDownloadTraces() {
+    if (!batch) return;
+    setExportBusy(true);
+    try {
+      if (batch.isBackendSynced) {
+        const token = await getCurrentIdToken();
+        if (!token) throw new Error("Sign in to download EU TRACES file.");
+        const traces = await exportBatchTraces(token, batch.id);
+        downloadBlobFile(
+          JSON.stringify(traces, null, 2),
+          `${batch.batchLabel.replace(/\W+/g, "-")}-TRACES.geojson`,
+          "application/geo+json",
+        );
+      } else {
+        downloadBlobFile(
+          JSON.stringify(
+            {
+              type: "FeatureCollection",
+              features: activePlots.map((p) => ({
+                type: "Feature",
+                properties: {
+                  ProducerCountry: "LK",
+                  ProductionPlace: p.plotRef,
+                  Area: p.areaHa,
+                },
+                geometry: p.geometry,
+              })),
+            },
+            null,
+            2,
+          ),
+          `${batch.batchLabel.replace(/\W+/g, "-")}-TRACES.geojson`,
+          "application/geo+json",
+        );
+      }
+      showToast("EU TRACES file downloaded", "check-circle");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Download failed.", "warning");
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  async function handleDownloadDossier() {
+    if (!batch) return;
+    setExportBusy(true);
+    try {
+      if (batch.isBackendSynced) {
+        const token = await getCurrentIdToken();
+        if (!token) throw new Error("Sign in to download audit dossier.");
+        const dossier = await exportBatchDossier(token, batch.id);
+        downloadBlobFile(
+          JSON.stringify(dossier, null, 2),
+          `${batch.batchLabel.replace(/\W+/g, "-")}-dossier.json`,
+          "application/json",
+        );
+      } else {
+        downloadBlobFile(
+          JSON.stringify(batch, null, 2),
+          `${batch.batchLabel.replace(/\W+/g, "-")}-dossier.json`,
+          "application/json",
+        );
+      }
+      showToast("Audit dossier downloaded", "check-circle");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Download failed.", "warning");
+    } finally {
+      setExportBusy(false);
+    }
+  }
+
+  function handleAssistantUiActions(actions: AtlasUiAction[]) {
+    for (const action of actions) {
+      if (action.type === "FILTER_VIEW") {
+        const f = String(action.payload.plot_filter || "");
+        setActiveView("map");
+        setLeftMode("list");
+        if (f === "GREEN") setPlotFilter("pass");
+        else if (f === "AMBER") setPlotFilter("review");
+        else if (f === "RED") setPlotFilter("block");
+        else if (f === "BUFFER_3KM") setPlotFilter("near");
+        else setPlotFilter("all");
+      } else if (action.type === "OPEN_PLOT" && typeof action.payload.plot_id === "string") {
+        const match = activePlots.find((p) => p.id === action.payload.plot_id);
+        if (match) selectPlot(match);
+      }
+    }
+  }
+
+  function stepPlot(delta: number) {
+    if (activePlots.length === 0) return;
+    const currentIdx = selectedPlot
+      ? activePlots.findIndex((p) => p.id === selectedPlot.id)
+      : -1;
+    const nextIdx =
+      currentIdx === -1
+        ? 0
+        : (currentIdx + delta + activePlots.length) % activePlots.length;
+    selectPlot(activePlots[nextIdx]);
+  }
+
+  if (authLoading) {
+    return (
+      <div className="mx-auto flex min-h-[70vh] max-w-4xl items-center justify-center px-6">
+        <div className="panel grid w-full max-w-md gap-3 p-6">
+          <div className="sk h-6 w-40" />
+          <div className="sk h-4 w-full" />
+          <div className="sk h-11 w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <WatchAuthGate
+        onBeforeRegister={(profile) => {
+          pendingBootstrapRef.current = profile;
+        }}
+      />
+    );
+  }
+
+  const orgName = workspaceProfile?.org_name || authUser.displayName || "Workspace";
+  const railMainItems: AppRailItem[] = [
+    {
+      id: "v-map",
+      label: "Forest map",
+      icon: <MapTrifold size={22} weight="light" aria-hidden="true" />,
+      current: activeView === "map",
+      onClick: () => setActiveView("map"),
+    },
+    {
+      id: "v-volume",
+      label: "Volume checks",
+      icon: <Scales size={22} weight="light" aria-hidden="true" />,
+      current: activeView === "volume",
+      onClick: () => {
+        closeAddPlotMode();
+        setActiveView("volume");
+      },
+    },
+    {
+      id: "v-export",
+      label: "Export for EU (TRACES)",
+      icon: <Export size={22} weight="light" aria-hidden="true" />,
+      current: activeView === "export",
+      onClick: () => {
+        closeAddPlotMode();
+        setActiveView("export");
+      },
+    },
+    {
+      id: "alerts",
+      label: "Forest alerts",
+      icon: <Siren size={22} weight="light" aria-hidden="true" />,
+      badge: displayedAlerts.length > 0 ? displayedAlerts.length : undefined,
+      onClick: () => {
+        setActiveView("map");
+        setAlertsCardMin(false);
+        showToast(
+          displayedAlerts.length > 0
+            ? `${displayedAlerts.length} forest alert(s) shown on the right`
+            : "No alerts in this group",
+          "info",
+        );
+      },
+    },
+  ];
+
+  const railLowerItems: AppRailItem[] = [
+    {
+      id: "plot-check",
+      label: "Plot Check",
+      icon: <MapPinArea size={22} weight="light" aria-hidden="true" />,
+      href: "/check",
+    },
+    {
+      id: "how-it-works",
+      label: "How it works",
+      icon: <BookOpenText size={22} weight="light" aria-hidden="true" />,
+      onClick: () => setHowItWorksOpen(true),
+    },
+  ];
+
+  const firstFlagged = activePlots.find((p) => effectiveVerdict(p) !== "GREEN");
+  const suggestions: AssistantSuggestion[] = [
+    {
+      label: "Show plots within 3 km of Sinharaja",
+      query: "Show plots within 3 km of Sinharaja",
+      icon: <TreeEvergreen size={20} weight="light" />,
+    },
+    {
+      label: "Scan for forest clearing",
+      query: "Scan for forest clearing",
+      icon: <Scan size={20} weight="light" />,
+    },
+    {
+      label: firstFlagged
+        ? `Why is ${firstFlagged.plotRef} not ready?`
+        : "What does EUDR require for rubber?",
+      query: firstFlagged
+        ? `Why is ${firstFlagged.plotRef} not ready?`
+        : "What does EUDR require for rubber?",
+      icon: <WarningCircle size={20} weight="light" />,
+    },
+  ];
+
+  const currentMoreAnchor =
+    activeView === "map" ? moreBtnMapRef : moreBtnWorkRef;
+
+  const groupSwitcherList = workspaceBatches.length > 0
+    ? workspaceBatches
+    : batch
+      ? [
+          {
+            batch_id: batch.id,
+            label: batch.batchLabel,
+            status: batch.status,
+            is_sample: batch.isSample,
+          },
+        ]
+      : [];
+
+  return (
+    <div className="watch-page">
+      <WatchForestMap
+        plots={batch?.plots || []}
+        reserves={reservesGeoJson}
+        selectedPlotId={selectedPlotId}
+        draftMode={leftMode === "add" ? draftMode : "idle"}
+        draftGeometry={draftGeometry}
+        onSelectPlot={selectPlot}
+        onDraftGeometryChange={(geom, estHa, vertCount) => {
+          setDraftGeometry(geom);
+          setDraftEstimatedHa(estHa);
+          setDraftVertexCount(vertCount);
+        }}
+        onMapReady={(handle) => {
+          mapHandleRef.current = handle;
+        }}
+      />
+
+      <AppRail
+        mainItems={railMainItems}
+        lowerItems={railLowerItems}
+        assistantState={assistantOrbState}
+        onOpenAssistant={() => setAssistantOpen((prev) => !prev)}
+        user={{
+          initials: getInitials(orgName),
+          name: orgName,
+          org: workspaceProfile?.org_type || "exporter",
+          email: authUser.email || "",
+        }}
+        onSignOut={() => void signOutUser()}
+      />
+
+      {/* Shared top-left group bar */}
+      <header className="batch-head" aria-label="Active group">
+        <div className="chips">
+          <span className="chip">
+            {activePlots.length} {activePlots.length === 1 ? "plot" : "plots"}
+          </span>
+          <span
+            className={`chip ${
+              batch?.status === "APPROVED"
+                ? "appr"
+                : batch?.status === "PROCESSING"
+                  ? "proc"
+                  : ""
+            }`}
+          >
+            {batch?.status === "APPROVED" ? (
+              <>
+                <LockSimple
+                  size={14}
+                  weight="fill"
+                  className="text-[var(--lime)]"
+                  aria-hidden="true"
+                />
+                <span>Approved | locked</span>
+              </>
+            ) : batch?.status === "PROCESSING" ? (
+              <>
+                <span className="spin" />
+                <span>Processing</span>
+              </>
+            ) : (
+              <>
+                <span
+                  className="dot"
+                  style={{ background: "var(--lime)" }}
+                />
+                <span>Ready</span>
+              </>
+            )}
+          </span>
+        </div>
+
+        <div className="brow">
+          <button
+            ref={groupBtnRef}
+            type="button"
+            className="bname"
+            id="bname"
+            aria-haspopup="menu"
+            aria-expanded={groupMenuOpen}
+            title={batch?.batchLabel || "Switch group"}
+            onClick={() => setGroupMenuOpen((prev) => !prev)}
+          >
+            <span id="btitle">{batch?.batchLabel || "No group selected"}</span>
+            <CaretDown size={16} weight="regular" className="bname-caret" aria-hidden="true" />
+          </button>
+
+          <button
+            ref={moreBtnWorkRef}
+            type="button"
+            className="icon-btn sm gl wonly"
+            aria-label="More group actions"
+            title="More group actions"
+            onClick={() => setMoreMenuOpen((prev) => !prev)}
+          >
+            <DotsThree size={18} weight="regular" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="gacts">
+          <button
+            type="button"
+            className="btn btn-lime btn-sm"
+            disabled={isLocked}
+            title={
+              isLocked
+                ? "Approved groups are locked. Start a new group to add plots."
+                : undefined
+            }
+            onClick={openAddPlotMode}
+          >
+            <Plus size={16} weight="regular" aria-hidden="true" />
+            <span>Add plot</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm gl"
+            disabled={isLocked}
+            title={
+              isLocked
+                ? "Approved groups are locked. Start a new group to add plots."
+                : undefined
+            }
+            onClick={() => openUploadModal(false)}
+          >
+            <UploadSimple size={16} weight="light" aria-hidden="true" />
+            <span>Upload plots</span>
+          </button>
+          <button
+            ref={moreBtnMapRef}
+            type="button"
+            className="icon-btn sm gl"
+            aria-label="More group actions"
+            title="More group actions"
+            onClick={() => setMoreMenuOpen((prev) => !prev)}
+          >
+            <DotsThree size={18} weight="regular" aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <PopoverMenu
+        open={groupMenuOpen}
+        anchorRef={groupBtnRef}
+        onClose={() => setGroupMenuOpen(false)}
+        side="bottom-left"
+        ariaLabel="Your groups"
+        className="min-w-[300px]"
+      >
+        <div className="mh">Your groups</div>
+        {groupSwitcherList.map((item) => {
+          const active = item.batch_id === batch?.id;
+          return (
+            <button
+              key={item.batch_id}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setGroupMenuOpen(false);
+                if (!item.batch_id || item.batch_id === batch?.id) return;
+                void (async () => {
+                  const token = await getCurrentIdToken();
+                  if (!token) return;
+                  setWatchdogAlerts(null);
+                  setSelectedPlotId(null);
+                  setLeftMode("list");
+                  await loadBatchById(token, item.batch_id);
+                })();
+              }}
+            >
+              <Check
+                size={16}
+                weight="light"
+                style={{ visibility: active ? "visible" : "hidden" }}
+                aria-hidden="true"
+              />
+              <span className="flex-1 truncate text-left">{item.label}</span>
+              {item.status === "APPROVED" ? (
+                <LockSimple
+                  size={15}
+                  weight="light"
+                  className="text-[var(--muted)]"
+                  aria-hidden="true"
+                />
+              ) : null}
+              {item.is_sample ? <span className="small">sample</span> : null}
+            </button>
+          );
+        })}
+        <div className="divider my-1.5" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setGroupMenuOpen(false);
+            setNewGroupThenAdd(false);
+            setNewGroupInput("");
+            setNewGroupOpen(true);
+          }}
+        >
+          <Plus size={16} weight="light" aria-hidden="true" />
+          <span>New group</span>
+        </button>
+      </PopoverMenu>
+
+      <PopoverMenu
+        open={moreMenuOpen}
+        anchorRef={currentMoreAnchor}
+        onClose={() => setMoreMenuOpen(false)}
+        side="bottom-left"
+        ariaLabel="More group actions"
+      >
+        <div className="mh">{batch?.batchLabel || "Group actions"}</div>
+        {activeView !== "map" && !isLocked ? (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                openAddPlotMode();
+              }}
+            >
+              <Plus size={17} weight="light" aria-hidden="true" />
+              <span>Add plot</span>
+              <span className="small ml-auto">on the map</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                openUploadModal(false);
+              }}
+            >
+              <UploadSimple size={17} weight="light" aria-hidden="true" />
+              <span>Upload plots</span>
+            </button>
+            <div className="divider my-1.5" />
+          </>
+        ) : null}
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMoreMenuOpen(false);
+            setNewGroupThenAdd(false);
+            setNewGroupInput("");
+            setNewGroupOpen(true);
+          }}
+        >
+          <Plus size={17} weight="light" aria-hidden="true" />
+          <span>New group</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          disabled={!batch || isLocked}
+          style={!batch || isLocked ? { opacity: 0.45 } : undefined}
+          onClick={() => {
+            if (!batch || isLocked) return;
+            setMoreMenuOpen(false);
+            setRenameInput(batch.batchLabel);
+            setRenameOpen(true);
+          }}
+        >
+          <PencilSimple size={17} weight="light" aria-hidden="true" />
+          <span>Rename</span>
+          {isLocked ? <span className="small ml-auto">locked</span> : null}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMoreMenuOpen(false);
+            downloadBlobFile(
+              buildSamplePlotsCsv(),
+              "canopied-sample-plots.csv",
+              "text/csv;charset=utf-8",
+            );
+            showToast("Sample CSV downloaded", "check-circle");
+          }}
+        >
+          <FileCsv size={17} weight="light" aria-hidden="true" />
+          <span>Download sample CSV</span>
+        </button>
+        <div className="divider my-1.5" />
+        <button
+          type="button"
+          role="menuitem"
+          disabled={!batch || isLocked}
+          style={
+            !batch || isLocked
+              ? { opacity: 0.45 }
+              : { color: "var(--block)" }
+          }
+          onClick={() => {
+            if (!batch || isLocked) return;
+            setMoreMenuOpen(false);
+            setDeleteOpen(true);
+          }}
+        >
+          <Trash size={17} weight="light" aria-hidden="true" />
+          <span>Delete draft</span>
+          {isLocked ? <span className="small ml-auto">locked</span> : null}
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          style={{ color: "var(--block)" }}
+          onClick={() => {
+            setMoreMenuOpen(false);
+            setResetOpen(true);
+          }}
+        >
+          <ArrowCounterClockwise size={17} weight="light" aria-hidden="true" />
+          <span>Reset workspace</span>
+        </button>
+        {isLocked ? (
+          <div className="small px-2.5 pb-1 pt-1.5">
+            Approved groups can&apos;t be renamed or deleted.
+          </div>
+        ) : null}
+      </PopoverMenu>
+
+      {/* Top-center view tabs */}
+      <nav className="viewnav" aria-label="Views">
+        <SegmentedControl
+          tone="dark"
+          ariaLabel="Forest Watch views"
+          value={activeView}
+          onChange={(next) => {
+            if (next !== "map") closeAddPlotMode();
+            setActiveView(next);
+          }}
+          options={[
+            {
+              value: "map",
+              label: "Forest map",
+              icon: <MapTrifold size={17} weight="light" aria-hidden="true" />,
+            },
+            {
+              value: "volume",
+              label: "Volume checks",
+              icon: <Scales size={17} weight="light" aria-hidden="true" />,
+            },
+            {
+              value: "export",
+              label: (
+                <span className="inline-flex items-center gap-1">
+                  <span>Export for EU</span>
+                  <span className="trx">(TRACES)</span>
+                </span>
+              ),
+              icon: <Export size={17} weight="light" aria-hidden="true" />,
+              badge:
+                flaggedCount > 0 && !isLocked ? (
+                  <span className="cnt">{flaggedCount}</span>
+                ) : null,
+            },
+          ]}
+        />
+      </nav>
+
+      <div className="tr-tools">
+        <IconButton
+          id="showList"
+          aria-label="Show or hide plot list"
+          title="Show or hide plot list"
+          onClick={() => {
+            if (lpSize === "min") restoreLp();
+            else setLpSize("min");
+          }}
+        >
+          <SidebarSimple size={19} weight="light" aria-hidden="true" />
+        </IconButton>
+      </div>
+
+      {/* Left 3-size Plots / Detail / Add-Plot Panel */}
+      <Panel
+        panelKey="watch-list"
+        tabLabel="Plots"
+        tabIcon={<ListBullets size={17} weight="light" aria-hidden="true" />}
+        tabTop="154px"
+        size={lpSize}
+        onSizeChange={setLpSize}
+        sizerEnabled
+        className="lp"
+        ariaLabel="Plots"
+      >
+        {leftMode === "detail" && selectedPlot ? (
+          <PlotDetailPanel
+            key={selectedPlot.id}
+            plot={selectedPlot}
+            plotNumber={activePlots.findIndex((p) => p.id === selectedPlot.id) + 1}
+            totalPlots={activePlots.length}
+            groupName={batch?.batchLabel || "Current group"}
+            isLocked={Boolean(isLocked)}
+            onBack={() => {
+              setSelectedPlotId(null);
+              setLeftMode("list");
+              mapHandleRef.current?.fitPlots();
+            }}
+            onAskWhy={(plot) => {
+              setAssistantInitialPrompt(
+                `Why is ${plot.plotRef} ${statusLabelOf(statusKeyOf(plot)).toLowerCase()}?`,
+              );
+              setAssistantOpen(true);
+            }}
+            onConfirmReplanting={handleConfirmReplanting}
+            onRemoveFromGroup={handleRemovePlot}
+            onInspectPhoto={handleInspectPhoto}
+          />
+        ) : leftMode === "add" ? (
+          <AddPlotPanel
+            groupName={batch?.batchLabel || "Current group"}
+            addedCount={addedRelayCount}
+            way={addWay}
+            draftGeometry={draftGeometry}
+            draftVertexCount={draftVertexCount}
+            draftEstimatedHa={draftEstimatedHa}
+            saving={addSaving}
+            onWayChange={(nextWay) => setAddWay(nextWay)}
+            onDraftGeometrySet={(geom, mode) => {
+              setDraftGeometry(geom);
+              if (!geom) {
+                setDraftVertexCount(0);
+                setDraftEstimatedHa(null);
+                mapHandleRef.current?.clearDraft();
+              }
+              if (mode) setDraftMode(mode);
+            }}
+            onUndoVertex={() => mapHandleRef.current?.undoDraftVertex()}
+            onFlyToLatLon={(lat, lon, zoom) =>
+              mapHandleRef.current?.flyToLatLon(lat, lon, zoom)
+            }
+            onBack={closeAddPlotMode}
+            onSave={handleSaveRelayPlot}
+          />
+        ) : (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="ph-head">
+              <h2>
+                Plots <span className="count">{activePlots.length}</span>
+              </h2>
+              <span className="small inline-flex items-center gap-1">
+                <Clock size={14} weight="light" aria-hidden="true" />
+                <span>
+                  Checked {formatCheckedLabel(batch?.completedAt || batch?.createdAt)}
+                </span>
+              </span>
+              <span className="grow" />
+            </div>
+
+            <div className="lockbar">
+              <LockSimple
+                size={17}
+                weight="fill"
+                className="lockbar-icon"
+                aria-hidden="true"
+              />
+              <span>
+                Approved by {batch?.signedByName || "Compliance officer"} | locked
+              </span>
+            </div>
+
+            <label className="search input h-[44px]">
+              <MagnifyingGlass
+                size={18}
+                weight="light"
+                className="adorn"
+                aria-hidden="true"
+              />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search plot, village, district or permit"
+                aria-label="Search plot, village, district or permit"
+              />
+            </label>
+
+            <div className="filters">
+              <button
+                type="button"
+                aria-pressed={plotFilter === "all"}
+                onClick={() => setPlotFilter("all")}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                aria-pressed={plotFilter === "pass"}
+                onClick={() => setPlotFilter("pass")}
+              >
+                <span className="dot pass" />
+                <span>Ready</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={plotFilter === "review"}
+                onClick={() => setPlotFilter("review")}
+              >
+                <span className="dot review" />
+                <span>Review</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={plotFilter === "block"}
+                onClick={() => setPlotFilter("block")}
+              >
+                <span className="dot block" />
+                <span>Not ready</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={plotFilter === "near"}
+                onClick={() => setPlotFilter("near")}
+              >
+                <TreeEvergreen size={15} weight="light" aria-hidden="true" />
+                <span>Within 3 km</span>
+              </button>
+            </div>
+
+            <div className="plist">
+              {activePlots.length === 0 ? (
+                <div className="card-2 nop">
+                  <MapPinArea size={30} weight="light" aria-hidden="true" />
+                  <b className="font-semibold">No plots in this group yet</b>
+                  <span className="small">
+                    Add plots one by one, or upload a file with many plots.
+                  </span>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-lime btn-sm"
+                      disabled={isLocked}
+                      onClick={openAddPlotMode}
+                    >
+                      <Plus size={15} weight="regular" aria-hidden="true" />
+                      <span>Add plot</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-line btn-sm"
+                      disabled={isLocked}
+                      onClick={() => openUploadModal(false)}
+                    >
+                      <UploadSimple size={15} weight="light" aria-hidden="true" />
+                      <span>Upload plots</span>
+                    </button>
+                  </div>
+                </div>
+              ) : filteredPlots.length === 0 ? (
+                <div className="card-2 grid justify-items-center gap-2 p-5 text-center">
+                  <MagnifyingGlass
+                    size={28}
+                    weight="light"
+                    className="text-[var(--faint)]"
+                    aria-hidden="true"
+                  />
+                  <p className="small m-0">
+                    No plots match. Try another search or filter.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-line btn-sm"
+                    onClick={() => {
+                      setSearchQuery("");
+                      setPlotFilter("all");
+                    }}
+                  >
+                    Clear filters
+                  </button>
+                </div>
+              ) : (
+                filteredPlots.map((plot) => {
+                  const st = statusKeyOf(plot);
+                  return (
+                    <button
+                      key={plot.id}
+                      type="button"
+                      className={`pc ${st}`}
+                      aria-current={plot.id === selectedPlotId ? "true" : undefined}
+                      onClick={() => selectPlot(plot)}
+                    >
+                      <span className="shape">
+                        <PlotThumbSvg plot={plot} />
+                      </span>
+                      <span>
+                        <b>{plot.plotRef}</b>
+                        <span className="l2">
+                          {plot.farmerName} | {plot.gnDivision}
+                        </span>
+                        <span className="l3">
+                          <span className={`chip st-${st}`}>
+                            {st === "pass" ? (
+                              <CheckCircle size={14} weight="fill" aria-hidden="true" />
+                            ) : st === "review" ? (
+                              <WarningCircle size={14} weight="fill" aria-hidden="true" />
+                            ) : (
+                              <XCircle size={14} weight="fill" aria-hidden="true" />
+                            )}
+                            <span>{statusLabelOf(st)}</span>
+                          </span>
+                          {plot.permitType ? (
+                            <span className="chip chip-line">
+                              {plot.permitType === "RP"
+                                ? "Replanting permit"
+                                : "New planting permit"}
+                            </span>
+                          ) : null}
+                        </span>
+                      </span>
+                      <span className="side">
+                        <span className="ha">{plot.areaHa.toFixed(2)} ha</span>
+                        <span className="small">
+                          {plot.wdpaOverlap
+                            ? "In reserve"
+                            : `${plot.nearestReserveKm.toFixed(1)} km to reserve`}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+      </Panel>
+
+      {/* Right summary & alerts cards */}
+      <aside className={`rc ${rcWide ? "wide" : ""}`} aria-label="Group summary">
+        <section className={`sc panel ${sumCardMin ? "min" : ""}`}>
+          <div className="sc-h">
+            <h3>
+              <ChartDonut size={19} weight="light" className="ph-light" aria-hidden="true" />
+              <span>This group</span>
+            </h3>
+            <IconButton
+              flat
+              aria-label={rcWide ? "Make narrower" : "Make wider"}
+              title={rcWide ? "Make narrower" : "Make wider"}
+              onClick={toggleRcWide}
+            >
+              {rcWide ? (
+                <ArrowsInLineHorizontal size={15} weight="light" aria-hidden="true" />
+              ) : (
+                <ArrowsOutLineHorizontal size={15} weight="light" aria-hidden="true" />
+              )}
+            </IconButton>
+            <IconButton
+              flat
+              aria-label={sumCardMin ? "Expand" : "Minimise"}
+              title={sumCardMin ? "Expand" : "Minimise"}
+              onClick={() => setSumCardMin((prev) => !prev)}
+            >
+              {sumCardMin ? (
+                <Plus size={15} weight="light" aria-hidden="true" />
+              ) : (
+                <Minus size={15} weight="light" aria-hidden="true" />
+              )}
+            </IconButton>
+          </div>
+          <div className="sc-b kpis">
+            <div className="kpi good">
+              <span className="ti">
+                <TreeEvergreen size={20} weight="light" aria-hidden="true" />
+              </span>
+              <span className="v">
+                <CountUpNumber value={kpis.forestFreeHa} decimals={2} />
+                <small>ha</small>
+              </span>
+              <span className="l">Forest-free land checked</span>
+            </div>
+            <div className="kpi bad">
+              <span className="ti">
+                <WarningOctagon size={20} weight="light" aria-hidden="true" />
+              </span>
+              <span className="v">
+                <CountUpNumber value={kpis.insideProtectedHa} decimals={2} />
+                <small>ha</small>
+              </span>
+              <span className="l">
+                Inside protected forest | nearest: {kpis.nearestName}
+              </span>
+            </div>
+            <div className="kpi neutral">
+              <span className="ti">
+                <Plant size={20} weight="light" aria-hidden="true" />
+              </span>
+              <span className="v">
+                <CountUpNumber value={kpis.farmersKept} decimals={0} />
+                <small>farmers</small>
+              </span>
+              <span className="l">
+                Kept selling after replanting was confirmed
+              </span>
+            </div>
+          </div>
+        </section>
+
+        <section className={`sc panel ${alertsCardMin ? "min" : ""}`}>
+          <div className="sc-h">
+            <h3>
+              <Siren size={19} weight="light" className="ph-light" aria-hidden="true" />
+              <span>Forest alerts</span>
+              <Chip variant="block" className="h-[22px]">
+                {displayedAlerts.length}
+              </Chip>
+            </h3>
+            <IconButton
+              flat
+              aria-label={alertsCardMin ? "Expand" : "Minimise"}
+              title={alertsCardMin ? "Expand" : "Minimise"}
+              onClick={() => setAlertsCardMin((prev) => !prev)}
+            >
+              {alertsCardMin ? (
+                <Plus size={15} weight="light" aria-hidden="true" />
+              ) : (
+                <Minus size={15} weight="light" aria-hidden="true" />
+              )}
+            </IconButton>
+          </div>
+          <div className="sc-b">
+            {displayedAlerts.length > 0 ? (
+              <div>
+                {displayedAlerts.slice(0, 4).map((alert) => {
+                  const targetPlot = activePlots.find(
+                    (p) => p.id === alert.plot_id || p.plotRef === alert.plot_ref,
+                  );
+                  return (
+                    <div
+                      key={alert.alert_id}
+                      className={`alert ${alert.severity === "AMBER" ? "amber" : ""}`}
+                    >
+                      <div className="ah">
+                        <WarningOctagon size={16} weight="fill" aria-hidden="true" />
+                        <span>
+                          {alert.plot_ref} | {alert.gn_division}
+                        </span>
+                      </div>
+                      <p>{alert.summary}</p>
+                      <div className="ab">
+                        {targetPlot ? (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => selectPlot(targetPlot)}
+                          >
+                            <CrosshairSimple size={14} weight="light" aria-hidden="true" />
+                            <span>Show</span>
+                          </button>
+                        ) : null}
+                        <a
+                          href={alert.wa_me_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn btn-sm"
+                        >
+                          <WhatsappLogo size={14} weight="light" aria-hidden="true" />
+                          <span>WhatsApp</span>
+                        </a>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="Alert report with no personal data"
+                          onClick={() => setSummaryOpen(true)}
+                        >
+                          <FileArrowDown size={14} weight="light" aria-hidden="true" />
+                          <span>Report</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="card-2 flex items-center gap-2.5 p-3.5">
+                <ShieldCheck
+                  size={24}
+                  weight="light"
+                  className="shrink-0 text-[var(--pass)]"
+                  aria-hidden="true"
+                />
+                <span className="small">No alerts in this group.</span>
+              </div>
+            )}
+
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                className="btn btn-line btn-sm"
+                disabled={watchdogScanning || !batch}
+                onClick={() => void handleWatchdogScan()}
+              >
+                {watchdogScanning ? (
+                  <span className="spin" />
+                ) : (
+                  <Scan size={15} weight="light" aria-hidden="true" />
+                )}
+                <span>
+                  {watchdogScanning
+                    ? "Scanning satellite images..."
+                    : "Scan for forest clearing"}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setSummaryOpen(true)}
+              >
+                <FileText size={15} weight="light" aria-hidden="true" />
+                <span>Summary for Forest Dept and RDD</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      {/* Bottom map command bar + proposed stepper + map key */}
+      <form
+        className="cmdbar glass-dark"
+        autoComplete="off"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const q =
+            cmdInput.trim() || "Show plots within 3 km of Sinharaja";
+          setCmdInput("");
+          setAssistantInitialPrompt(q);
+          setAssistantOpen(true);
+        }}
+      >
+        <AssistantOrb size="sm" />
+        <input
+          value={cmdInput}
+          onChange={(e) => setCmdInput(e.target.value)}
+          placeholder={`Ask ${BRAND.assistantName}: "Show plots within 3 km of Sinharaja"`}
+          aria-label={`Ask ${BRAND.assistantName}`}
+        />
+        <button type="submit" className="btn btn-lime btn-sm">
+          Ask
+        </button>
+      </form>
+
+      <div className="stepper glass-dark">
+        <span className="design-only proposed">proposed</span>
+        <button
+          type="button"
+          aria-label="Previous plot"
+          onClick={() => stepPlot(-1)}
+        >
+          <CaretLeft size={15} weight="regular" aria-hidden="true" />
+        </button>
+        <span className="sv">
+          <b>
+            {selectedPlot
+              ? activePlots.findIndex((p) => p.id === selectedPlot.id) + 1
+              : activePlots.length > 0
+                ? 1
+                : 0}
+          </b>{" "}
+          of {activePlots.length} plots
+        </span>
+        <button
+          type="button"
+          aria-label="Next plot"
+          onClick={() => stepPlot(1)}
+        >
+          <CaretRight size={15} weight="regular" aria-hidden="true" />
+        </button>
+      </div>
+
+      <div className="mapctl">
+        <div className={`legend ${legendOpen ? "on" : ""}`}>
+          <button
+            type="button"
+            className="lgbtn"
+            aria-expanded={legendOpen}
+            onClick={() => setLegendOpen((prev) => !prev)}
+          >
+            <StackSimple size={17} weight="light" aria-hidden="true" />
+            <span>Map key</span>
+          </button>
+          <div className="lg-b panel">
+            <div className="li">
+              <span
+                className="sw"
+                style={{
+                  borderColor: "#3FD08A",
+                  background: "rgba(63,208,138,.25)",
+                }}
+              />
+              <span>Ready</span>
+            </div>
+            <div className="li">
+              <span
+                className="sw"
+                style={{
+                  borderColor: "#F5B53C",
+                  background: "rgba(245,181,60,.25)",
+                }}
+              />
+              <span>Needs review</span>
+            </div>
+            <div className="li">
+              <span
+                className="sw"
+                style={{
+                  borderColor: "#FF5A4C",
+                  background: "rgba(255,90,76,.35)",
+                }}
+              />
+              <span>Not ready</span>
+            </div>
+            <div className="li">
+              <span
+                className="sw"
+                style={{
+                  borderColor: "#FF7A66",
+                  borderStyle: "dashed",
+                  background: "rgba(255,90,76,.08)",
+                }}
+              />
+              <span>Protected forest</span>
+            </div>
+            <p className="small m-0 mt-1">
+              Showing nearby reserves. Every plot is checked against all of Sri Lanka&apos;s reserves.
+            </p>
+          </div>
+        </div>
+
+        <div className="zoomp">
+          <button
+            type="button"
+            aria-label="Zoom in"
+            onClick={() => mapHandleRef.current?.zoomIn()}
+          >
+            <Plus size={18} weight="light" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom out"
+            onClick={() => mapHandleRef.current?.zoomOut()}
+          >
+            <Minus size={18} weight="light" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Mini map + Work views */}
+      {activeView !== "map" && batch ? (
+        <WatchMiniMap
+          plots={batch.plots}
+          reserves={reservesGeoJson}
+          onOpenMap={() => setActiveView("map")}
+          onSelectPlot={selectPlot}
+        />
+      ) : null}
+
+      {activeView === "volume" && batch ? (
+        <VolumeChecksView
+          key={batch.id}
+          batch={batch}
+          isLocked={Boolean(isLocked)}
+          ledgerYear={ledgerYear}
+          ledgerEntries={ledgerEntries}
+          savingCustoms={customsSaving}
+          onSaveCustoms={handleSaveCustoms}
+          onRequestResetWorkspace={() => setResetOpen(true)}
+        />
+      ) : null}
+
+      {activeView === "export" && batch ? (
+        <ExportSignOffView
+          key={batch.id}
+          batch={batch}
+          isLocked={Boolean(isLocked)}
+          signing={signing}
+          exportBusy={exportBusy}
+          signOffError={signOffError}
+          onOpenPlot={selectPlot}
+          onSignOff={handleSignOff}
+          onDownloadTraces={handleDownloadTraces}
+          onDownloadDossier={handleDownloadDossier}
+        />
+      ) : null}
+
+      <UploadPlotsModal
+        open={uploadOpen}
+        firstVisit={uploadFirstVisit}
+        hasActiveGroup={Boolean(batch)}
+        isCurrentGroupLocked={Boolean(isLocked)}
+        currentGroupPlotCount={activePlots.length}
+        currentGroupHsCode={batch?.hsCode || "4001"}
+        currentGroupPct={batch?.naturalRubberPct || 100}
+        isProcessing={batch?.status === "PROCESSING"}
+        completedPlots={batch?.completedPlots || 0}
+        totalPlots={batch?.totalPlots || 0}
+        onClose={() => {
+          setUploadOpen(false);
+          setUploadFirstVisit(false);
+        }}
+        onStartNewGroupAudit={handleStartNewGroupAudit}
+        onAppendToCurrentGroup={handleAppendToCurrentGroup}
+        onAddOneByOne={(createNewFirst) => {
+          if (createNewFirst || !batch) {
+            setNewGroupThenAdd(true);
+            setNewGroupInput("");
+            setNewGroupOpen(true);
+          } else {
+            openAddPlotMode();
+          }
+        }}
+        onLoadSample={handleLoadSample}
+      />
+
+      {/* New Group Dialog */}
+      <DialogModal
+        open={newGroupOpen}
+        onClose={() => {
+          setNewGroupOpen(false);
+          setNewGroupThenAdd(false);
+        }}
+        title="New group"
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-line"
+              onClick={() => {
+                setNewGroupOpen(false);
+                setNewGroupThenAdd(false);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-lime"
+              disabled={!newGroupInput.trim() || dialogBusy}
+              onClick={() => void handleCreateGroup()}
+            >
+              {dialogBusy ? "Creating..." : "Create group"}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <span className="label">Group name</span>
+          <label className="input">
+            <Stack size={18} weight="light" className="adorn" aria-hidden="true" />
+            <input
+              value={newGroupInput}
+              onChange={(e) => setNewGroupInput(e.target.value)}
+              placeholder="e.g. Dec 2026 Shipment #15"
+              autoFocus
+            />
+          </label>
+          <span className="hint">
+            Name it the way you work: a shipment, an audit, or a watchlist.
+          </span>
+        </div>
+      </DialogModal>
+
+      {/* Rename Group Dialog */}
+      <DialogModal
+        open={renameOpen}
+        onClose={() => setRenameOpen(false)}
+        title="Rename group"
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-line"
+              onClick={() => setRenameOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-lime"
+              disabled={!renameInput.trim() || dialogBusy}
+              onClick={() => void handleRenameGroup()}
+            >
+              {dialogBusy ? "Saving..." : "Save"}
+            </button>
+          </>
+        }
+      >
+        <div className="field">
+          <span className="label">Group name</span>
+          <label className="input">
+            <Stack size={18} weight="light" className="adorn" aria-hidden="true" />
+            <input
+              value={renameInput}
+              onChange={(e) => setRenameInput(e.target.value)}
+              autoFocus
+            />
+          </label>
+        </div>
+      </DialogModal>
+
+      {/* Delete Draft Group Dialog */}
+      <DialogModal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title="Delete this draft group?"
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-line"
+              onClick={() => setDeleteOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={dialogBusy}
+              onClick={() => void handleDeleteGroup()}
+            >
+              <Trash size={16} weight="light" aria-hidden="true" />
+              <span>{dialogBusy ? "Deleting..." : "Delete group"}</span>
+            </button>
+          </>
+        }
+      >
+        <p className="m-0 text-[var(--ink-2)]">
+          <b>{batch?.batchLabel}</b> and its {activePlots.length} plots will be deleted. This can&apos;t be undone.
+        </p>
+      </DialogModal>
+
+      {/* Reset Workspace Dialog */}
+      <DialogModal
+        open={resetOpen}
+        onClose={() => setResetOpen(false)}
+        title="Reset your workspace?"
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-line"
+              onClick={() => setResetOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={dialogBusy}
+              onClick={() => void handleResetWorkspace()}
+            >
+              {dialogBusy ? "Resetting..." : "Reset workspace"}
+            </button>
+          </>
+        }
+      >
+        <p className="m-0 mb-2.5 text-[var(--ink-2)]">
+          This deletes your draft and sample groups so you can start fresh.
+        </p>
+        <div className="card-2 flex items-center gap-2.5 rounded-[12px] p-3">
+          <LockSimple
+            size={18}
+            weight="fill"
+            className="shrink-0 text-[var(--forest-3)]"
+            aria-hidden="true"
+          />
+          <span className="small">Approved groups are kept and stay locked.</span>
+        </div>
+      </DialogModal>
+
+      {/* Forest Department and RDD Summary Dialog */}
+      <DialogModal
+        open={summaryOpen}
+        onClose={() => setSummaryOpen(false)}
+        title="Forest Department and RDD summary"
+        subtitle={`${summaryData.batchName} | ${summaryData.totalPlots} plots | checked ${summaryData.checkedLabel}`}
+        wide
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn btn-line"
+              onClick={() => {
+                const txt = buildWatchdogSummaryPlainText(summaryData);
+                void navigator.clipboard?.writeText(txt).catch(() => {});
+                showToast("Summary copied", "check-circle");
+              }}
+            >
+              <Copy size={16} weight="light" aria-hidden="true" />
+              <span>Copy</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-lime"
+              onClick={() => {
+                const html = buildPrintableWatchdogSummaryHtml(summaryData, "en");
+                printHtmlDocument(html, "forest-dept-rdd-summary.html");
+                showToast("Summary ready to print or save as PDF", "check-circle");
+              }}
+            >
+              <Printer size={16} weight="light" aria-hidden="true" />
+              <span>Print or save PDF</span>
+            </button>
+          </>
+        }
+      >
+        <div className="mb-3 flex items-center gap-2.5 rounded-[12px] bg-[var(--pass-bg)] px-3 py-2.5">
+          <ShieldCheck
+            size={18}
+            weight="fill"
+            className="shrink-0 text-[var(--pass)]"
+            aria-hidden="true"
+          />
+          <span className="small text-[var(--ink)]">
+            No farmer names, ID numbers or phone numbers in this summary.
+          </span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="sumtab">
+            <thead>
+              <tr>
+                <th>Protected forest</th>
+                <th className="n">Inside</th>
+                <th className="n">Within 3 km</th>
+                <th className="n">3-10 km</th>
+                <th className="n">Over 10 km</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summaryData.rows.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="small py-3">
+                    No active plots in this group.
+                  </td>
+                </tr>
+              ) : (
+                summaryData.rows.map((row) => (
+                  <tr key={row.reserveName}>
+                    <td>{row.reserveName}</td>
+                    <td className="n">{row.inside}</td>
+                    <td className="n">{row.within3Km}</td>
+                    <td className="n">{row.from3To10Km}</td>
+                    <td className="n">{row.over10Km}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+        {summaryData.nearPlots.length > 0 ? (
+          <>
+            <div className="label mb-1.5 mt-3.5">
+              Plots inside or within 3 km
+            </div>
+            <ul className="small m-0 grid gap-1 pl-4">
+              {summaryData.nearPlots.map((p) => (
+                <li key={p.plotRef}>
+                  {p.plotRef} | {p.gnDivision}, {p.district} | {p.distanceText}{" "}
+                  {p.reserveName}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+      </DialogModal>
+
+      <AssistantPanel
+        open={assistantOpen}
+        onClose={() => setAssistantOpen(false)}
+        activeTab="watch"
+        idToken={idToken}
+        userName={orgName}
+        question="How can I help with this group?"
+        hint={`${BRAND.assistantName} reads your group and the EU rules, and explains results. It never changes a result, signs off or exports.`}
+        suggestions={suggestions}
+        screenContext={{
+          batch_id: batch?.isBackendSynced ? batch.id : null,
+          selected_plot_id: selectedPlot?.id ?? null,
+          active_view: activeView,
+          plot_filter: plotFilter,
+          is_sample: batch?.isSample ?? false,
+        }}
+        initialPrompt={assistantInitialPrompt}
+        onInitialPromptConsumed={() => setAssistantInitialPrompt(null)}
+        onUiActions={handleAssistantUiActions}
+        onSelectPlot={(summary) => {
+          const match = activePlots.find(
+            (p) => p.id === summary.plot_id || p.plotRef === summary.plot_ref,
+          );
+          if (match) selectPlot(match);
+        }}
+        onOrbStateChange={setAssistantOrbState}
+      />
+
+      <HowItWorksModal
+        open={howItWorksOpen}
+        onClose={() => setHowItWorksOpen(false)}
+      />
+    </div>
+  );
+}

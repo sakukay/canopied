@@ -2,7 +2,15 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ArrowRight, Lock, LogIn, ShieldCheck, Trees, UserPlus } from "lucide-react";
+import {
+  ArrowRight,
+  LockSimple,
+  ShieldCheck,
+  SignIn,
+  TreeEvergreen,
+  UserPlus,
+} from "@phosphor-icons/react";
+import { LogoMark } from "@/components/kit/LogoMark";
 import { BRAND } from "@/config/brand";
 import type { WorkspaceOrgType } from "@/lib/api";
 import {
@@ -97,17 +105,26 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-8 sm:px-6">
+      <div className="flex items-center justify-between gap-3">
+        <Link href="/" className="inline-flex items-center gap-2.5 text-[17px] font-bold tracking-tight text-[var(--ink)] no-underline">
+          <LogoMark />
+          <span>{BRAND.appName}</span>
+        </Link>
+        <Link href="/check" className="btn btn-line btn-sm">
+          <span>Plot Check</span>
+        </Link>
+      </div>
       <div className="grid gap-6 md:grid-cols-12">
         <section className="flex flex-col justify-between gap-5 rounded-[8px] border border-border bg-surface p-6 md:col-span-5">
           <div className="flex flex-col gap-4">
             <div className="flex items-center gap-2.5">
               <span className="flex h-10 w-10 items-center justify-center rounded-[6px] bg-brand-soft text-brand">
-                <Trees className="h-5 w-5" aria-hidden="true" />
+                <TreeEvergreen size={20} weight="light" aria-hidden="true" />
               </span>
               <div>
                 <p className="text-xs font-semibold text-brand">{BRAND.appName}</p>
                 <h1 className="text-xl font-semibold tracking-[-0.02em] text-ink-primary">
-                  Supply &amp; Forest Watch
+                  Forest Watch
                 </h1>
               </div>
             </div>
@@ -119,14 +136,14 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
 
             <ul className="flex flex-col gap-2.5 text-xs leading-5 text-ink-secondary">
               <li className="flex items-start gap-2">
-                <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                <LockSimple size={16} weight="light" className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
                 <span>
                   Every organization receives an isolated tenant workspace protected by server JWT
                   verification and Firestore security rules.
                 </span>
               </li>
               <li className="flex items-start gap-2">
-                <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-brand" aria-hidden="true" />
+                <ShieldCheck size={16} weight="light" className="mt-0.5 shrink-0 text-brand" aria-hidden="true" />
                 <span>
                   Deed and field photos are processed strictly in RAM with automatic Sri Lankan NIC
                   and phone masking under PDPA 2022.
@@ -147,7 +164,7 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
               className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 text-xs font-semibold text-brand hover:underline"
             >
               <span>Open Forest-Safe Plot Check</span>
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <ArrowRight size={14} weight="regular" aria-hidden="true" />
             </Link>
           </div>
         </section>
@@ -175,7 +192,7 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
                   : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
-              <LogIn className="h-4 w-4 text-brand" aria-hidden="true" />
+              <SignIn size={16} weight="light" className="text-brand" aria-hidden="true" />
               <span>Sign in</span>
             </button>
 
@@ -193,7 +210,7 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
                   : "text-ink-secondary hover:text-ink-primary"
               }`}
             >
-              <UserPlus className="h-4 w-4 text-brand" aria-hidden="true" />
+              <UserPlus size={16} weight="light" className="text-brand" aria-hidden="true" />
               <span>Create account</span>
             </button>
           </div>
@@ -302,12 +319,12 @@ export default function WatchAuthGate({ onBeforeRegister, onAuthenticated }: Wat
             >
               {mode === "signin" ? (
                 <>
-                  <LogIn className="h-4 w-4" aria-hidden="true" />
+                  <SignIn size={16} weight="light" aria-hidden="true" />
                   <span>{submitting ? "Signing in..." : "Sign in"}</span>
                 </>
               ) : (
                 <>
-                  <UserPlus className="h-4 w-4" aria-hidden="true" />
+                  <UserPlus size={16} weight="light" aria-hidden="true" />
                   <span>
                     {submitting ? "Creating workspace..." : "Create isolated workspace"}
                   </span>

@@ -683,6 +683,7 @@ export interface WorkspaceLedgerResponse {
 export interface BatchKpis {
   forest_free_verified_ha: number;
   forest_clearing_found_ha: number;
+  inside_protected_forest_ha?: number;
   farmers_kept_selling: number;
   replanting_pending_review: number;
   nearest_flagged_reserve_km: number | null;
@@ -831,6 +832,14 @@ export interface BatchAuditAcceptedResponse {
   completed_plots: number;
   total_plots: number;
   deduplicated: boolean;
+}
+
+export interface AppendBatchPlotsResponse {
+  batch_id: string;
+  status: "PROCESSING" | "READY" | "APPROVED" | "FAILED";
+  added_plot_ids: string[];
+  completed_plots: number;
+  total_plots: number;
 }
 
 export interface BatchStatusResponse {
@@ -1054,6 +1063,122 @@ export async function listWorkspaceBatches(
   }
   const data = (await response.json()) as { batches?: BatchSummaryItem[] };
   return Array.isArray(data.batches) ? data.batches : [];
+}
+
+export async function createWorkspaceBatch(
+  idToken: string,
+  payload: {
+    label: string;
+    hs_code?: string;
+    net_mass_kg?: number;
+    commodity_content_ratio?: number;
+    harvest_days?: number;
+    supplementary_unit_value?: number | null;
+  },
+  signal?: AbortSignal,
+): Promise<BatchStatusResponse> {
+  const response = await fetch(`${API_BASE_URL}/workspace/batches`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to create group (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as BatchStatusResponse;
+}
+
+export async function renameWorkspaceBatch(
+  idToken: string,
+  batchId: string,
+  label: string,
+  signal?: AbortSignal,
+): Promise<BatchStatusResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}`,
+    {
+      method: "PATCH",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ label }),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to rename group (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as BatchStatusResponse;
+}
+
+export async function deleteWorkspaceBatch(
+  idToken: string,
+  batchId: string,
+  signal?: AbortSignal,
+): Promise<{ deleted: boolean; batch_id: string }> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}`,
+    {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: "application/json",
+      },
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to delete group (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as { deleted: boolean; batch_id: string };
+}
+
+export async function appendPlotsToBatch(
+  idToken: string,
+  batchId: string,
+  plotsGeojson: BatchAuditRequestPayload["plots_geojson"],
+  signal?: AbortSignal,
+): Promise<AppendBatchPlotsResponse> {
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/plots`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({ plots_geojson: plotsGeojson }),
+      signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Failed to add plots to group (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as AppendBatchPlotsResponse;
 }
 
 export async function startBatchAudit(

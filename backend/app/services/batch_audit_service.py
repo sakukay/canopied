@@ -39,6 +39,11 @@ def _format_arp_display(
         return f"{area_ha:.2f} ha"
 
 
+def _format_owner_name(raw_owner: Any) -> str:
+    cleaned = redact_pii_in_text(" ".join(str(raw_owner or "").split())).strip()
+    return cleaned or "Unnamed grower"
+
+
 def _build_plot_record(
     plot_spec: dict[str, Any],
     result: PlotPipelineResult,
@@ -87,7 +92,7 @@ def _build_plot_record(
         "permit_type": permit.permit_type if permit and permit.valid else None,
         "replanting_year": permit.year if permit and permit.valid else None,
         "legality_tier": int(plot_spec.get("legality_tier") or 2),
-        "owner_name": redact_pii_in_text(plot_spec.get("owner_name") or "") or "Masked Owner",
+        "owner_name": _format_owner_name(plot_spec.get("owner_name")),
         "wdpa_overlap": bool(wdpa.wdpa_overlap) if wdpa is not None else False,
         "nearest_reserve_km": (
             round(float(wdpa.nearest_reserve_km), 2)
@@ -144,7 +149,7 @@ def _build_error_plot_record(plot_spec: dict[str, Any], error_detail: str) -> di
             "permit_type": None,
             "replanting_year": None,
             "legality_tier": int(plot_spec.get("legality_tier") or 2),
-            "owner_name": redact_pii_in_text(plot_spec.get("owner_name") or "") or "Masked Owner",
+            "owner_name": _format_owner_name(plot_spec.get("owner_name")),
             "wdpa_overlap": False,
             "nearest_reserve_km": None,
             "nearest_reserve_name": None,
@@ -214,6 +219,32 @@ class BatchAuditService:
                 rule_pack=rule_pack or self._rule_pack,
             ),
             name=f"batch-audit-{batch_id}",
+        )
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    def start_append_plots_audit(
+        self,
+        *,
+        tenant_uid: str,
+        batch_id: str,
+        plot_specs: list[dict[str, Any]],
+        initial_completed: int,
+        pipeline: PlotAuditPipeline,
+        rule_pack: dict[str, Any] | None = None,
+    ) -> asyncio.Task[None]:
+        """Schedule a bounded-concurrency append audit for newly added plots in an existing group."""
+        task = asyncio.create_task(
+            self._run_append_job(
+                tenant_uid=tenant_uid,
+                batch_id=batch_id,
+                plot_specs=plot_specs,
+                initial_completed=initial_completed,
+                pipeline=pipeline,
+                rule_pack=rule_pack or self._rule_pack,
+            ),
+            name=f"batch-append-{batch_id}",
         )
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -353,6 +384,69 @@ class BatchAuditService:
                     {
                         "status": "FAILED",
                         "error_message": redact_pii_in_text(f"Batch audit failed: {type(exc).__name__}"),
+                    },
+                )
+            except Exception:
+                pass
+
+    async def _run_append_job(
+        self,
+        *,
+        tenant_uid: str,
+        batch_id: str,
+        plot_specs: list[dict[str, Any]],
+        initial_completed: int,
+        pipeline: PlotAuditPipeline,
+        rule_pack: dict[str, Any],
+    ) -> None:
+        progress_lock = asyncio.Lock()
+        progress_state = {"completed": max(0, initial_completed)}
+        try:
+            await asyncio.gather(
+                *[
+                    self._audit_single_plot(
+                        tenant_uid=tenant_uid,
+                        batch_id=batch_id,
+                        plot_spec=spec,
+                        pipeline=pipeline,
+                        rule_pack=rule_pack,
+                        progress_lock=progress_lock,
+                        progress_state=progress_state,
+                    )
+                    for spec in plot_specs
+                ]
+            )
+            all_plots = await asyncio.to_thread(self._repo.list_plots, tenant_uid, batch_id)
+            integrity_issues = detect_batch_integrity_issues(all_plots)
+            kpis = compute_batch_kpis(all_plots)
+            try:
+                await asyncio.to_thread(
+                    self._repo.update_batch,
+                    tenant_uid,
+                    batch_id,
+                    {
+                        "status": "READY",
+                        "completed_plots": len(all_plots),
+                        "total_plots": len(all_plots),
+                        "integrity_issues": integrity_issues,
+                        "kpis": kpis,
+                        "completed_at": _utc_now_iso(),
+                    },
+                )
+            except KeyError:
+                logger.info("Batch %s was cleared before append completion update.", batch_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("Batch append %s failed unexpectedly: %s", batch_id, type(exc).__name__)
+            try:
+                await asyncio.to_thread(
+                    self._repo.update_batch,
+                    tenant_uid,
+                    batch_id,
+                    {
+                        "status": "FAILED",
+                        "error_message": redact_pii_in_text(f"Plot append failed: {type(exc).__name__}"),
                     },
                 )
             except Exception:

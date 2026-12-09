@@ -15,7 +15,11 @@ export default function AppHeader() {
   const onCheck = pathname?.startsWith("/check");
   const onWatch = pathname?.startsWith("/watch");
 
-  if (pathname?.startsWith("/shell-preview") || pathname?.startsWith("/check")) {
+  if (
+    pathname?.startsWith("/shell-preview") ||
+    pathname?.startsWith("/check") ||
+    pathname?.startsWith("/watch")
+  ) {
     return <PwaServiceWorkerRegistrar />;
   }
 
@@ -70,7 +74,7 @@ export default function AppHeader() {
               }`}
             >
               <ShieldCheck className="h-4 w-4" aria-hidden="true" />
-              <span>Supply Watch</span>
+              <span>Forest Watch</span>
             </Link>
           </nav>
         </div>
