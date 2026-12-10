@@ -56,11 +56,15 @@
   .atlas{position:fixed;z-index:60;top:12px;right:12px;bottom:12px;width:min(420px,calc(100vw - 24px));display:flex;flex-direction:column;border-radius:24px;background:#fff;box-shadow:0 30px 80px -20px rgba(0,0,0,.5),inset 0 0 0 1px var(--line);transform:translateX(calc(100% + 24px));opacity:0;pointer-events:none;transition:transform var(--t-slow) var(--ease-out),opacity var(--t-norm),width var(--t-slow) var(--ease-out);overflow:hidden}
   .atlas.on{transform:none;opacity:1;pointer-events:auto}
   .atlas.wide{width:min(760px,calc(100vw - 110px))}
-  .at-head{display:flex;align-items:center;gap:10px;padding:14px 14px 12px 16px;border-bottom:1px solid var(--line)}
-  .at-head .icon-btn.sm{width:40px;height:40px;min-width:40px;min-height:40px;font-size:18px}
-  .at-head b{font-size:16px;letter-spacing:-.01em}
-  .at-head .sub{font-size:12px;color:var(--muted);display:block;font-weight:500}
-  .at-head .grow{flex:1}
+  .at-head{display:flex;align-items:center;gap:6px;padding:12px 12px 10px 14px;border-bottom:1px solid var(--line)}
+  .at-head > div{min-width:0}
+  .at-head .icon-btn.sm{width:36px;height:36px;min-width:36px;min-height:36px;font-size:17px;flex:none}
+  .at-head b{display:block;font-size:15.5px;line-height:1.2;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .at-head .sub{font-size:12px;line-height:1.25;color:var(--muted);display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .at-head .grow{flex:1;min-width:4px}
+  @media (pointer:coarse){
+    .at-head .icon-btn.sm{width:40px;height:40px;min-width:40px;min-height:40px;font-size:18px}
+  }
   .at-body{flex:1;overflow:auto;padding:18px 18px 8px;scroll-behavior:smooth}
   .at-empty{display:grid;justify-items:start;gap:14px;padding-top:min(12vh,90px)}
   .at-hello{font-size:30px;line-height:1.1;letter-spacing:-.03em;font-weight:640;margin:6px 0 0}

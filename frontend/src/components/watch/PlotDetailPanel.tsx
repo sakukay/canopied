@@ -206,10 +206,14 @@ export default function PlotDetailPanel({
   function renderSatelliteFigure(kind: "2020" | "today") {
     const url = kind === "2020" ? plot.thumb2020Url : plot.thumb2026Url;
     const isBroken = failedThumbs[kind];
+    const isFallback = !url || isBroken;
     const stroke = kind === "2020" ? "#FFFFFF" : STROKE_BY_STATUS[statusKey];
     return (
-      <figure key={`${plot.id}-${kind}-${url || "none"}`}>
-        {url && !isBroken ? (
+      <figure
+        key={`${plot.id}-${kind}-${url || "none"}`}
+        className={isFallback ? "sat-is-fallback" : undefined}
+      >
+        {!isFallback ? (
           <>
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -251,7 +255,7 @@ export default function PlotDetailPanel({
             </svg>
           </>
         ) : (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#1B3123] p-3 text-center text-[11.5px] text-white/80">
+          <div className="sat-fallback">
             <GlobeHemisphereWest size={20} weight="light" aria-hidden="true" />
             <span>
               {kind === "2020"

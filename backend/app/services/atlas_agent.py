@@ -343,6 +343,7 @@ class _AtlasRunContext:
     used_fallback: bool = False
     event_queue: asyncio.Queue[tuple[str, Any] | None] | None = None
     active_plot_count: int = 0
+    zero_hit_reserve_search: bool = False
 
 
 def _emit_stream_event(
@@ -645,6 +646,30 @@ def _sanitize_history(raw_history: list[dict[str, Any]] | None) -> list[dict[str
         if masked:
             cleaned.append({"role": role, "content": masked})
     return cleaned
+
+
+_ATTACHMENT_PLACEHOLDER_RE = re.compile(r"^Attached\s+\d+\s+file\(s\):", re.IGNORECASE)
+
+
+def _infer_language_from_history(
+    history: list[dict[str, str]],
+    fallback_lang: LanguageCode,
+) -> tuple[str, LanguageCode]:
+    """Infer target reply language from recent unambiguous conversation turns when current message is empty."""
+    for item in reversed(history):
+        content = (item.get("content") or "").strip()
+        if not content or _ATTACHMENT_PLACEHOLDER_RE.match(content):
+            continue
+        probe_en = detect_input_dialect(content, "en")
+        probe_si = detect_input_dialect(content, "si")
+        if probe_en == probe_si:
+            if probe_en in ("si", "singlish"):
+                return probe_en, "si"
+            if probe_en in ("ta", "tanglish"):
+                return probe_en, "ta"
+            if probe_en == "en":
+                return "en", "en"
+    return fallback_lang, fallback_lang
 
 
 def _build_support_greeting_reply(
@@ -2625,7 +2650,7 @@ class AtlasAgentService:
             tools=tools,
             generate_content_config=genai_types.GenerateContentConfig(
                 temperature=0.5,
-                max_output_tokens=900,
+                max_output_tokens=4096,
             ),
             disallow_transfer_to_parent=True,
             disallow_transfer_to_peers=True,
@@ -3054,10 +3079,13 @@ class AtlasAgentService:
                             )
                         )
 
-            detected = detect_input_dialect(clean_msg, safe_lang)
-            if audio_detected_lang in {"si", "ta", "singlish", "tanglish"} and detected == safe_lang:
-                detected = audio_detected_lang
-            reply_lang: LanguageCode = resolve_reply_language(detected, safe_lang)
+            if clean_msg:
+                detected = detect_input_dialect(clean_msg, safe_lang)
+                if audio_detected_lang in {"si", "ta", "singlish", "tanglish"} and detected == safe_lang:
+                    detected = audio_detected_lang
+                reply_lang: LanguageCode = resolve_reply_language(detected, safe_lang)
+            else:
+                detected, reply_lang = _infer_language_from_history(safe_history, safe_lang)
 
             has_attachments = len(non_audio_attachments) > 0
             safe_screen_ctx = redact_pii(dict(screen_context or {}))

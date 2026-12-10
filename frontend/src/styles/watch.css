@@ -16,9 +16,6 @@
   .watch-page .brow{display:flex;align-items:center;gap:8px;min-width:0}
   .watch-page .brow .bname{min-width:0}
   .watch-page .brow .icon-btn{width:32px;height:32px;flex:none}
-  .watch-page .gitem-row{display:flex;align-items:center;gap:4px;width:100%}
-  .watch-page .gitem-row > button:first-child{flex:1;min-width:0}
-  .watch-page .gitem-row > .gitem-edit{width:34px;height:34px;padding:0;justify-content:center;flex:none;color:var(--muted)}
   .watch-page .wonly{display:none!important}
   body.work .watch-page .wonly{display:grid!important}
   body.work .watch-page .gacts{display:none}
@@ -91,6 +88,10 @@
   .watch-page .sat figcaption{position:absolute;left:8px;bottom:8px;right:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;z-index:2}
   .watch-page .sat figcaption span{font-size:11.5px;font-weight:550;color:#fff;background:rgba(10,24,16,.62);backdrop-filter:blur(8px);padding:3px 8px;border-radius:var(--pill)}
   .watch-page .sat svg.sat-overlay-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .watch-page .sat figure.sat-is-fallback{display:flex;flex-direction:column;aspect-ratio:auto;min-height:160px;background:#1B3123}
+  .watch-page .lp.wide .sat figure.sat-is-fallback{min-height:184px}
+  .watch-page .sat .sat-fallback{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:42px 10px 10px;text-align:center;font-size:11.5px;line-height:1.3;color:rgba(255,255,255,.84)}
+  .watch-page .sat figure.sat-is-fallback figcaption{position:static;left:auto;right:auto;bottom:auto;padding:0 8px 8px;justify-content:flex-start;gap:5px}
   .watch-page .sat .zoom{position:absolute;right:8px;top:8px;width:30px;height:30px;border-radius:50%;border:0;background:rgba(255,255,255,.88);display:grid;place-items:center;z-index:2;color:var(--ink)}
   .watch-page .verdict{margin-top:14px;padding:14px;border-radius:16px;display:grid;gap:6px}
   .watch-page .verdict.block{background:var(--block-bg)}

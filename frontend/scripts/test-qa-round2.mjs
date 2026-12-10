@@ -121,7 +121,7 @@ test("Issue #52 Item 6: Mobile GPS pin padding offset math and map wiring", () =
 test("Issue #52 Items 7, 8, & 9: Inline rename, hovertip 3-col flex layout, and 3 km monitoring alert styling", () => {
   const watchSrc = readFrontend("src/components/watch/ForestWatchClient.tsx");
   assert.ok(watchSrc.includes('id="renameGroupInline"'));
-  assert.ok(watchSrc.includes("gitem-row"));
+  assert.ok(!watchSrc.includes("gitem-row"));
   assert.ok(watchSrc.includes("alert info"));
   assert.ok(watchSrc.includes("bufferMonitoringBadge"));
   assert.ok(watchSrc.includes("setProfileOpen(true)"));
@@ -130,5 +130,5 @@ test("Issue #52 Items 7, 8, & 9: Inline rename, hovertip 3-col flex layout, and 
   assert.ok(watchCss.includes("width:max-content!important;max-width:none!important;white-space:nowrap!important"));
   assert.ok(watchCss.includes(".watch-page .ht{display:flex!important;align-items:flex-start;gap:16px!important;white-space:nowrap!important}"));
   assert.ok(watchCss.includes(".watch-page .alert.info{"));
-  assert.ok(watchCss.includes(".watch-page .gitem-row{"));
+  assert.ok(!watchCss.includes(".watch-page .gitem-row{"));
 });
