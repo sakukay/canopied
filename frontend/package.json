@@ -1,0 +1,35 @@
+{
+  "name": "canopied-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "next lint",
+    "test": "node --test scripts/test-next-config-and-sw.mjs scripts/test-camera-capture.mjs scripts/test-atlas-chat.mjs scripts/test-design-kit.mjs scripts/test-plot-check.mjs scripts/test-forest-watch.mjs scripts/test-website-pages.mjs scripts/test-slice5-unseen-and-print.mjs scripts/test-slice6-phone-and-pwa.mjs scripts/test-qa-round2.mjs scripts/test-qa-round3.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@phosphor-icons/react": "^2.1.10",
+    "firebase": "13.4.0",
+    "leaflet": "1.9.4",
+    "motion": "^15.0.1",
+    "next": "15.5.29",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "devDependencies": {
+    "@eslint/eslintrc": "3.3.1",
+    "@tailwindcss/postcss": "4.1.6",
+    "@types/leaflet": "1.9.23",
+    "@types/node": "22.15.3",
+    "@types/react": "19.1.2",
+    "@types/react-dom": "19.1.2",
+    "dotenv": "16.5.0",
+    "eslint": "9.39.5",
+    "eslint-config-next": "15.5.29",
+    "tailwindcss": "4.1.6",
+    "typescript": "5.8.3"
+  }
+}

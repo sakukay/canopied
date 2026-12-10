@@ -1,0 +1,6 @@
+plot_ref,owner_name,lat,lon,area_ha,legality_tier,permit_code,district,gn_division,country
+KL-DOD-301,K. Perera,6.580000,80.120000,1.25,1,2018/1/RP/04/S/KL/0088,Kalutara,Dodangoda,LK
+KL-DOD-302,N. Fernando,6.543000,80.019000,0.95,1,2019/1/RP/04/S/KL/0912,Kalutara,Dodangoda West - South,LK
+KL-DOD-303,D. Senanayake,6.534000,80.058000,1.45,1,2020/1/RP/04/S/KL/1095,Kalutara,Nehinna,LK
+KL-DOD-304,H. Bandara,6.510000,80.037000,1.10,2,2021/1/RP/04/S/KL/1214,Kalutara,Puhambugoda East,LK
+KL-DOD-305,R. Jayawardena,6.531000,80.055000,1.75,1,2018/1/RP/04/S/KL/0780,Kalutara,Sapugahawatta,LK

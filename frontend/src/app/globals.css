@@ -1,0 +1,41 @@
+@import "tailwindcss";
+@import "./tokens.css";
+@import "../styles/canopied.css";
+@import "../styles/app.css";
+@import "../styles/check.css";
+@import "../styles/watch.css";
+@import "../styles/site.css";
+
+@layer base {
+  html {
+    background-color: var(--bg);
+    color: var(--ink);
+    color-scheme: light;
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--ink);
+    font-family: var(--font);
+    min-height: 100dvh;
+    overflow-x: clip;
+  }
+
+  .font-lang-si {
+    font-family: "Noto Sans Sinhala", var(--font);
+    line-height: 1.65;
+  }
+
+  .font-lang-ta {
+    font-family: "Noto Sans Tamil", var(--font);
+    line-height: 1.65;
+  }
+
+  .font-mono {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}

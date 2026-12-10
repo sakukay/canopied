@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """PreToolUse safety guardrail hook for autonomous development.
 
-Contract:
+Contract (PreToolUse requires explicit `decision` on stdout):
 - Reads camelCase JSON payload from stdin.
-- Outputs {"decision": "deny", "reason": "..."} ONLY for blocked operations.
-- Outputs {} (empty JSON pass-through) for everything else so native sandbox,
-  BypassSandbox, and approval caches operate completely undisturbed.
+- Outputs {"decision": "deny", "reason": "..."} for blocked operations (secrets,
+  destructive git, prod deploys, banned commit wording, hook edits).
+- Outputs {"decision": "force_ask", "reason": "..."} for editing Planner-owned
+  spec files (AGENTS.md, docs/FRD.md, docs/product-decisions.md) so the Planner
+  chat can update them with 1-click human approval while Builder shifts cannot
+  silently mutate specs.
+- Outputs {"decision": "ask"} for safe unsandboxed (`BypassSandbox: true`) commands
+  so native approval prompts and Always-Allow cache still apply.
+- Outputs {"decision": "allow"} for safe file operations and sandboxed commands.
 """
 
 from __future__ import annotations
@@ -81,6 +87,18 @@ ENV_DUMP_CMD_PATTERNS = [
 ]
 
 
+def allow() -> dict[str, str]:
+    return {"decision": "allow"}
+
+
+def ask() -> dict[str, str]:
+    return {"decision": "ask"}
+
+
+def force_ask(reason: str) -> dict[str, str]:
+    return {"decision": "force_ask", "reason": reason}
+
+
 def deny(reason: str) -> dict[str, str]:
     return {"decision": "deny", "reason": reason}
 
@@ -102,12 +120,16 @@ def is_secret_path(rel_path: str) -> bool:
     return False
 
 
-def is_protected_spec_path(rel_path: str) -> bool:
-    if rel_path in PROTECTED_SPEC_FILES:
-        return True
+def is_protected_hook_path(rel_path: str) -> bool:
     for prefix in PROTECTED_PREFIXES:
         if rel_path.startswith(prefix) or f"/{prefix}" in rel_path:
             return True
+    return False
+
+
+def is_protected_spec_path(rel_path: str) -> bool:
+    if rel_path in PROTECTED_SPEC_FILES:
+        return True
     for spec in PROTECTED_SPEC_FILES:
         if rel_path.endswith("/" + spec):
             return True
@@ -131,22 +153,26 @@ def evaluate(payload: dict) -> dict:
     if tool_name in {"read_file", "edit_file", "write_file"}:
         raw_path = str(args.get("Path") or args.get("path") or "")
         if not raw_path:
-            return {}
+            return allow()
         rel_path = normalize_rel_path(raw_path, cwd)
         if is_secret_path(rel_path):
             return deny(f"Blocked access to secret/credential path: {raw_path}")
-        if tool_name in {"edit_file", "write_file"} and is_protected_spec_path(rel_path):
+        if tool_name in {"edit_file", "write_file"} and is_protected_hook_path(rel_path):
             return deny(
-                f"Protected spec/guardrail file ({raw_path}). Log proposed changes in your "
-                "slice handover file under docs/handover/ for Planner review instead."
+                f"Protected guardrail hook file ({raw_path}). Hook files may only be "
+                "edited manually outside autonomous runs."
             )
-        return {}
+        if tool_name in {"edit_file", "write_file"} and is_protected_spec_path(rel_path):
+            return force_ask(
+                f"Protected spec file ({raw_path}) - approve only in Planner/Sync sessions."
+            )
+        return allow()
 
     # 2. Shell tool: run_command
     if tool_name == "run_command":
         cmd = str(args.get("CommandLine") or args.get("command") or "")
         if not cmd:
-            return {}
+            return allow()
 
         for pattern, reason in DESTRUCTIVE_CMD_PATTERNS:
             if re.search(pattern, cmd, flags=re.IGNORECASE):
@@ -191,20 +217,23 @@ def evaluate(payload: dict) -> dict:
                     except OSError:
                         pass
 
-        return {}
+        if args.get("BypassSandbox") is True:
+            return ask()
 
-    return {}
+        return allow()
+
+    return allow()
 
 
 def main() -> int:
     raw = sys.stdin.read().strip()
     if not raw:
-        print("{}")
+        print(json.dumps(allow()))
         return 0
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError:
-        print("{}")
+        print(json.dumps(allow()))
         return 0
 
     result = evaluate(payload)

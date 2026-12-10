@@ -26,7 +26,7 @@
 ## Git, Branch & Merge Workflow
 - Branches: `feat/<issue>-<slug>` or `fix/<issue>-<slug>` off up-to-date `develop`.
 - Commits: Conventional Commits referencing `(#<issue>)`. Write multi-line commit messages to `.commit-msg.tmp` (UTF-8), run `git commit -F .commit-msg.tmp`, then delete `.commit-msg.tmp`.
-- PRs: Target `develop` with `Closes #<issue>` in the body. Auto-merge via `gh pr merge --squash --delete-branch` ONLY when **both** GitHub Actions CI is green AND `blind-review` returns `"verdict": "PASS"`. **`main`, deploys, secrets, and repo visibility are strictly human-only.**
+- PRs: Target `develop` with `Closes #<issue>` in the body. Auto-merge via `gh pr merge --squash` (keep merged feature branches) ONLY when **both** GitHub Actions CI is green AND `blind-review` returns `"verdict": "PASS"`. **`main`, deploys, secrets, and repo visibility are strictly human-only.**
 - Autonomous Decisions: Take the smallest FRD-aligned option, record it as `"Auto-decided, pending review"` in `docs/handover/YYYY-MM-DD-<issue>-<slug>.md`, and continue. Never park security, auth, tenant-isolation, or hard-rule issues.
 
 ## Exact Done Gate (Run Before Opening/Merging Any PR)

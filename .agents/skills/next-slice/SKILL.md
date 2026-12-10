@@ -51,7 +51,7 @@ Run **one vertical slice per fresh Builder conversation** so context stays sharp
 3. Push the feature branch (`git push -u origin feat/<issue>-<slug>`). NEVER push `main`.
 4. Open PR targeting `develop` with `Closes #<issue>` in the body via `gh pr create --base develop ...`.
 5. Wait for GitHub Actions CI (`gh pr checks <pr> --watch`). Once CI is green AND blind review passed:
-   - Merge via `gh pr merge <pr> --squash --delete-branch` (verify target is `develop`, NEVER `main`).
+   - Merge via `gh pr merge <pr> --squash` (keep merged feature branches; verify target is `develop`, NEVER `main`).
    - Switch to `develop`, pull, update the 10-line pointer `docs/HANDOVER.md` to point to the newly merged slice handover file, commit & push `develop`.
 
 ## Step 6: Mandatory Phone-Readable Status Report
