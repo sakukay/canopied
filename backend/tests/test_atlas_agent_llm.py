@@ -2645,3 +2645,301 @@ def test_issue62_multi_photo_attachment_without_message_invokes_read_attachments
         assert fill_action["payload"]["fields"]["owner_name"] == "S. Silva 85*****67V"
         assert fill_action["payload"]["fields"]["permit_number"] == "2019/1/RP/04/S/KL/0999"
         assert contains_unmasked_pii(json.dumps(body)) is False
+
+
+def test_issue64_llm_max_output_tokens_at_least_4096() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings()
+    app = _build_test_app(repo=repo, settings=settings)
+
+    def _simple_router(
+        _req: LlmRequest,
+        _tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        return _text_response("Ready to help.\nSUGGESTIONS: Check plot | Upload deed")
+
+    llm = _ScriptedAdkLlm(_simple_router)
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = llm
+        res = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "hello, how does EUDR check work?",
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {},
+            },
+        )
+        assert res.status_code == 200
+        assert len(llm.captured_requests) >= 1
+        gen_cfg = llm.captured_requests[0].config
+        assert gen_cfg is not None
+        assert (gen_cfg.max_output_tokens or 0) >= 4096
+
+
+def test_issue64_empty_message_preserves_sinhala_on_action_results_and_photo_turns() -> None:
+    import types as py_types
+
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    settings = _make_settings()
+    captured_prompts: list[str] = []
+
+    def _sync_deed_si(*, model: str, contents: Any, config: Any) -> Any:
+        _ = (model, contents, config)
+        return py_types.SimpleNamespace(
+            text=json.dumps(
+                {
+                    "detected_language": "en",
+                    "files": [
+                        {
+                            "filename": "deed_si.jpg",
+                            "kind": "deed",
+                            "fields": {
+                                "owner_name": {"value": "K. Perera", "confidence": 0.92},
+                                "district": {"value": "Kalutara", "confidence": 0.9},
+                            },
+                        }
+                    ],
+                }
+            )
+        )
+
+    def _si_continuity_router(
+        req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        prompt = _extract_user_prompt_text(req)
+        captured_prompts.append(prompt)
+        user_msg = prompt.split("<<<UNTRUSTED_USER_INPUT>>>")[-1].lower()
+        if "මගේ ඉඩමේ" in prompt and "gps" in user_msg:
+            if not tool_res:
+                return _fc_response(("use_device_location", {"accuracy_needed_m": 20}))
+            return _text_response("ඔබගේ GPS ලබා ගනිමින් පවතී.")
+        if "continue from the client action results" in user_msg:
+            return _text_response("ඔබගේ ස්ථානය සලකුණු කර ඇත. දැන් ඉඩමේ ප්‍රමාණය කියන්න.")
+        if "read_attachments()" in user_msg:
+            if not tool_res:
+                return _fc_response(("read_attachments", {}))
+            if len(tool_res) == 1:
+                return _fc_response(("fill_plot_form", {"owner_name": "K. Perera", "district": "Kalutara"}))
+            return _text_response("ඔප්පුවේ විස්තර පුරවා ඇත. කරුණාකර සිතියමේ ස්ථානය තහවුරු කරන්න.")
+        if "කණ්ඩායම" in user_msg or "rename" in user_msg:
+            if not tool_res:
+                return _fc_response(("rename_group", {"name": "නව කණ්ඩායම"}))
+            return _text_response("කණ්ඩායමේ නම වෙනස් කිරීමට තහවුරු කරන්න.")
+        return _text_response("හරි.")
+
+    fake_sync = py_types.SimpleNamespace(models=py_types.SimpleNamespace(generate_content=_sync_deed_si))
+    gw = AIGateway(settings, repo, genai_client=fake_sync)
+    app = _build_test_app(repo=repo, ai_gateway=gw, settings=settings)
+
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_si_continuity_router)
+
+        # Sub-case A: issue GPS action first, then send empty-message action_results with UI language="en"
+        r_gps_req = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "මම දැන් මගේ ඉඩමේ ඉන්නේ gps ගන්න",
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {},
+            },
+        )
+        assert r_gps_req.status_code == 200
+        action_id = r_gps_req.json()["pending_client_actions"][0]["action_id"]
+
+        captured_prompts.clear()
+        r_cont = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": None,
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {},
+                "history": [
+                    {"role": "user", "content": "මම දැන් මගේ ඉඩමේ ඉන්නේ"},
+                    {"role": "assistant", "content": "ඔබගේ GPS ලබා ගනිමින් පවතී."},
+                ],
+                "action_results": [
+                    {
+                        "action_id": action_id,
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": 10},
+                    }
+                ],
+            },
+        )
+        assert r_cont.status_code == 200
+        cont_body = r_cont.json()
+        assert cont_body["language"] == "si"
+        assert "Target reply language: si" in captured_prompts[0]
+
+        # Sub-case B: empty-message photo attachment with UI language="en" and Sinhala history
+        captured_prompts.clear()
+        r_photo = client.post(
+            "/api/v1/atlas/assist",
+            data={
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": "{}",
+                "history_json": json.dumps(
+                    [
+                        {"role": "user", "content": "මගේ ඔප්පුව පරීක්ෂා කරන්න"},
+                        {"role": "assistant", "content": "කරුණාකර ඔප්පුවේ ඡායාරූපයක් අමුණන්න."},
+                    ],
+                    ensure_ascii=False,
+                ),
+            },
+            files=[("files", ("deed_si.jpg", b"\xff\xd8\xff\xd9", "image/jpeg"))],
+        )
+        assert r_photo.status_code == 200
+        photo_body = r_photo.json()
+        assert photo_body["language"] == "si"
+        assert "Target reply language: si" in captured_prompts[0]
+
+        # Sub-case C: empty-message Watch confirmation card click preserves Sinhala
+        r_conf_req = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "කණ්ඩායමේ නම වෙනස් කරන්න",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {"batch_id": bid},
+            },
+        )
+        assert r_conf_req.status_code == 200
+        conf_card = r_conf_req.json()["confirmation_card"]
+        assert conf_card is not None
+
+        r_conf_click = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": None,
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {"batch_id": bid},
+                "history": [
+                    {"role": "user", "content": "කණ්ඩායමේ නම වෙනස් කරන්න"},
+                    {"role": "assistant", "content": "කණ්ඩායමේ නම වෙනස් කිරීමට තහවුරු කරන්න."},
+                ],
+                "confirmation_action": {
+                    "confirmation_id": conf_card["confirmation_id"],
+                    "decision": "no",
+                    "card": conf_card,
+                },
+            },
+        )
+        assert r_conf_click.status_code == 200
+        assert r_conf_click.json()["language"] == "si"
+
+
+def test_issue64_zero_hit_reserve_search_clears_matched_plots_and_blocks_overview_overwrite() -> None:
+    repo = InMemoryFirestoreRepository()
+    repo.ensure_workspace("tenant_a", org_name="Ceylon Rubber Co")
+    batch = repo.create_batch(
+        "tenant_a",
+        {
+            "label": "Non-Sinharaja Shipment",
+            "idempotency_key": "issue64-zero-hit-1",
+            "hs_code": "4001",
+            "net_mass_kg": 1000.0,
+            "commodity_content_ratio": 1.0,
+            "harvest_days": 365,
+            "status": "READY",
+        },
+    )
+    bid = str(batch["batch_id"])
+    plots = [
+        {
+            "plot_id": "p-hur-101",
+            "plot_ref": "AN-HUR-101",
+            "district": "Anuradhapura",
+            "admin_unit": "Hurulu",
+            "area_ha": 1.4,
+            "legality_tier": 1,
+            "permit_code": "2019/1/RP/04/S/AN/0101",
+            "wdpa_overlap": False,
+            "nearest_reserve_name": "Hurulu Forest Reserve",
+            "nearest_reserve_km": 1.8,
+            "post_2020_loss_ha": 0.2,
+            "verdict": "AMBER",
+            "verdict_rule_id": "CASE_4_RP_REPLANTING_REVIEW",
+            "ui_label": "Needs a quick review: replanting",
+            "explanation": "Replanting plot near Hurulu Forest Reserve.",
+            "owner_name": "M. Bandara",
+            "geometry": KALUTARA_POINT,
+        },
+        {
+            "plot_id": "p-kan-202",
+            "plot_ref": "GA-KAN-202",
+            "district": "Galle",
+            "admin_unit": "Hiniduma",
+            "area_ha": 1.1,
+            "legality_tier": 1,
+            "permit_code": "2019/1/RP/04/S/GA/0202",
+            "wdpa_overlap": False,
+            "nearest_reserve_name": "Kanneliya Forest Reserve",
+            "nearest_reserve_km": 4.6,
+            "post_2020_loss_ha": 0.0,
+            "verdict": "GREEN",
+            "verdict_rule_id": "CASE_7_PRE_CUTOFF_CLEAN",
+            "ui_label": "Forest-free. Ready to keep selling.",
+            "explanation": "Clean rubber plot near Kanneliya Forest Reserve.",
+            "owner_name": "R. Silva",
+            "geometry": KALUTARA_POINT,
+        },
+    ]
+    for p in plots:
+        repo.upsert_plot("tenant_a", bid, str(p["plot_id"]), p)
+
+    captured_tool_responses: list[tuple[str, dict[str, Any]]] = []
+
+    def _zero_hit_router(
+        _req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        if not tool_res:
+            return _fc_response(("find_plots", {"reserve_name": "Sinharaja"}))
+        if len(tool_res) == 1:
+            captured_tool_responses.extend(tool_res)
+            return _fc_response(("get_group_overview", {}))
+        captured_tool_responses.clear()
+        captured_tool_responses.extend(tool_res)
+        reserves = tool_res[0][1].get("nearest_reserves_in_group") or []
+        names = ", ".join(r["reserve_name"] for r in reserves)
+        return _text_response(
+            f"No plots in this group are near Sinharaja. Plots here are near {names}.\n"
+            "SUGGESTIONS: Show all plots | Check yield headroom"
+        )
+
+    app = _build_test_app(repo=repo, settings=_make_settings())
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_zero_hit_router)
+        res = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "Show plots near Sinharaja",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {"batch_id": bid},
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["matched_plots"] == []
+        find_name, find_payload = captured_tool_responses[0]
+        assert find_name == "find_plots"
+        assert find_payload["count"] == 0
+        assert find_payload["plots"] == []
+        reserve_names = {r["reserve_name"] for r in find_payload["nearest_reserves_in_group"]}
+        assert reserve_names == {"Hurulu Forest Reserve", "Kanneliya Forest Reserve"}
+        assert "get_group_overview" in body["tools_called"]

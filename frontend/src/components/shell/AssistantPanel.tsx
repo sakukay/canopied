@@ -59,6 +59,7 @@ import {
   type AtlasUiAction,
   type DocumentIntakeResult,
   type KBCitation,
+  type LanguageCode,
   type PlotAuditResult,
   type TraceStep,
 } from "@/lib/api";
@@ -207,6 +208,10 @@ function formatElapsedSeconds(totalSeconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
+function isLanguageCode(value: unknown): value is LanguageCode {
+  return value === "en" || value === "si" || value === "ta";
+}
+
 const SAMPLE_EARLIER_CHATS = [
   { title: "Plots near Sinharaja", meta: "Today, 10:42" },
   { title: "Why is RT-KAL-011 blocked?", meta: "Yesterday" },
@@ -277,6 +282,7 @@ export function AssistantPanel({
   const dragCounterRef = useRef(0);
   const activeStreamAbortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
+  const conversationLangRef = useRef<LanguageCode | null>(null);
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -522,7 +528,7 @@ export function AssistantPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  function speakReply(text: string) {
+  function speakReply(text: string, replyLang?: LanguageCode) {
     if (!voiceRepliesEnabled || typeof window === "undefined") return;
     if (!("speechSynthesis" in window)) return;
     const clean = stripMarkdownForSpeech(text);
@@ -530,7 +536,7 @@ export function AssistantPanel({
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(clean);
-      utterance.lang = getSpeechRecognitionLang(lang);
+      utterance.lang = getSpeechRecognitionLang(replyLang ?? lang);
       utterance.rate = 1.0;
       window.speechSynthesis.speak(utterance);
     } catch {
@@ -643,10 +649,15 @@ export function AssistantPanel({
       const liveContext = activePendingConfirmation
         ? { ...baseContext, pending_confirmation: activePendingConfirmation }
         : baseContext;
+      const isEmptyMessageTurn = !cleanText && !audio;
+      const initialLanguage: LanguageCode =
+        isEmptyMessageTurn && conversationLangRef.current
+          ? conversationLangRef.current
+          : lang;
       let res: AtlasAssistResponse = await assistWithAtlasStream({
         message: cleanText || null,
         activeTab,
-        language: lang,
+        language: initialLanguage,
         screenContext: liveContext,
         history: historyPayload,
         confirmationAction: confAction,
@@ -714,6 +725,11 @@ export function AssistantPanel({
         );
       }
 
+      let turnLanguage: LanguageCode = isLanguageCode(res.language)
+        ? res.language
+        : initialLanguage;
+      conversationLangRef.current = turnLanguage;
+
       const combinedTrace: TraceStep[] = [...(res.tool_trace ?? [])];
       const combinedCitations: KBCitation[] = [...(res.citations ?? [])];
       let latestMatchedPlots: AtlasMatchedPlotSummary[] = res.matched_plots ?? [];
@@ -774,7 +790,7 @@ export function AssistantPanel({
         res = await assistWithAtlasStream({
           message: null,
           activeTab,
-          language: lang,
+          language: turnLanguage,
           screenContext: nextContext,
           history: workingHistory,
           actionResults,
@@ -790,6 +806,10 @@ export function AssistantPanel({
           },
         });
         if (requestSeqRef.current !== seq) return;
+        if (isLanguageCode(res.language)) {
+          turnLanguage = res.language;
+          conversationLangRef.current = res.language;
+        }
         if (res.tool_trace && res.tool_trace.length > 0) {
           combinedTrace.push(...res.tool_trace);
         }
@@ -847,7 +867,7 @@ export function AssistantPanel({
           proposedPin: res.proposed_pin ?? null,
         },
       ]);
-      speakReply(res.reply_text);
+      speakReply(res.reply_text, turnLanguage);
     } catch (err) {
       if (abortController.signal.aborted || requestSeqRef.current !== seq) {
         return;
@@ -1265,6 +1285,7 @@ export function AssistantPanel({
               setLiveSteps([]);
               setStreamingText("");
               setTurns([]);
+              conversationLangRef.current = null;
               setActivePendingConfirmation(null);
               setHistoryOpen(false);
               setLocalError(null);

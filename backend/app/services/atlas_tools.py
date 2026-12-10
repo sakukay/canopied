@@ -703,6 +703,37 @@ def _plot_state_snapshot(plot: dict[str, Any]) -> dict[str, Any]:
     return _summarize_plot_for_response(plot)
 
 
+def _summarize_group_nearest_reserves(plots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Summarize distinct nearest reserves across active plots for 0-hit reserve explanations."""
+    by_reserve: dict[str, dict[str, Any]] = {}
+    for plot in plots:
+        raw_name = str(plot.get("nearest_reserve_name") or "").strip()
+        if not raw_name:
+            continue
+        km_val = plot.get("nearest_reserve_km")
+        dist = 0.0 if plot.get("wdpa_overlap") else (round(float(km_val), 1) if km_val is not None else None)
+        entry = by_reserve.get(raw_name)
+        if entry is None:
+            by_reserve[raw_name] = {
+                "reserve_name": raw_name,
+                "plot_count": 1,
+                "closest_km": dist,
+            }
+        else:
+            entry["plot_count"] += 1
+            if dist is not None and (entry["closest_km"] is None or dist < entry["closest_km"]):
+                entry["closest_km"] = dist
+
+    ranked = sorted(
+        by_reserve.values(),
+        key=lambda item: (
+            item["closest_km"] if item["closest_km"] is not None else 9999.0,
+            str(item["reserve_name"]).lower(),
+        ),
+    )
+    return redact_pii(ranked[:10])
+
+
 def build_request_tools(
     service: AtlasAgentService,
     run_ctx: _AtlasRunContext,
@@ -935,7 +966,7 @@ def _build_watch_tools(
             return {"has_group": False, "message": "No active supplier group is loaded yet."}
 
         overview, flagged = build_group_overview_data(batch, plots)
-        if flagged:
+        if flagged and not run_ctx.zero_hit_reserve_search:
             run_ctx.matched_plots = flagged
 
         run_ctx.tool_results["get_group_overview"] = overview
@@ -1019,7 +1050,30 @@ def _build_watch_tools(
             )
         )
         summaries = [_plot_state_snapshot(p) for p in matched[:20]]
+        if reserve_name and not matched:
+            run_ctx.matched_plots = []
+            run_ctx.zero_hit_reserve_search = True
+            nearest_reserves = _summarize_group_nearest_reserves(plots)
+            _record_agent_step(
+                run_ctx,
+                tool="find_plots",
+                title="Find Matching Plots",
+                summary=f"Matched 0 plot(s) near '{reserve_name}' in {batch.get('label') or 'group'}.",
+                started=started,
+                details={"count": 0, "reserve_name": reserve_name},
+            )
+            return redact_pii(
+                {
+                    "count": 0,
+                    "plots": [],
+                    "nearest_reserves_in_group": nearest_reserves,
+                    "message": f"No plots in {batch.get('label') or 'this group'} match reserve '{reserve_name}'.",
+                }
+            )
+
         run_ctx.matched_plots = summaries
+        if matched:
+            run_ctx.zero_hit_reserve_search = False
         _record_agent_step(
             run_ctx,
             tool="find_plots",
@@ -1061,6 +1115,7 @@ def _build_watch_tools(
 
         summary = _plot_state_snapshot(found)
         run_ctx.matched_plots = [summary]
+        run_ctx.zero_hit_reserve_search = False
         _record_agent_step(
             run_ctx,
             tool="get_plot",
@@ -1198,6 +1253,7 @@ def _build_watch_tools(
 
         summary = _plot_state_snapshot(found)
         run_ctx.matched_plots = [summary]
+        run_ctx.zero_hit_reserve_search = False
         _queue_action(
             run_ctx,
             action_type="OPEN_PLOT",
@@ -1271,7 +1327,14 @@ def _build_watch_tools(
             matched.append(plot)
 
         summaries = [_plot_state_snapshot(p) for p in matched]
-        run_ctx.matched_plots = summaries[:10]
+        zero_hit_reserve = bool(reserve_name and not matched)
+        if zero_hit_reserve:
+            run_ctx.matched_plots = []
+            run_ctx.zero_hit_reserve_search = True
+        else:
+            run_ctx.matched_plots = summaries[:10]
+            if matched:
+                run_ctx.zero_hit_reserve_search = False
         ui_filter = mode_up if mode_up in {"ALL", "GREEN", "AMBER", "RED", "BUFFER_3KM"} else "ALL"
         plot_ids = [s.get("plot_id") for s in summaries if s.get("plot_id")]
         _queue_action(
@@ -1292,11 +1355,14 @@ def _build_watch_tools(
             started=started,
             details={"filter": ui_filter, "matched_count": len(summaries)},
         )
-        return {
+        out: dict[str, Any] = {
             "matched_count": len(summaries),
             "filter": ui_filter,
             "plot_refs": [s.get("plot_ref") for s in summaries[:15]],
         }
+        if zero_hit_reserve:
+            out["nearest_reserves_in_group"] = _summarize_group_nearest_reserves(plots)
+        return out
 
     def switch_view(view: str) -> dict[str, Any]:
         """Switch the active Forest Watch tab to 'map', 'volume', or 'export'."""

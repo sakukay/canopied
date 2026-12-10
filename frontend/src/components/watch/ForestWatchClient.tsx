@@ -2304,10 +2304,9 @@ export default function ForestWatchClient() {
         <div className="mh">Your groups</div>
         {groupSwitcherList.map((item) => {
           const active = item.batch_id === batch?.id;
-          const canRenameItem = active && item.status !== "APPROVED";
-          const switchButton = (
+          return (
             <button
-              key={canRenameItem ? undefined : item.batch_id}
+              key={item.batch_id}
               type="button"
               role="menuitem"
               onClick={() => {
@@ -2340,28 +2339,6 @@ export default function ForestWatchClient() {
               ) : null}
               {item.is_sample ? <span className="small">sample</span> : null}
             </button>
-          );
-
-          if (!canRenameItem) return switchButton;
-
-          return (
-            <div key={item.batch_id} className="gitem-row">
-              {switchButton}
-              <button
-                type="button"
-                role="menuitem"
-                className="gitem-edit"
-                aria-label={wm.renameGroupTitle}
-                title={wm.renameGroupTitle}
-                onClick={() => {
-                  setGroupMenuOpen(false);
-                  setRenameInput(item.label);
-                  setRenameOpen(true);
-                }}
-              >
-                <PencilSimple size={15} weight="light" aria-hidden="true" />
-              </button>
-            </div>
           );
         })}
         <div className="divider my-1.5" />

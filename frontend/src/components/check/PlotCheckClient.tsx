@@ -2428,7 +2428,7 @@ export default function PlotCheckClient() {
                 </span>
               </div>
 
-              <div className="row2">
+              <div className="row2 items-start">
                 <div className="field">
                   <div className="flabel">
                     <span className="label">District on the deed</span>
