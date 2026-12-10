@@ -498,11 +498,23 @@ async def _parse_atlas_request(
         if rate_limiter is not None:
             if has_media_attachment:
                 rate_limiter.check_daily_gemini_cap()
-            atlas_bucket_key, _ = rate_limiter.reserve_hourly_quota(
-                "atlas",
-                extract_client_ip(request, settings.trusted_proxy_hops),
-                settings.rate_limit_atlas_per_hour,
+            client_ip = extract_client_ip(request, settings.trusted_proxy_hops)
+            is_valid_continuation = (
+                bool(action_results)
+                and not message
+                and not attachments
+                and not confirmation_action
+                and rate_limiter.verify_and_consume_continuation_action(
+                    action_results,
+                    client_ip,
+                )
             )
+            if not is_valid_continuation:
+                atlas_bucket_key, _ = rate_limiter.reserve_hourly_quota(
+                    "atlas",
+                    client_ip,
+                    settings.rate_limit_atlas_per_hour,
+                )
 
         return _ParsedAtlasRequest(
             message=message,
@@ -701,7 +713,7 @@ async def atlas_assist_stream(
                     ):
                         rate_limiter.refund_hourly_quota(parsed.atlas_bucket_key)
                     yield f"event: result\ndata: {payload.model_dump_json()}\n\n"
-                elif event_name in ("step", "delta") and isinstance(payload, dict):
+                elif event_name in ("step", "delta", "transcript") and isinstance(payload, dict):
                     yield f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
         except Exception:
             if rate_limiter is not None and parsed.atlas_bucket_key is not None:

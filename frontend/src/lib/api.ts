@@ -1837,6 +1837,10 @@ export interface AtlasDeltaEvent {
   delta: string;
 }
 
+export interface AtlasTranscriptEvent {
+  transcript: string;
+}
+
 export interface AtlasGroupOpenerResponse {
   has_group: boolean;
   batch_id: string | null;
@@ -1983,6 +1987,7 @@ export async function assistWithAtlasStream(
   options: AtlasAssistOptions & {
     onStep?: (step: AtlasLiveStepEvent) => void;
     onDelta?: (delta: AtlasDeltaEvent) => void;
+    onTranscript?: (ev: AtlasTranscriptEvent) => void;
   },
 ): Promise<AtlasAssistResponse> {
   const signal = options.signal;
@@ -2050,6 +2055,15 @@ export async function assistWithAtlasStream(
         options.onDelta?.(deltaEv);
       } catch {
         // Ignore malformed partial delta frame.
+      }
+    } else if (parsed.event === "transcript") {
+      try {
+        const trEv = JSON.parse(parsed.data) as AtlasTranscriptEvent;
+        if (typeof trEv.transcript === "string" && trEv.transcript.trim()) {
+          options.onTranscript?.(trEv);
+        }
+      } catch {
+        // Ignore malformed partial transcript frame.
       }
     } else if (parsed.event === "result") {
       finalResult = JSON.parse(parsed.data) as AtlasAssistResponse;

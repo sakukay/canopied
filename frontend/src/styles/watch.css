@@ -90,7 +90,7 @@
   .watch-page .sat img{width:100%;height:100%;object-fit:cover}
   .watch-page .sat figcaption{position:absolute;left:8px;bottom:8px;right:8px;display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;z-index:2}
   .watch-page .sat figcaption span{font-size:11.5px;font-weight:550;color:#fff;background:rgba(10,24,16,.62);backdrop-filter:blur(8px);padding:3px 8px;border-radius:var(--pill)}
-  .watch-page .sat svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .watch-page .sat svg.sat-overlay-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   .watch-page .sat .zoom{position:absolute;right:8px;top:8px;width:30px;height:30px;border-radius:50%;border:0;background:rgba(255,255,255,.88);display:grid;place-items:center;z-index:2;color:var(--ink)}
   .watch-page .verdict{margin-top:14px;padding:14px;border-radius:16px;display:grid;gap:6px}
   .watch-page .verdict.block{background:var(--block-bg)}

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
+from app.core.rate_limit import issue_continuation_action_id
 from app.domain.arp import convert_arp_to_ha
 from app.domain.atlas_policy import FORBIDDEN_FORM_KEYS, extract_plot_ref, sanitize_reply_text
 from app.domain.batch import (
@@ -525,6 +526,29 @@ def format_live_step_label(
     return safe or "Checking details"
 
 
+_PAPER_DETAIL_KEYS: tuple[str, ...] = (
+    "owner_name",
+    "permit_code",
+    "rdd_reference_id",
+    "deed_arp",
+    "acres",
+    "roods",
+    "perches",
+)
+
+
+def has_missing_paper_details(screen_context: dict[str, Any], has_intake: bool) -> bool:
+    """Return True when a Plot Check ran without deed/permit/A-R-P paper details or Tier 3."""
+    if has_intake:
+        return False
+    ctx_tier = screen_context.get("legality_tier")
+    if ctx_tier == 3:
+        return False
+    if ctx_tier not in (1, 2):
+        return True
+    return not any(screen_context.get(k) not in (None, "", 0, 0.0) for k in _PAPER_DETAIL_KEYS)
+
+
 def build_agent_system_instruction(
     *,
     active_tab: Literal["check", "watch"],
@@ -583,7 +607,14 @@ def build_agent_system_instruction(
             "- Before calling run_plot_audit (unless the user just explicitly confirmed 'yes', 'check it', 'verify'), "
             "read back a concise summary of location, area, paper status, and permit/owner, and ask to confirm.\n"
             "- After run_plot_audit succeeds, give a 1-2 sentence spoken-style summary "
-            "(a visual result card is shown in chat and on screen).\n"
+            "(a visual result card is shown in chat and on screen). If missing_paper_details is true, "
+            "include the localized 'Add deed or permit details' option in SUGGESTIONS.\n"
+            "- When the user taps or asks for 'Add deed or permit details' or 'Upload document photo' "
+            "(or Sinhala/Tamil equivalents), call go_to_step(2) right away and reply in 1 short friendly "
+            "sentence explaining that adding a deed or RDD permit extra-checks size (A-R-P), village, and "
+            "EU legality (or lets them tap the paperclip below to attach a photo or choose family land for "
+            "Form RC123), and offer to re-run the check once added. Do not lecture on PDPA or EU article "
+            "numbers unless the user asked about privacy or rules.\n"
         )
     )
 
@@ -646,8 +677,15 @@ def _queue_action(
     action_type: str,
     payload: dict[str, Any],
     await_client_result: bool = False,
+    settings: Any = None,
 ) -> str:
-    action_id = f"act_{uuid4().hex[:10]}"
+    if await_client_result and settings is None:
+        raise ValueError("settings is required when await_client_result=True")
+    action_id = (
+        issue_continuation_action_id(settings)
+        if await_client_result
+        else f"act_{uuid4().hex[:10]}"
+    )
     action_obj: dict[str, Any] = {
         "action_id": action_id,
         "type": action_type,
@@ -1633,6 +1671,7 @@ def _build_watch_tools(
                 action_type="CAPTURE_GPS",
                 payload={"accuracy_needed_m": 20},
                 await_client_result=True,
+                settings=service._settings,
             )
             _record_agent_step(
                 run_ctx,
@@ -2337,6 +2376,7 @@ def _build_check_tools(
             action_type="CAPTURE_GPS",
             payload={"accuracy_needed_m": target_acc},
             await_client_result=True,
+            settings=service._settings,
         )
         _record_agent_step(
             run_ctx,
@@ -2398,6 +2438,10 @@ def _build_check_tools(
                 "validation_error": bool(tool_res.get("validation_error")),
             }
         v = audit_res.verdict
+        missing_paper_details = has_missing_paper_details(
+            run_ctx.screen_context,
+            has_intake=run_ctx.intake is not None,
+        )
         return {
             "ok": True,
             "verdict": v.verdict,
@@ -2409,6 +2453,7 @@ def _build_check_tools(
             "wdpa_overlap": audit_res.wdpa.wdpa_overlap,
             "baseline_2020_forest": audit_res.satellite.jrc_2020_forest if audit_res.satellite else None,
             "post_2020_loss_ha": audit_res.satellite.post_2020_loss_ha if audit_res.satellite else None,
+            "missing_paper_details": missing_paper_details,
             "next_steps": list(audit_res.fix_card.steps) if audit_res.fix_card else [],
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
         }

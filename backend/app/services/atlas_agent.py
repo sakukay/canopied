@@ -71,11 +71,30 @@ from app.services.atlas_tools import (
     build_request_tools,
     format_live_step_label,
     fuzzy_find_plot,
+    has_missing_paper_details,
     parse_suggestions_from_reply,
 )
 from app.services.batch_audit_service import BatchAuditService, _build_error_plot_record, _build_plot_record
 
 logger = logging.getLogger(__name__)
+
+
+_ADD_DEED_CHIP_BY_LANG: dict[LanguageCode, str] = {
+    "en": "Add deed or permit details",
+    "si": "ඔප්පු හෝ බලපත්‍ර විස්තර එක් කරන්න",
+    "ta": "பத்திரம் அல்லது அனுமதி விவரங்களைச் சேர்",
+}
+
+
+def _is_location_only_plot_check(run_ctx: _AtlasRunContext) -> bool:
+    return (
+        run_ctx.active_tab == "check"
+        and run_ctx.audit_result is not None
+        and has_missing_paper_details(
+            run_ctx.screen_context,
+            has_intake=run_ctx.intake is not None,
+        )
+    )
 
 
 class BatchNotFoundError(LookupError):
@@ -1017,6 +1036,23 @@ def _build_deterministic_reply(
             )
     elif run_ctx.fix_card is not None and not audit_res:
         parts.append(f"{run_ctx.fix_card.headline}. {run_ctx.fix_card.summary}")
+
+    go_step_res = tools.get("go_to_step")
+    if isinstance(go_step_res, dict) and go_step_res.get("step") == 2 and not parts:
+        if lang == "si":
+            parts.append(
+                "ඔබේ ඉඩම් ලේඛන පියවර වෙත ගෙන ගියා. ඔප්පු හෝ බලපත්‍ර ඡායාරූපයක් ඇමිණීමට පහත ක්ලිප් අයිකනය ඔබන්න, නැතහොත් පවුලේ ඉඩම තෝරන්න."
+            )
+        elif lang == "ta":
+            parts.append(
+                "நில ஆவண படிக்கு நகர்த்தப்பட்டது. பத்திரம் அல்லது அனுமதிப் படத்தை இணைக்க "
+                "கீழே உள்ள க்ளிப்பைத் தட்டவும், அல்லது குடும்ப நிலத்தைத் தேர்ந்தெடுக்கவும்."
+            )
+        else:
+            parts.append(
+                "Moved to land papers. Adding a deed or RDD permit checks your size (A-R-P), village, "
+                "and EU legality; tap the paperclip below to attach a photo or choose family land for Form RC123."
+            )
 
     if not parts:
         if _is_workflow_or_help_question(run_ctx.message):
@@ -2353,6 +2389,20 @@ class AtlasAgentService:
             if any(kw in lower for kw in ("run audit", "check my land", "audit plot", "check plot", "verify plot")):
                 await self._tool_run_plot_audit(run_ctx)
 
+            # Navigate to Step 2 when user taps "Add deed or permit details" / "Upload document photo"
+            if any(
+                kw in lower
+                for kw in (
+                    "add deed",
+                    "permit details",
+                    "upload document photo",
+                    "ඔප්පු හෝ බලපත්‍ර",
+                    "பத்திரம் அல்லது அனுமதி",
+                )
+            ):
+                run_ctx.raw_actions.append({"type": "GO_TO_STEP", "payload": {"step": 2}})
+                run_ctx.tool_results["go_to_step"] = {"step": 2}
+
             # Generate Fix Card / RC123 when Tier 3 / family land / remediation is requested
             ctx_tier = run_ctx.screen_context.get("legality_tier")
             tier_for_fix: Literal[1, 2, 3] = (
@@ -2660,9 +2710,35 @@ class AtlasAgentService:
                 "Recent conversation history: "
                 + json.dumps(run_ctx.history[-10:], ensure_ascii=False)
             )
+        doc_atts = [a for a in run_ctx.attachments if a.kind == "document"]
+        struct_atts = [a for a in run_ctx.attachments if a.kind == "structured"]
+        if run_ctx.message:
+            effective_user_input = run_ctx.message
+        elif doc_atts:
+            if run_ctx.active_tab == "watch":
+                effective_user_input = (
+                    f"The user attached {len(doc_atts)} file(s). Call read_attachments() now, "
+                    "then call draft_plots_from_list() if supplier rows are extracted, and summarize "
+                    "concisely for human review without saving."
+                )
+            else:
+                effective_user_input = (
+                    f"The user attached {len(doc_atts)} file(s). Call read_attachments() now, "
+                    "merge all extracted fields across files, call fill_plot_form() "
+                    "(and center_map_on_village() / go_to_step() when applicable), and tell the user "
+                    "concisely what you filled and what single item is still needed."
+                )
+        elif struct_atts:
+            effective_user_input = (
+                f"The user attached {len(struct_atts)} structured file(s). Call import_plots_from_files() "
+                "now to preview valid and rejected rows for human confirmation."
+            )
+        else:
+            effective_user_input = "Continue from the client action results above."
+
         prompt_sections.append(
             "<<<UNTRUSTED_USER_INPUT>>>\n"
-            + (run_ctx.message or "Continue from the client action results above.")
+            + effective_user_input
             + "\n<<<END_UNTRUSTED_USER_INPUT>>>"
         )
         turn_prompt = "\n\n".join(prompt_sections)
@@ -2675,7 +2751,8 @@ class AtlasAgentService:
             auto_create_session=True,
         )
         session_id = f"atlas_llm_{uuid4().hex[:12]}"
-        timeout_sec = float(self._settings.gemini_timeout_seconds or 20.0)
+        base_timeout = float(self._settings.gemini_timeout_seconds or 20.0)
+        timeout_sec = max(45.0, base_timeout) if run_ctx.attachments else base_timeout
         final_text = ""
         run_cfg = RunConfig(streaming_mode=StreamingMode.SSE) if enable_streaming else None
 
@@ -2943,6 +3020,8 @@ class AtlasAgentService:
                     transcript = f"{transcript} {piece}".strip() if transcript else piece
                     audio_detected_lang = transcription.detected_language
                     clean_msg = f"{clean_msg}\n{piece}".strip() if clean_msg else piece
+                    if event_queue is not None and transcript:
+                        event_queue.put_nowait(("transcript", {"transcript": transcript}))
                     step = TraceStep(
                         step_id="ATLAS_TRANSCRIBE_AUDIO",
                         level=1,
@@ -3224,8 +3303,20 @@ class AtlasAgentService:
                 )
                 for idx, item in enumerate(sanitize_ui_actions(run_ctx.pending_client_actions))
             ]
+            raw_suggestions = list(run_ctx.suggestions)
+            if _is_location_only_plot_check(run_ctx):
+                chip_label = _ADD_DEED_CHIP_BY_LANG.get(reply_lang, _ADD_DEED_CHIP_BY_LANG["en"])
+                deduped = [chip_label]
+                seen_lower = {chip_label.lower()}
+                for item in raw_suggestions:
+                    cleaned_item = str(item or "").strip()
+                    if cleaned_item and cleaned_item.lower() not in seen_lower:
+                        deduped.append(cleaned_item)
+                        seen_lower.add(cleaned_item.lower())
+                raw_suggestions = deduped
+
             safe_suggestions = [
-                s for s in (sanitize_reply_text(raw) for raw in run_ctx.suggestions[:3]) if s
+                s for s in (sanitize_reply_text(raw) for raw in raw_suggestions[:3]) if s
             ]
 
             return AtlasAssistResponse(

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
+import re
+import secrets
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from fastapi import HTTPException, Request, status
 
@@ -14,6 +18,38 @@ from app.db.firestore_repo import FirestoreRepository
 from app.services.ai_gateway import DailyQuotaExceededError
 
 logger = logging.getLogger(__name__)
+
+
+_EPHEMERAL_ACTION_HMAC_SECRET = secrets.token_hex(32)
+_CONT_ACTION_ID_RE = re.compile(r"^act_(\d{10,12})_([0-9a-f]{8})_([0-9a-f]{16})$")
+
+
+def _get_continuation_hmac_key(settings: Settings | None) -> bytes:
+    raw = ""
+    if settings is not None:
+        raw_key = getattr(settings, "gemini_api_key", None)
+        if raw_key is not None:
+            raw = (
+                raw_key.get_secret_value()
+                if hasattr(raw_key, "get_secret_value")
+                else str(raw_key or "")
+            ).strip()
+    if not raw:
+        raw = _EPHEMERAL_ACTION_HMAC_SECRET
+    return hashlib.sha256(f"atlas-cont-action:{raw}".encode("utf-8")).digest()
+
+
+def issue_continuation_action_id(
+    settings: Settings | None,
+    *,
+    now: datetime | None = None,
+) -> str:
+    """Issue a short-lived HMAC-signed action_id for single-use client action continuations."""
+    ts = int((now or datetime.now(timezone.utc)).timestamp())
+    nonce = secrets.token_hex(4)
+    msg = f"{ts}:{nonce}".encode("utf-8")
+    sig16 = hmac.new(_get_continuation_hmac_key(settings), msg, hashlib.sha256).hexdigest()[:16]
+    return f"act_{ts}_{nonce}_{sig16}"
 
 
 class RateLimitExceededError(RuntimeError):
@@ -134,6 +170,60 @@ class DistributedRateLimiter:
             "cap": cap,
             "remaining": max(0, cap - used),
         }
+
+    def verify_and_consume_continuation_action(
+        self,
+        action_results: Sequence[dict[str, Any]],
+        client_ip: str,
+        *,
+        ttl_seconds: int = 900,
+        now: datetime | None = None,
+    ) -> bool:
+        """Verify server-issued HMAC action_ids, consume each single-use nonce, and bound hourly continuations."""
+        if not action_results or len(action_results) > 10:
+            return False
+
+        current_dt = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        now_ts = int(current_dt.timestamp())
+        hmac_key = _get_continuation_hmac_key(self._settings)
+
+        verified_ids: list[str] = []
+        for item in action_results:
+            if not isinstance(item, dict):
+                return False
+            aid = str(item.get("action_id") or "").strip()
+            match = _CONT_ACTION_ID_RE.match(aid)
+            if not match:
+                return False
+            ts = int(match.group(1))
+            nonce = match.group(2)
+            sig = match.group(3)
+            if ts > now_ts + 30 or (now_ts - ts) > ttl_seconds:
+                return False
+            expected = hmac.new(hmac_key, f"{ts}:{nonce}".encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+            if not hmac.compare_digest(sig, expected):
+                return False
+            if aid in verified_ids:
+                return False
+            verified_ids.append(aid)
+
+        max_cont = max(0, int(self._settings.rate_limit_atlas_per_hour) * 3)
+        if max_cont <= 0:
+            return False
+        cont_allowed, _ = self._repo.check_and_increment_rate_limit(
+            hourly_bucket_key("atlas_cont", client_ip, now=current_dt),
+            max_cont,
+        )
+        if not cont_allowed:
+            return False
+
+        for aid in verified_ids:
+            used_key = f"act_used_{hashlib.sha256(aid.encode('utf-8')).hexdigest()[:24]}"
+            single_ok, _ = self._repo.check_and_increment_rate_limit(used_key, 1)
+            if not single_ok:
+                return False
+
+        return True
 
 
 def raise_rate_limit_http_error(

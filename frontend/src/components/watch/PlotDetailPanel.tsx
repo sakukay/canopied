@@ -210,19 +210,46 @@ export default function PlotDetailPanel({
     return (
       <figure key={`${plot.id}-${kind}-${url || "none"}`}>
         {url && !isBroken ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={url}
-            referrerPolicy="no-referrer"
-            onError={() =>
-              setFailedThumbs((prev) => ({ ...prev, [kind]: true }))
-            }
-            alt={
-              kind === "2020"
-                ? `Satellite view of ${plot.plotRef} in 2020`
-                : `Satellite view of ${plot.plotRef} in the last 6 months`
-            }
-          />
+          <>
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={url}
+              referrerPolicy="no-referrer"
+              onError={() =>
+                setFailedThumbs((prev) => ({ ...prev, [kind]: true }))
+              }
+              alt={
+                kind === "2020"
+                  ? `Satellite view of ${plot.plotRef} in 2020`
+                  : `Satellite view of ${plot.plotRef} in the last 6 months`
+              }
+            />
+            <svg
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="sat-overlay-svg"
+              aria-hidden="true"
+            >
+              {overlay.kind === "poly" ? (
+                <polygon
+                  points={overlay.points}
+                  fill="none"
+                  stroke={stroke}
+                  strokeWidth={kind === "2020" ? 1.4 : 1.8}
+                  strokeDasharray={kind === "2020" ? "3 2" : undefined}
+                />
+              ) : (
+                <circle
+                  cx="50"
+                  cy="50"
+                  r="7"
+                  fill={kind === "2020" ? "rgba(255,255,255,0.25)" : "rgba(201,242,75,0.28)"}
+                  stroke={stroke}
+                  strokeWidth="1.6"
+                />
+              )}
+            </svg>
+          </>
         ) : (
           <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-[#1B3123] p-3 text-center text-[11.5px] text-white/80">
             <GlobeHemisphereWest size={20} weight="light" aria-hidden="true" />
@@ -237,26 +264,6 @@ export default function PlotDetailPanel({
             </span>
           </div>
         )}
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-          {overlay.kind === "poly" ? (
-            <polygon
-              points={overlay.points}
-              fill="none"
-              stroke={stroke}
-              strokeWidth={kind === "2020" ? 1.4 : 1.8}
-              strokeDasharray={kind === "2020" ? "3 2" : undefined}
-            />
-          ) : (
-            <circle
-              cx="50"
-              cy="50"
-              r="7"
-              fill={kind === "2020" ? "rgba(255,255,255,0.25)" : "rgba(201,242,75,0.28)"}
-              stroke={stroke}
-              strokeWidth="1.6"
-            />
-          )}
-        </svg>
         <figcaption>
           <span>{kind === "2020" ? "2020" : "Today"}</span>
           {kind === "today" ? <span>{clearingChipLabel}</span> : null}
@@ -606,7 +613,7 @@ export default function PlotDetailPanel({
         open={enlargeOpen}
         onClose={() => setEnlargeOpen(false)}
         title={`${plot.plotRef}: 2020 vs Today`}
-        subtitle="Cloud-masked Sentinel-2 satellite composites"
+        subtitle="Cloud-masked Sentinel-2 (10m) · 6-month composites"
         wide
       >
         <div className="watch-page">

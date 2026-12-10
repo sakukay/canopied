@@ -137,7 +137,12 @@ function SatelliteFigure({
             referrerPolicy="no-referrer"
             onError={() => setFailed(true)}
           />
-          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <svg
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            className="sat-overlay-svg"
+            aria-hidden="true"
+          >
             {polyPoints ? (
               <polygon
                 points={polyPoints}
@@ -457,8 +462,8 @@ export default function VerdictResultPanel({
 
           <span className="small">
             {cloudAvg !== null
-              ? `Cloud-free Sentinel-2 images · ${cloudAvg}% cloud`
-              : "Sentinel-2 images · 6-month composites"}
+              ? `Cloud-free Sentinel-2 (10m) images · ${cloudAvg}% cloud`
+              : "Sentinel-2 (10m) · 6-month composites"}
           </span>
         </div>
       ) : null}
@@ -567,7 +572,7 @@ export default function VerdictResultPanel({
         <div className="grid gap-3 px-3 pb-3">
           <ol>
             {result.trace_steps.map((step, idx) => (
-              <li key={step.step_id || idx}>
+              <li key={`${step.step_id || "step"}-${idx}`}>
                 <b>{getToolLabel(step.tool, language)}</b>
                 {step.summary ? ` - ${step.summary}` : ""}
               </li>
@@ -675,8 +680,8 @@ export default function VerdictResultPanel({
           </div>
           <span className="small">
             {cloudAvg !== null
-              ? `Cloud-free Sentinel-2 images · ${cloudAvg}% cloud`
-              : "Sentinel-2 6-month composites"}
+              ? `Cloud-free Sentinel-2 (10m) images · ${cloudAvg}% cloud`
+              : "Sentinel-2 (10m) · 6-month composites"}
           </span>
         </DialogModal>
       ) : null}

@@ -154,9 +154,11 @@ test("trilingual atlas dictionary keys match and chat UI uses zero dangerouslySe
 
   const enAtlasKeys = Object.keys(loaded.en.atlas).sort();
   const enWatchKeys = Object.keys(loaded.en.watch).sort();
+  const enCheckKeys = Object.keys(loaded.en.check).sort();
   for (const lang of ["si", "ta"]) {
     assert.deepEqual(Object.keys(loaded[lang].atlas).sort(), enAtlasKeys);
     assert.deepEqual(Object.keys(loaded[lang].watch).sort(), enWatchKeys);
+    assert.deepEqual(Object.keys(loaded[lang].check).sort(), enCheckKeys);
   }
 
   for (const rel of [
@@ -385,6 +387,9 @@ test("Phase 2: mergeLiveStep, buildLocalWatchOpener (EN/SI/TA), and assistWithAt
       const stream = new ReadableStream({
         start(controller) {
           controller.enqueue(
+            encoder.encode('event: transcript\ndata: {"transcript":"Check my Dodangoda plot"}\n\n'),
+          );
+          controller.enqueue(
             encoder.encode(
               'event: step\ndata: {"step_id":"S1","tool":"get_group_overview","state":"running","label":"Reading your 4 plots"}\n\n',
             ),
@@ -396,7 +401,7 @@ test("Phase 2: mergeLiveStep, buildLocalWatchOpener (EN/SI/TA), and assistWithAt
           );
           controller.enqueue(
             encoder.encode(
-              'event: result\ndata: {"reply_text":"2 plots need review.","transcript":null,"language":"en","detected_language":"en","blocked":false,"block_code":null,"refused_off_topic":false,"suggestions":["Show review"],"citations":[],"ui_actions":[],"tools_called":["get_group_overview"],"tool_trace":[],"matched_plots":[],"intake":null,"audit_result":null,"fix_card":null,"rc123_checklist":null,"watchdog_result":null,"degraded":false,"used_fallback":false}\n\n',
+              'event: result\ndata: {"reply_text":"2 plots need review.","transcript":"Check my Dodangoda plot","language":"en","detected_language":"en","blocked":false,"block_code":null,"refused_off_topic":false,"suggestions":["Show review"],"citations":[],"ui_actions":[],"tools_called":["get_group_overview"],"tool_trace":[],"matched_plots":[],"intake":null,"audit_result":null,"fix_card":null,"rc123_checklist":null,"watchdog_result":null,"degraded":false,"used_fallback":false}\n\n',
             ),
           );
           controller.close();
@@ -408,15 +413,18 @@ test("Phase 2: mergeLiveStep, buildLocalWatchOpener (EN/SI/TA), and assistWithAt
       });
     };
 
+    const seenTranscripts = [];
     const seenSteps = [];
     const seenDeltas = [];
     const resOk = await apiMod.exports.assistWithAtlasStream({
       message: "what is going on?",
       activeTab: "watch",
       idToken: "tok",
+      onTranscript: (t) => seenTranscripts.push(t),
       onStep: (s) => seenSteps.push(s),
       onDelta: (d) => seenDeltas.push(d),
     });
+    assert.deepEqual(seenTranscripts, [{ transcript: "Check my Dodangoda plot" }]);
     assert.equal(seenSteps.length, 1);
     assert.equal(seenSteps[0].label, "Reading your 4 plots");
     assert.equal(seenDeltas.length, 1);
@@ -482,5 +490,111 @@ test("Phase 2: mergeLiveStep, buildLocalWatchOpener (EN/SI/TA), and assistWithAt
     assert.equal(confUrls.length, 1);
   } finally {
     globalThis.fetch = origFetch;
+  }
+});
+
+test("Issue #62: captureBestGpsReading refines, falls back to standard accuracy on timeout, and stops on permission denied", async () => {
+  const apiPath = path.join(FRONTEND_DIR, "src", "lib", "api.ts");
+  const geoPath = path.join(FRONTEND_DIR, "src", "lib", "geo.ts");
+  const execPath = path.join(FRONTEND_DIR, "src", "lib", "atlasActionExecutor.ts");
+
+  const transpile = (filePath, reqMap) => {
+    const src = fs.readFileSync(filePath, "utf8");
+    const out = ts.transpileModule(src, {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+      fileName: filePath,
+    });
+    const mod = { exports: {} };
+    const req = (spec) => (reqMap[spec] ? reqMap[spec] : createRequire(filePath)(spec));
+    new Function("exports", "require", "module", "__filename", "__dirname", out.outputText)(
+      mod.exports,
+      req,
+      mod,
+      filePath,
+      path.dirname(filePath),
+    );
+    return mod.exports;
+  };
+
+  const apiMod = transpile(apiPath, {});
+  const geoMod = transpile(geoPath, { "./api": apiMod });
+  const execMod = transpile(execPath, { "./api": apiMod, "./geo": geoMod });
+
+  const origNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    // 1. High-accuracy timeout (zero readings) falls back once to enableHighAccuracy: false, maximumAge: 30000
+    const recordedCalls = [];
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        geolocation: {
+          watchPosition: (_onSuccess, onError, opts) => {
+            recordedCalls.push({ kind: "watch", opts });
+            setTimeout(() => onError({ code: 3, message: "Timeout" }), 5);
+            return 1;
+          },
+          getCurrentPosition: (onSuccess, _onError, opts) => {
+            recordedCalls.push({ kind: "get", opts });
+            onSuccess({ coords: { latitude: 6.581234, longitude: 80.123456, accuracy: 45 } });
+          },
+          clearWatch: () => {},
+        },
+      },
+    });
+    const fallbackReading = await execMod.captureBestGpsReading(20, 15000, 50);
+    assert.equal(fallbackReading.accuracy_m, 45);
+    assert.equal(recordedCalls.length, 2);
+    assert.equal(recordedCalls[0].opts.enableHighAccuracy, true);
+    assert.equal(recordedCalls[0].opts.timeout, 15000);
+    assert.equal(recordedCalls[1].opts.enableHighAccuracy, false);
+    assert.equal(recordedCalls[1].opts.maximumAge, 30000);
+
+    // 2. Permission denied (code 1) rejects immediately without retrying standard accuracy
+    let getCalledOnDeny = false;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        geolocation: {
+          watchPosition: (_onSuccess, onError) => {
+            setTimeout(() => onError({ code: 1, message: "Denied" }), 5);
+            return 2;
+          },
+          getCurrentPosition: () => {
+            getCalledOnDeny = true;
+          },
+          clearWatch: () => {},
+        },
+      },
+    });
+    await assert.rejects(() => execMod.captureBestGpsReading(), /permission was denied/i);
+    assert.equal(getCalledOnDeny, false);
+
+    // 3. Refinement picks best accuracy within refineMs
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        geolocation: {
+          watchPosition: (onSuccess) => {
+            setTimeout(() => onSuccess({ coords: { latitude: 6.58, longitude: 80.12, accuracy: 60 } }), 5);
+            setTimeout(() => onSuccess({ coords: { latitude: 6.581, longitude: 80.121, accuracy: 25 } }), 15);
+            return 3;
+          },
+          clearWatch: () => {},
+        },
+      },
+    });
+    const refined = await execMod.captureBestGpsReading(20, 15000, 40);
+    assert.equal(refined.accuracy_m, 25);
+    assert.equal(refined.readings_count, 2);
+  } finally {
+    if (origNavDesc) {
+      Object.defineProperty(globalThis, "navigator", origNavDesc);
+    } else {
+      delete globalThis.navigator;
+    }
   }
 });

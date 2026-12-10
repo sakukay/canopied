@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 import types
 from datetime import date, datetime, timedelta, timezone
@@ -70,6 +71,8 @@ def _make_fake_ee(
         "get_info_calls": 0,
         "thumb_calls": [],
         "mask_calls": 0,
+        "buffer_calls": [],
+        "reduce_regions": [],
     }
 
     class _Expr:
@@ -84,15 +87,17 @@ def _make_fake_ee(
             return self
 
     class _FakeGeometry:
-        def __init__(self, gtype: str, coords: Any) -> None:
+        def __init__(self, gtype: str, coords: Any, buffer_m: float | None = None) -> None:
             self.gtype = gtype
             self.coords = coords
+            self.buffer_m = buffer_m
 
-        def buffer(self, _meters: float) -> _FakeGeometry:
-            return self
+        def buffer(self, meters: float) -> _FakeGeometry:
+            state["buffer_calls"].append(meters)
+            return _FakeGeometry(f"{self.gtype}_buf", self.coords, meters)
 
         def bounds(self) -> dict[str, Any]:
-            return {"type": "Polygon", "coordinates": []}
+            return {"type": "Polygon", "coordinates": [], "buffer_m": self.buffer_m}
 
     class _FakeImage:
         def __init__(self, name: str = "img") -> None:
@@ -130,8 +135,9 @@ def _make_fake_ee(
         def multiply(self, _other: Any) -> _FakeImage:
             return self
 
-        def reduceRegion(self, reducer: Any, **_kwargs: Any) -> _Expr:
+        def reduceRegion(self, reducer: Any, **kwargs: Any) -> _Expr:
             key = f"{self.name}:{reducer}"
+            state["reduce_regions"].append({"name": self.name, "geometry": kwargs.get("geometry")})
             if "JRC" in self.name:
                 return _Expr(jrc_fraction, key)
             if "hansen" in self.name and "sum" in str(reducer):
@@ -695,3 +701,82 @@ def test_thumbnail_inline_base64_conversion_size_cap_and_error_fallback() -> Non
     assert res.status == "ok"
     assert res.thumb_2020_url is None
     assert res.thumb_2026_url is None
+
+
+def test_parallel_best_effort_thumbnails_and_550m_visual_crop() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = Settings(_env_file=None, environment="test", auth_mode="test")
+    sample_jpeg = b"\xff\xd8\xff\xe0" + b"\xab" * 48
+
+    # 1. Parallel fetch + 550m visual buffer (without altering Polygon roi math)
+    fake_ee, state = _make_fake_ee(
+        jrc_fraction=0.0,
+        hansen_loss_m2=0.0,
+        s2_2020_valid_frac=0.90,
+        s2_2026_valid_frac=0.88,
+    )
+    both_running_barrier = threading.Barrier(2, timeout=1.5)
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+
+    def _parallel_barrier_fetcher(_url: str, _timeout: float) -> tuple[bytes, str]:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        try:
+            both_running_barrier.wait()
+            return sample_jpeg, "image/jpeg"
+        finally:
+            with lock:
+                active -= 1
+
+    provider = GEESatelliteProvider(
+        settings=settings,
+        repo=repo,
+        ee_module=fake_ee,
+        timeout_seconds=5.0,
+        thumb_budget_seconds=2.0,
+        thumb_fetcher=_parallel_barrier_fetcher,
+    )
+    res = asyncio.run(provider.check_plot(KALUTARA_POLYGON))
+    assert res.status == "ok"
+    assert res.thumb_2020_url and res.thumb_2020_url.startswith("data:image/jpeg;base64,")
+    assert res.thumb_2026_url and res.thumb_2026_url.startswith("data:image/jpeg;base64,")
+    assert peak == 2
+    assert state["buffer_calls"] == [550]
+    assert state["thumb_calls"][0]["params"]["region"]["buffer_m"] == 550
+    for rr in state["reduce_regions"]:
+        assert rr["geometry"] is not None
+        assert rr["geometry"].buffer_m is None
+
+    # 2. One hung thumbnail exceeds best-effort budget -> fast thumbnail + verified stats still returned
+    fake_ee_hang, _ = _make_fake_ee(
+        jrc_fraction=0.85,
+        hansen_loss_m2=1500.0,
+        hansen_max_ly=24,
+        s2_2020_valid_frac=0.92,
+        s2_2026_valid_frac=0.91,
+    )
+
+    def _one_hung_fetcher(url: str, _timeout: float) -> tuple[bytes, str]:
+        if "2026-" in url:
+            time.sleep(0.45)
+        return sample_jpeg, "image/jpeg"
+
+    provider_budget = GEESatelliteProvider(
+        settings=settings,
+        repo=repo,
+        ee_module=fake_ee_hang,
+        timeout_seconds=2.0,
+        thumb_budget_seconds=0.12,
+        thumb_fetcher=_one_hung_fetcher,
+    )
+    res_partial = asyncio.run(provider_budget.check_plot(KALUTARA_POLYGON, bypass_cache=True))
+    assert res_partial.status == "ok"
+    assert res_partial.degraded is False
+    assert res_partial.jrc_2020_forest is True
+    assert res_partial.post_2020_loss_ha == 0.15
+    assert res_partial.thumb_2020_url is not None
+    assert res_partial.thumb_2026_url is None

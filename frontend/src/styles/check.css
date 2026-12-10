@@ -37,6 +37,8 @@
   .way:hover{background:#EEF2EB;transform:translateX(2px)}
   .way[aria-pressed=true]{background:#fff;box-shadow:inset 0 0 0 2px var(--forest)}
   .way .wi{width:44px;height:44px;border-radius:50%;flex:none;flex-shrink:0;margin-top:2px;display:grid;place-items:center;background:#fff;font-size:22px;color:var(--forest-3)}
+  .way .wi .gps-spin{width:18px;height:18px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--forest-3);animation:spin .8s linear infinite}
+  @media (prefers-reduced-motion:reduce){.way .wi .gps-spin{animation:none!important}}
   .way[aria-pressed=true] .wi{background:var(--lime);color:var(--ink)}
   .way b{font-size:14.5px;display:block}
   .way span.s{font-size:12.5px;color:var(--muted)}
@@ -103,7 +105,7 @@
   .rsat img{width:100%;height:100%;object-fit:cover}
   .rsat figcaption{position:absolute;left:8px;right:8px;bottom:8px;display:flex;justify-content:space-between;gap:4px;flex-wrap:wrap}
   .rsat figcaption span{font-size:11.5px;font-weight:550;color:#fff;background:rgba(10,24,16,.62);backdrop-filter:blur(8px);padding:3px 8px;border-radius:var(--pill)}
-  .rsat svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+  .rsat svg.sat-overlay-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
   .rcard{padding:14px;border-radius:18px;box-shadow:inset 0 0 0 1px var(--line);display:grid;gap:10px}
   .rcard h3{margin:0;font-size:15px;font-weight:620;display:flex;gap:8px;align-items:center}
   .rcard h3 .rcard-icon{font-size:20px;color:var(--forest-3);flex:none}
