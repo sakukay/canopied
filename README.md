@@ -148,9 +148,9 @@ pnpm --dir frontend dev
 Open `http://localhost:3000` (Plot Check is at `/check`, Forest Watch is at `/watch`, and API docs are at `http://127.0.0.1:8000/docs`).
 *(To run the full test and benchmark suite without external cloud credentials, use `AUTH_MODE=test` as shown below.)*
 
-### 6. Run Tests & Checks (`189` Automated Tests)
+### 6. Run Tests & Checks (`192` Automated Tests)
 ```bash
-# Backend lint + 129 automated tests (including 50-plot benchmark, verdict table, ADK agent, PII masking & tenant isolation)
+# Backend lint + 132 automated tests (including 50-plot benchmark, verdict table, ADK agent, PII masking & tenant isolation)
 ruff check backend
 AUTH_MODE=test pytest backend/tests
 
@@ -170,7 +170,7 @@ Runnable directly in this repository via `AUTH_MODE=test pytest backend/tests/te
 | Verification Suite | Scope | Status |
 |---|---|---|
 | **50-Plot Sri Lankan Benchmark** | 50 traced locations across Sri Lankan rubber & rainforest districts verifying deterministic verdicts, WDPA encroachment, replanting review, and A-R-P math | Passing (`backend/tests/test_benchmark_50_plots.py`) |
-| **Backend Automated Suite** | Rule pack, HDX/WDPA `STRtree`, GEE provider, 25+ Atlas ADK `LlmAgent` cases, SSE streaming, NIC/phone masking, HMAC continuation tokens & cross-tenant isolation | `129 / 129` passing (`pytest backend/tests`) |
+| **Backend Automated Suite** | Rule pack, HDX/WDPA `STRtree`, GEE provider, 25+ Atlas ADK `LlmAgent` cases, SSE streaming, NIC/phone masking, HMAC continuation tokens & cross-tenant isolation | `132 / 132` passing (`pytest backend/tests`) |
 | **Frontend Automated Suite** | Website pages, Plot Check, Forest Watch, Atlas streaming/executor, GPS fallback, i18n parity (`EN`/`SI`/`TA`), and QA regression scripts | `60 / 60` passing (`pnpm --dir frontend test`) |
 
 ---
