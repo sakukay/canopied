@@ -122,7 +122,33 @@ Download Sri Lanka ADM4 boundaries from [HDX (`cod-ab-lka`)](https://data.humdat
 python scripts/fetch_gis_data.py --source "/path/to/GIS Data"
 ```
 
-### 4. Run Tests & Checks (`189` Automated Tests)
+### 4. Install Dependencies
+```bash
+# Backend (Python 3.12+)
+python -m venv .venv
+# macOS/Linux: source .venv/bin/activate
+# Windows PowerShell: .\.venv\Scripts\Activate.ps1
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+
+# Frontend (Node 20+ & pnpm 9+)
+pnpm --dir frontend install
+```
+
+### 5. Run the App Locally
+Start the backend and frontend in two terminals from the repository root:
+
+```bash
+# Terminal 1 - FastAPI backend (http://127.0.0.1:8000)
+uvicorn app.main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
+
+# Terminal 2 - Next.js frontend (http://localhost:3000)
+pnpm --dir frontend dev
+```
+
+Open `http://localhost:3000` (Plot Check is at `/check`, Forest Watch is at `/watch`, and API docs are at `http://127.0.0.1:8000/docs`).
+*(To run the full test and benchmark suite without external cloud credentials, use `AUTH_MODE=test` as shown below.)*
+
+### 6. Run Tests & Checks (`189` Automated Tests)
 ```bash
 # Backend lint + 129 automated tests (including 50-plot benchmark, verdict table, ADK agent, PII masking & tenant isolation)
 ruff check backend
