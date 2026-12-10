@@ -4,6 +4,8 @@
 
 Canopied is a rainforest-first geospatial verification and EU Deforestation Regulation (EUDR) due-diligence platform built for Sri Lanka's natural rubber supply chain. It helps rural smallholders, village collectors, SME exporters, third-party auditors, and forest watchdogs detect protected-forest encroachment and post-31 December 2020 deforestation *before* rubber is purchased — while protecting legitimate smallholders from false-positive bans during normal 30-year rubber replanting.
 
+> **Full Feature & Safety Walkthrough:** See [docs/FEATURES.md](docs/FEATURES.md) for the complete breakdown of Plot Check, Forest Watch, Atlas (`42` ADK tools), deterministic EUDR rules, 6 printable A4 PDF reports, and privacy/security guardrails.
+
 ---
 
 ## Core Workflows
@@ -179,7 +181,12 @@ Runnable directly in this repository via `AUTH_MODE=test pytest backend/tests/te
 
 - **Live Web App:** https://canopied-preview--modified-voyage-424305-b9.asia-east1.hosted.app
 - **Tab 1 — Plot Check (`/check`):** Open access — **no login required**. Works on desktop and mobile PWA in English, Sinhala, and Tamil.
-- **Tab 2 — Forest Watch (`/watch`):** Sign up in seconds with any email address to create a fresh, tenant-isolated workspace, then click **Load sample group** (pre-loaded realistic Sri Lankan supply groups including protected-forest overlap, replanting review, and ready-to-sell plots).
+- **Tab 2 — Forest Watch (`/watch`):** Sign in with our pre-seeded reviewer demo account (already loaded with Sinharaja clean plots and Dodangoda mixed plots):
+  - **Email:** `canopiedmailer@gmail.com`
+  - **Password:** `153@#Qwe`
+  - *(You can also register any fresh email in seconds for your own isolated workspace, or click **Load sample group**.)*
+- **Ready-to-Upload Demo CSV:** Download [`demo-data/dodangoda-clean-0-overlaps.csv`](demo-data/dodangoda-clean-0-overlaps.csv) (5 clean Dodangoda smallholder plots with zero protected-forest overlaps and valid 7-part RDD permits) and upload it via **Forest Watch -> Upload plots** (or attach it directly in **Atlas chat** to test deterministic chat import + Yes/No confirmation cards!).
+- **Complete Feature Guide:** [docs/FEATURES.md](docs/FEATURES.md)
 
 ---
 
