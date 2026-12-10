@@ -12,6 +12,8 @@ import time
 from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait as futures_wait
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -46,6 +48,7 @@ _THUMB_DIMENSIONS = 256
 _THUMB_FORMAT = "jpg"
 _THUMB_MAX_BYTES = 150_000
 _THUMB_FETCH_TIMEOUT_SECONDS = 5.0
+_THUMB_PARALLEL_BUDGET_SECONDS = 8.0
 _ALLOWED_THUMB_HOSTS: tuple[str, ...] = (".googleapis.com", ".googleusercontent.com")
 
 
@@ -305,6 +308,7 @@ class GEESatelliteProvider(SatelliteProvider):
         thumb_fetcher: Callable[[str, float], tuple[bytes, str]] | None = None,
         thumb_max_bytes: int = _THUMB_MAX_BYTES,
         thumb_timeout_seconds: float = _THUMB_FETCH_TIMEOUT_SECONDS,
+        thumb_budget_seconds: float = _THUMB_PARALLEL_BUDGET_SECONDS,
     ) -> None:
         self._settings = settings
         self._repo = repo
@@ -324,6 +328,7 @@ class GEESatelliteProvider(SatelliteProvider):
         self._thumb_fetcher = thumb_fetcher
         self._thumb_max_bytes = int(thumb_max_bytes)
         self._thumb_timeout_seconds = float(thumb_timeout_seconds)
+        self._thumb_budget_seconds = max(0.05, float(thumb_budget_seconds))
         self._init_lock = threading.Lock()
         self._ee_initialized = False
         self._jrc_asset_type: str | None = None
@@ -544,15 +549,16 @@ class GEESatelliteProvider(SatelliteProvider):
         )
         return composite, usable_count, mean_cloud, valid_fraction
 
-    def _run_gee_sync(
+    def _run_gee_stats_sync(
         self,
         normalized_geom: dict[str, Any],
         geometry_hash: str,
         declared_area_ha: float | None,
-    ) -> SatelliteCheckResult:
+    ) -> tuple[SatelliteCheckResult, dict[str, Any]]:
         ee_mod = self._ensure_ee_initialized()
         roi = self._build_roi(ee_mod, normalized_geom, declared_area_ha)
-        thumb_region = roi.buffer(150).bounds()
+        # Widen ONLY visual thumb_region for ~1.2km context; EUDR math strictly uses roi.
+        thumb_region = roi.buffer(550).bounds()
 
         end_2026 = self._reference_date_fn()
         start_2026 = end_2026 - timedelta(days=183)
@@ -715,29 +721,8 @@ class GEESatelliteProvider(SatelliteProvider):
             "max": 3000,
             "format": _THUMB_FORMAT,
         }
-        thumb_timeout = min(
-            self._thumb_timeout_seconds,
-            max(1.0, self._timeout_seconds / 3.0),
-        )
-        thumb_2020_url: str | None = None
-        if usable_2020_n > 0 and (valid_frac_2020 or 0.0) > 0.0:
-            candidate_2020 = str(comp_2020.getThumbURL(thumb_params))
-            thumb_2020_url = _fetch_thumbnail_as_data_uri(
-                candidate_2020,
-                timeout_seconds=thumb_timeout,
-                max_bytes=self._thumb_max_bytes,
-                fetcher=self._thumb_fetcher,
-            )
-
-        thumb_2026_url: str | None = None
-        if usable_2026_n > 0 and (valid_frac_2026 or 0.0) > 0.0:
-            candidate_2026 = str(comp_2026.getThumbURL(thumb_params))
-            thumb_2026_url = _fetch_thumbnail_as_data_uri(
-                candidate_2026,
-                timeout_seconds=thumb_timeout,
-                max_bytes=self._thumb_max_bytes,
-                fetcher=self._thumb_fetcher,
-            )
+        fetch_2020 = usable_2020_n > 0 and (valid_frac_2020 or 0.0) > 0.0
+        fetch_2026 = usable_2026_n > 0 and (valid_frac_2026 or 0.0) > 0.0
 
         cloud_fallback = (
             cloud_pct_2020 > self._cloud_threshold_pct
@@ -752,7 +737,7 @@ class GEESatelliteProvider(SatelliteProvider):
                 "Deterministic forest baseline and loss stats remain valid; visual imagery may be partial."
             )
 
-        return SatelliteCheckResult(
+        base_result = SatelliteCheckResult(
             provider=self.provider_name,
             geometry_hash=geometry_hash,
             status=status,
@@ -766,8 +751,8 @@ class GEESatelliteProvider(SatelliteProvider):
             radd_alert_ha=radd_alert_ha,
             radd_latest_year=radd_latest_year,
             radd_coverage_available=radd_coverage_available,
-            thumb_2020_url=thumb_2020_url,
-            thumb_2026_url=thumb_2026_url,
+            thumb_2020_url=None,
+            thumb_2026_url=None,
             window_2020=f"{BASELINE_2020_START}..{BASELINE_2020_END}",
             window_2026=window_2026,
             cloud_pct_2020=cloud_pct_2020,
@@ -777,6 +762,67 @@ class GEESatelliteProvider(SatelliteProvider):
             degraded=False,
             degraded_reason=None,
         )
+        thumb_jobs = {
+            "comp_2020": comp_2020 if fetch_2020 else None,
+            "comp_2026": comp_2026 if fetch_2026 else None,
+            "thumb_params": thumb_params,
+            "fetch_2020": fetch_2020,
+            "fetch_2026": fetch_2026,
+        }
+        return base_result, thumb_jobs
+
+    def _fetch_one_thumb(self, comp: Any, thumb_params: dict[str, Any], thumb_timeout: float) -> str | None:
+        try:
+            candidate = str(comp.getThumbURL(thumb_params))
+            return _fetch_thumbnail_as_data_uri(
+                candidate,
+                timeout_seconds=thumb_timeout,
+                max_bytes=self._thumb_max_bytes,
+                fetcher=self._thumb_fetcher,
+            )
+        except Exception as exc:
+            logger.warning("Best-effort Sentinel-2 thumbnail generation skipped: %s", type(exc).__name__)
+            return None
+
+    def _fetch_thumbs_parallel_sync(self, thumb_jobs: dict[str, Any]) -> tuple[str | None, str | None]:
+        jobs: list[tuple[str, Any]] = []
+        if thumb_jobs.get("fetch_2020") and thumb_jobs.get("comp_2020") is not None:
+            jobs.append(("2020", thumb_jobs["comp_2020"]))
+        if thumb_jobs.get("fetch_2026") and thumb_jobs.get("comp_2026") is not None:
+            jobs.append(("2026", thumb_jobs["comp_2026"]))
+        if not jobs:
+            return None, None
+
+        thumb_params = thumb_jobs["thumb_params"]
+        thumb_timeout = min(self._thumb_timeout_seconds, self._thumb_budget_seconds)
+        results: dict[str, str | None] = {"2020": None, "2026": None}
+
+        executor = ThreadPoolExecutor(max_workers=2)
+        try:
+            future_map = {
+                executor.submit(self._fetch_one_thumb, comp, thumb_params, thumb_timeout): tag
+                for tag, comp in jobs
+            }
+            done, not_done = futures_wait(future_map.keys(), timeout=self._thumb_budget_seconds)
+            for fut in done:
+                tag = future_map[fut]
+                try:
+                    results[tag] = fut.result()
+                except Exception as exc:
+                    logger.warning("Best-effort Sentinel-2 thumbnail worker failed (%s): %s", tag, type(exc).__name__)
+                    results[tag] = None
+            for fut in not_done:
+                tag = future_map[fut]
+                fut.cancel()
+                logger.warning(
+                    "Best-effort Sentinel-2 thumbnail (%s) exceeded %.1fs budget; skipped.",
+                    tag,
+                    self._thumb_budget_seconds,
+                )
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+        return results["2020"], results["2026"]
 
     async def check_plot(
         self,
@@ -803,17 +849,34 @@ class GEESatelliteProvider(SatelliteProvider):
                 )
 
         try:
-            live_result = await asyncio.wait_for(
+            base_result, thumb_jobs = await asyncio.wait_for(
                 asyncio.to_thread(
-                    self._run_gee_sync,
+                    self._run_gee_stats_sync,
                     normalized_geom,
                     resolved_hash,
                     declared_area_ha,
                 ),
                 timeout=self._timeout_seconds,
             )
-            final_result = live_result.model_copy(
-                update={"latency_ms": _elapsed_ms(started)}
+            thumb_2020_url: str | None = None
+            thumb_2026_url: str | None = None
+            if thumb_jobs.get("fetch_2020") or thumb_jobs.get("fetch_2026"):
+                try:
+                    thumb_2020_url, thumb_2026_url = await asyncio.wait_for(
+                        asyncio.to_thread(self._fetch_thumbs_parallel_sync, thumb_jobs),
+                        timeout=self._thumb_budget_seconds + 0.5,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Best-effort Sentinel-2 thumbnail fetch skipped: %s",
+                        type(exc).__name__,
+                    )
+            final_result = base_result.model_copy(
+                update={
+                    "thumb_2020_url": thumb_2020_url,
+                    "thumb_2026_url": thumb_2026_url,
+                    "latency_ms": _elapsed_ms(started),
+                }
             )
             await self._write_cached(cache_key, final_result)
             return final_result

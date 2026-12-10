@@ -2260,3 +2260,388 @@ def test_phase2_ask_about_this_plot_selected_plot_id_wiring() -> None:
         assert "RT-KAL-011" not in captured_prompts[0]
         assert "Currently selected plot" not in captured_prompts[0]
         assert not r_cross_sel.json()["matched_plots"]
+
+
+def test_issue62_early_sse_transcript_and_action_results_quota() -> None:
+    import types as py_types
+
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings(rate_limit_atlas_per_hour=1)
+
+    def _sync_audio(*, model: str, contents: Any, config: Any) -> Any:
+        _ = (model, contents, config)
+        return py_types.SimpleNamespace(
+            text=json.dumps(
+                {
+                    "transcript": "Center map on Dodangoda NIC 851234567V",
+                    "detected_language": "en",
+                }
+            )
+        )
+
+    def _stream_audio_router(
+        _req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+        _stream: bool,
+    ) -> list[LlmResponse]:
+        if not tool_res:
+            return [_fc_response(("use_device_location", {"accuracy_needed_m": 20}))]
+        return [
+            LlmResponse(
+                content=genai_types.Content(
+                    role="model",
+                    parts=[genai_types.Part(text="Checking your device GPS location now.")],
+                ),
+                partial=False,
+            )
+        ]
+
+    fake_sync = py_types.SimpleNamespace(models=py_types.SimpleNamespace(generate_content=_sync_audio))
+    gw = AIGateway(settings, repo, genai_client=fake_sync)
+    app = _build_test_app(repo=repo, ai_gateway=gw, settings=settings)
+
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _StreamingAdkLlm(_stream_audio_router)
+
+        # 1. Audio stream emits early event: transcript BEFORE downstream tool step and result
+        r_stream = client.post(
+            "/api/v1/atlas/assist/stream",
+            data={"active_tab": "check", "language": "en", "screen_context_json": "{}"},
+            files={"audio": ("voice.webm", b"WEBM_BYTES", "audio/webm")},
+        )
+        assert r_stream.status_code == 200
+        frames = _parse_sse_frames(r_stream.text)
+        events = [ev for ev, _ in frames]
+        assert "transcript" in events
+        tr_idx = events.index("transcript")
+        res_idx = events.index("result")
+        gps_step_idx = next(
+            idx
+            for idx, (ev, p) in enumerate(frames)
+            if ev == "step" and p.get("tool") == "use_device_location"
+        )
+        assert tr_idx < gps_step_idx < res_idx
+        tr_payload = frames[tr_idx][1]
+        assert contains_unmasked_pii(tr_payload["transcript"]) is False
+        assert "Dodangoda" in tr_payload["transcript"]
+        issued_action_id = frames[res_idx][1]["pending_client_actions"][0]["action_id"]
+
+        # 2. Automatic action_results continuation with server-issued action_id does NOT double-charge (limit=1)
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(
+            lambda _r, _t, _c: _text_response("Got your GPS reading.\nSUGGESTIONS: Check my land")
+        )
+        r_cont = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": None,
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {},
+                "action_results": [
+                    {
+                        "action_id": issued_action_id,
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": 12},
+                    }
+                ],
+            },
+        )
+        assert r_cont.status_code == 200
+
+        # 3. Replaying the same action_id OR sending a forged action_id is NOT exempted -> 429
+        r_replay = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": None,
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {},
+                "action_results": [
+                    {
+                        "action_id": issued_action_id,
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": 12},
+                    }
+                ],
+            },
+        )
+        assert r_replay.status_code == 429
+
+        r_forged = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": None,
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {},
+                "action_results": [
+                    {
+                        "action_id": "act_forged_bypass_1",
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": 12},
+                    }
+                ],
+            },
+        )
+        assert r_forged.status_code == 429
+
+        # 4. A second fresh user message also exceeds rate_limit_atlas_per_hour=1 -> 429
+        r_over = client.post(
+            "/api/v1/atlas/assist",
+            json={"message": "hello again", "active_tab": "check", "language": "en"},
+        )
+        assert r_over.status_code == 429
+
+    # 5. Watch-tab add_plot GPS continuation with gemini_api_key configured & rate_limit_atlas_per_hour=1
+    watch_repo = InMemoryFirestoreRepository()
+    watch_bid = _seed_watch_workspace(watch_repo)
+    watch_settings = _make_settings(
+        rate_limit_atlas_per_hour=1,
+        gemini_api_key="test-secret-hmac-key",
+        firebase_project_id="public-proj-id",
+    )
+    watch_app = _build_test_app(repo=watch_repo, settings=watch_settings)
+
+    def _watch_add_plot_router(
+        _req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        if not tool_res:
+            return _fc_response(("add_plot", {"owner": "Nimal Silva", "area_ha": 1.3, "tier": 2}))
+        return _text_response("Got your GPS location. Please confirm adding Nimal Silva's plot.")
+
+    with TestClient(watch_app) as watch_client:
+        watch_app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_watch_add_plot_router)
+        w1 = watch_client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "add a plot for Nimal Silva, 1.3 ha, permit only",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": watch_bid},
+            },
+        )
+        assert w1.status_code == 200
+        w_action_id = w1.json()["pending_client_actions"][0]["action_id"]
+
+        w2 = watch_client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": None,
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": watch_bid},
+                "action_results": [
+                    {
+                        "action_id": w_action_id,
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": 11},
+                    }
+                ],
+            },
+        )
+        assert w2.status_code == 200
+        assert w2.json()["confirmation_card"] is not None
+
+        w_replay = watch_client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": None,
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": watch_bid},
+                "action_results": [
+                    {
+                        "action_id": w_action_id,
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.58, "lon": 80.12, "accuracy_m": 11},
+                    }
+                ],
+            },
+        )
+        assert w_replay.status_code == 429
+
+
+def test_issue62_location_only_plot_check_surfaces_add_deed_chip_and_step2() -> None:
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings()
+
+    def _audit_router(
+        req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        prompt = _extract_user_prompt_text(req)
+        user_msg = prompt.split("<<<UNTRUSTED_USER_INPUT>>>")[-1].lower()
+        if "add deed or permit details" in user_msg:
+            if not tool_res:
+                return _fc_response(("go_to_step", {"step": 2}))
+            return _text_response(
+                "Adding a deed or RDD permit checks your plot size (A-R-P), village, and EU legality; "
+                "tap the paperclip below to attach a photo or choose family land for Form RC123."
+            )
+        if not tool_res:
+            return _fc_response(("run_plot_audit", {}))
+        return _text_response("Forest-free and ready to keep selling.\nSUGGESTIONS: Check another plot")
+
+    app = _build_test_app(repo=repo, settings=settings)
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_audit_router)
+
+        # 1. Location-only audit (EN/SI/TA) injects localized "Add deed or permit details" chip
+        expected_chips = {
+            "en": "Add deed or permit details",
+            "si": "ඔප්පු හෝ බලපත්‍ර විස්තර එක් කරන්න",
+            "ta": "பத்திரம் அல்லது அனுமதி விவரங்களைச் சேர்",
+        }
+        for lang_code, chip_label in expected_chips.items():
+            r_loc = client.post(
+                "/api/v1/atlas/assist",
+                json={
+                    "message": "check my plot",
+                    "active_tab": "check",
+                    "language": lang_code,
+                    "screen_context_json": {
+                        "geometry": KALUTARA_POINT,
+                        "declared_area_ha": 1.0,
+                        "legality_tier": 1,
+                    },
+                },
+            )
+            assert r_loc.status_code == 200
+            d_loc = r_loc.json()
+            assert d_loc["audit_result"] is not None
+            assert d_loc["suggestions"][0] == chip_label
+
+        # 2. When permit/owner details ARE supplied, chip is NOT forced
+        r_with_paper = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "check my plot",
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {
+                    "geometry": KALUTARA_POINT,
+                    "declared_area_ha": 1.0,
+                    "legality_tier": 1,
+                    "owner_name": "K. Perera",
+                    "permit_code": "2019/1/RP/04/S/KL/0101",
+                },
+            },
+        )
+        assert r_with_paper.status_code == 200
+        assert "Add deed or permit details" not in r_with_paper.json()["suggestions"]
+
+        # 3. Tapping "Add deed or permit details" navigates to Step 2 via GO_TO_STEP
+        r_step2 = client.post(
+            "/api/v1/atlas/assist",
+            json={
+                "message": "Add deed or permit details",
+                "active_tab": "check",
+                "language": "en",
+                "screen_context_json": {"geometry": KALUTARA_POINT, "step": 3},
+            },
+        )
+        assert r_step2.status_code == 200
+        d_step2 = r_step2.json()
+        assert any(
+            a["type"] == "GO_TO_STEP" and a["payload"].get("step") == 2
+            for a in d_step2["ui_actions"]
+        )
+
+
+def test_issue62_multi_photo_attachment_without_message_invokes_read_attachments_and_fill_form() -> None:
+    import types as py_types
+
+    repo = InMemoryFirestoreRepository()
+    settings = _make_settings()
+    captured_prompts: list[str] = []
+
+    def _sync_two_photos(*, model: str, contents: Any, config: Any) -> Any:
+        _ = (model, contents, config)
+        return py_types.SimpleNamespace(
+            text=json.dumps(
+                {
+                    "detected_language": "en",
+                    "files": [
+                        {
+                            "filename": "deed_page1.jpg",
+                            "kind": "deed",
+                            "fields": {
+                                "owner_name": {"value": "S. Silva 851234567V", "confidence": 0.91},
+                                "acres": {"value": 2, "confidence": 0.89},
+                                "district": {"value": "Kalutara", "confidence": 0.92},
+                                "gn_division": {"value": "Dodangoda", "confidence": 0.87},
+                            },
+                        },
+                        {
+                            "filename": "permit_page2.jpg",
+                            "kind": "permit",
+                            "fields": {
+                                "permit_number": {"value": "2019/1/RP/04/S/KL/0999", "confidence": 0.93},
+                            },
+                        },
+                    ],
+                }
+            )
+        )
+
+    def _two_photo_router(
+        req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        prompt = _extract_user_prompt_text(req)
+        if not captured_prompts:
+            captured_prompts.append(prompt)
+        if not tool_res:
+            return _fc_response(("read_attachments", {}))
+        if len(tool_res) == 1:
+            merged = tool_res[0][1]["merged_fields"]
+            return _fc_response(
+                (
+                    "fill_plot_form",
+                    {
+                        "owner_name": merged["owner_name"]["value"],
+                        "acres": merged["acres"]["value"],
+                        "district": merged["district"]["value"],
+                        "gn_division": merged["gn_division"]["value"],
+                        "permit_number": merged["permit_number"]["value"],
+                        "legality_tier": tool_res[0][1]["legality_tier"],
+                    },
+                )
+            )
+        return _text_response("Filled your deed and permit details. Next, mark your plot on the map.")
+
+    fake_sync = py_types.SimpleNamespace(models=py_types.SimpleNamespace(generate_content=_sync_two_photos))
+    gw = AIGateway(settings, repo, genai_client=fake_sync)
+    app = _build_test_app(repo=repo, ai_gateway=gw, settings=settings)
+
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_two_photo_router)
+        res = client.post(
+            "/api/v1/atlas/assist",
+            data={"active_tab": "check", "language": "en", "screen_context_json": "{}"},
+            files=[
+                ("files", ("deed_page1.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")),
+                ("files", ("permit_page2.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")),
+            ],
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert len(captured_prompts) == 1
+        assert "Continue from the client action results above." not in captured_prompts[0]
+        assert "Call read_attachments() now" in captured_prompts[0]
+        assert "read_attachments" in body["tools_called"]
+        assert "fill_plot_form" in body["tools_called"]
+        fill_action = next(a for a in body["ui_actions"] if a["type"] == "FILL_FORM")
+        assert fill_action["payload"]["fields"]["owner_name"] == "S. Silva 85*****67V"
+        assert fill_action["payload"]["fields"]["permit_number"] == "2019/1/RP/04/S/KL/0999"
+        assert contains_unmasked_pii(json.dumps(body)) is False

@@ -161,6 +161,7 @@ export default function PlotCheckClient() {
   const [showReserves, setShowReserves] = useState(true);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
   const [mapError, setMapError] = useState<string | null>(null);
+  const [isLocatingGps, setIsLocatingGps] = useState(false);
 
   const [villageQuery, setVillageQuery] = useState("");
   const [villageResults, setVillageResults] = useState<GnCentroid[]>([]);
@@ -211,6 +212,8 @@ export default function PlotCheckClient() {
   const mapHandleRef = useRef<PlotMapHandle | null>(null);
   const deedUploadRef = useRef<DeedUploadHandle | null>(null);
   const wizardBodyRef = useRef<HTMLDivElement | null>(null);
+  const mapNoticeRef = useRef<HTMLDivElement | null>(null);
+  const villageFallbackRef = useRef<HTMLDetailsElement | null>(null);
   const wzPanelRef = useRef<HTMLElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const seqCounterRef = useRef(1);
@@ -470,6 +473,16 @@ export default function PlotCheckClient() {
     }
   }
 
+  function scrollNoticeIntoView() {
+    if (typeof window === "undefined") return;
+    window.requestAnimationFrame(() => {
+      (mapNoticeRef.current ?? villageFallbackRef.current)?.scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    });
+  }
+
   async function captureGpsForPlot(targetAccuracyM = 20) {
     setMapError(null);
     setMapNotice(null);
@@ -478,11 +491,14 @@ export default function PlotCheckClient() {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setMapNotice(messages.check.gpsUnavailable);
       setVillageOpen(true);
+      showToast(messages.check.gpsFailedToast, "warning");
+      scrollNoticeIntoView();
       throw new Error(messages.check.gpsUnavailable);
     }
 
+    setIsLocatingGps(true);
     try {
-      const reading = await captureBestGpsReading(targetAccuracyM, 5500);
+      const reading = await captureBestGpsReading(targetAccuracyM, 15000);
       const pointGeom = buildPointGeometry(reading.lon, reading.lat);
       setGeometry(pointGeom);
       setActiveWay("gps");
@@ -512,7 +528,11 @@ export default function PlotCheckClient() {
     } catch (err) {
       setMapNotice(messages.check.gpsDenied);
       setVillageOpen(true);
+      showToast(messages.check.gpsFailedToast, "warning");
+      scrollNoticeIntoView();
       throw err instanceof Error ? err : new Error(messages.check.gpsDenied);
+    } finally {
+      setIsLocatingGps(false);
     }
   }
 
@@ -564,7 +584,7 @@ export default function PlotCheckClient() {
     setWalkBusy(true);
     setMapError(null);
     try {
-      const reading = await captureBestGpsReading(20, 5500);
+      const reading = await captureBestGpsReading(20, 15000);
       setWalkCorners((prev) => [...prev, [reading.lat, reading.lon]]);
       triggerMapFocus(reading.lat, reading.lon, 17);
       showToast(
@@ -1703,12 +1723,14 @@ export default function PlotCheckClient() {
         <div className="grp">
           <button
             type="button"
+            disabled={isLocatingGps}
+            aria-busy={isLocatingGps}
             onClick={() => {
               if (wizardStep !== 1) goStep(1);
               handleUseGps();
             }}
-            aria-label="Use my location"
-            title="Use my location"
+            aria-label={isLocatingGps ? messages.check.locatingGps : "Use my location"}
+            title={isLocatingGps ? messages.check.locatingGps : "Use my location"}
           >
             <CrosshairSimple size={20} weight="light" aria-hidden="true" />
           </button>
@@ -1914,13 +1936,23 @@ export default function PlotCheckClient() {
                   type="button"
                   className="way"
                   aria-pressed={activeWay === "gps"}
+                  aria-busy={isLocatingGps}
+                  disabled={isLocatingGps}
                   onClick={handleUseGps}
                 >
                   <span className="wi" aria-hidden="true">
-                    <CrosshairSimple size={22} weight="light" />
+                    {isLocatingGps ? (
+                      <span className="gps-spin" />
+                    ) : (
+                      <CrosshairSimple size={22} weight="light" />
+                    )}
                   </span>
                   <span>
-                    <b>{messages.check.captureLocation}</b>
+                    <b>
+                      {isLocatingGps
+                        ? messages.check.locatingGps
+                        : messages.check.captureLocation}
+                    </b>
                     <span className="s">
                       {messages.check.areaHelp}
                     </span>
@@ -2095,12 +2127,16 @@ export default function PlotCheckClient() {
               ) : null}
 
               {mapNotice ? (
-                <div className="rounded-[14px] bg-[var(--lime-soft)] px-3 py-2.5 text-xs text-[var(--ink-2)]">
+                <div
+                  ref={mapNoticeRef}
+                  className="rounded-[14px] bg-[var(--lime-soft)] px-3 py-2.5 text-xs text-[var(--ink-2)]"
+                >
                   {mapNotice}
                 </div>
               ) : null}
 
               <details
+                ref={villageFallbackRef}
                 className="more"
                 open={villageOpen}
                 onToggle={(e) =>

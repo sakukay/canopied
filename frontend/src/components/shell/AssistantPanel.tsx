@@ -137,6 +137,7 @@ export interface AssistantTurn {
   role: "user" | "assistant";
   content: string;
   transcript?: string | null;
+  isTranscribing?: boolean;
   attachmentName?: string | null;
   attachmentSize?: number | null;
   attachmentsMeta?: { name: string; size: number }[];
@@ -267,6 +268,7 @@ export function AssistantPanel({
   const [isDragging, setIsDragging] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [micActive, setMicActive] = useState(false);
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -285,6 +287,11 @@ export function AssistantPanel({
   const shouldSubmitAudioRef = useRef(false);
   const voiceTranscriptRef = useRef("");
   const lastVoiceTriggerRef = useRef(0);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const audioSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const micRafRef = useRef<number | null>(null);
+  const micMeterRef = useRef<HTMLDivElement | null>(null);
 
   const orbState: AssistantOrbState = voiceOpen
     ? voiceStatus === "thinking"
@@ -338,7 +345,102 @@ export function AssistantPanel({
     }
   };
 
+  const teardownAudioMeter = () => {
+    if (micRafRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(micRafRef.current);
+      micRafRef.current = null;
+    }
+    if (audioSourceRef.current) {
+      try {
+        audioSourceRef.current.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+      audioSourceRef.current = null;
+    }
+    if (analyserRef.current) {
+      try {
+        analyserRef.current.disconnect();
+      } catch {
+        // Ignore disconnect errors.
+      }
+      analyserRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      try {
+        void audioCtxRef.current.close();
+      } catch {
+        // Ignore AudioContext close errors.
+      }
+      audioCtxRef.current = null;
+    }
+    if (micMeterRef.current) {
+      for (let i = 0; i < 5; i += 1) {
+        micMeterRef.current.style.setProperty(`--b${i}`, "0.28");
+      }
+    }
+    setMicActive(false);
+  };
+
+  const startAudioMeter = (stream: MediaStream) => {
+    teardownAudioMeter();
+    if (typeof window === "undefined") return;
+    const AudioCtxCtor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtxCtor) return;
+    try {
+      const ctx = new AudioCtxCtor();
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => {});
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
+      source.connect(analyser);
+      audioCtxRef.current = ctx;
+      audioSourceRef.current = source;
+      analyserRef.current = analyser;
+      setMicActive(true);
+
+      const reducedMotion =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reducedMotion) return;
+
+      const data = new Uint8Array(analyser.fftSize);
+      let smoothed = 0;
+      const tick = () => {
+        if (!analyserRef.current || !micMeterRef.current) return;
+        analyserRef.current.getByteTimeDomainData(data);
+        let sumSq = 0;
+        for (let i = 0; i < data.length; i += 1) {
+          const norm = (data[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / data.length);
+        const target = Math.min(1, rms * 3.8);
+        smoothed = smoothed * 0.65 + target * 0.35;
+        const weights = [0.58, 0.85, 1.0, 0.85, 0.58];
+        for (let i = 0; i < 5; i += 1) {
+          const scale = Math.max(
+            0.24,
+            Math.min(1, 0.24 + smoothed * weights[i] * 0.76),
+          );
+          micMeterRef.current.style.setProperty(`--b${i}`, scale.toFixed(3));
+        }
+        micRafRef.current = window.requestAnimationFrame(tick);
+      };
+      micRafRef.current = window.requestAnimationFrame(tick);
+    } catch {
+      teardownAudioMeter();
+    }
+  };
+
   const releaseMediaStream = (stream?: MediaStream | null) => {
+    teardownAudioMeter();
     const target = stream ?? streamRef.current;
     if (target) {
       target.getTracks().forEach((track) => {
@@ -356,6 +458,7 @@ export function AssistantPanel({
 
   const stopVoiceCapture = (submitRecordedAudio: boolean) => {
     clearVoiceTimer();
+    teardownAudioMeter();
     shouldSubmitAudioRef.current = submitRecordedAudio;
 
     if (recognitionRef.current) {
@@ -503,6 +606,8 @@ export function AssistantPanel({
     activeStreamAbortRef.current = abortController;
 
     const userTurnId = `u-${Date.now()}`;
+    const isVoiceTurn = Boolean(audio && !cleanText && docs.length === 0 && !confAction);
+    let receivedEarlyTranscript = "";
     const userDisplay =
       cleanText ||
       (confAction
@@ -511,7 +616,7 @@ export function AssistantPanel({
           : messages.atlas.confirmNo
         : docs.length > 0
           ? `Attached ${docs.length} file(s): ${docs.map((d) => d.name).join(", ")}`
-          : messages.atlas.voiceNoteFallbackLabel);
+          : messages.atlas.voiceTranscribing);
 
     const historyPayload = buildAtlasHistoryPayload(
       turns.map((t) => ({ role: t.role, content: t.content })),
@@ -524,6 +629,7 @@ export function AssistantPanel({
         id: userTurnId,
         role: "user",
         content: userDisplay,
+        isTranscribing: isVoiceTurn,
         attachmentName: docs.length === 1 ? docs[0].name : null,
         attachmentSize: docs.length === 1 ? docs[0].size : null,
         attachmentsMeta: docs.map((d) => ({ name: d.name, size: d.size })),
@@ -551,6 +657,24 @@ export function AssistantPanel({
           ? "voice-note.m4a"
           : "voice-note.webm",
         signal: abortController.signal,
+        onTranscript: (trEv) => {
+          if (requestSeqRef.current !== seq) return;
+          const spoken = trEv.transcript.trim();
+          if (!spoken) return;
+          receivedEarlyTranscript = spoken;
+          setTurns((prev) =>
+            prev.map((turn) =>
+              turn.id === userTurnId
+                ? {
+                    ...turn,
+                    content: isVoiceTurn ? spoken : turn.content,
+                    transcript: spoken,
+                    isTranscribing: false,
+                  }
+                : turn,
+            ),
+          );
+        },
         onStep: (stepEv) => {
           if (requestSeqRef.current !== seq) return;
           setLiveSteps((prev) => mergeLiveStep(prev, stepEv));
@@ -562,11 +686,29 @@ export function AssistantPanel({
       });
       if (requestSeqRef.current !== seq) return;
 
-      if (res.transcript) {
+      const finalTranscript = (res.transcript || receivedEarlyTranscript || "").trim();
+      if (finalTranscript) {
         setTurns((prev) =>
           prev.map((turn) =>
             turn.id === userTurnId
-              ? { ...turn, transcript: res.transcript }
+              ? {
+                  ...turn,
+                  content: isVoiceTurn ? finalTranscript : turn.content,
+                  transcript: finalTranscript,
+                  isTranscribing: false,
+                }
+              : turn,
+          ),
+        );
+      } else if (isVoiceTurn) {
+        setTurns((prev) =>
+          prev.map((turn) =>
+            turn.id === userTurnId
+              ? {
+                  ...turn,
+                  content: messages.atlas.voiceNoteFallbackLabel,
+                  isTranscribing: false,
+                }
               : turn,
           ),
         );
@@ -722,13 +864,26 @@ export function AssistantPanel({
           : "Could not reach assistant right now.";
       setLiveSteps([]);
       setStreamingText("");
+      if (isVoiceTurn && !receivedEarlyTranscript) {
+        setTurns((prev) =>
+          prev.map((turn) =>
+            turn.id === userTurnId
+              ? {
+                  ...turn,
+                  content: messages.atlas.voiceNoteFallbackLabel,
+                  isTranscribing: false,
+                }
+              : turn,
+          ),
+        );
+      }
       setTurns((prev) => [
         ...prev,
         {
           id: `a-${Date.now()}`,
           role: "assistant",
           content: isQuota
-            ? detail
+            ? ""
             : "Please check your connection or try again in a moment.",
           errorMessage: detail,
         },
@@ -940,6 +1095,7 @@ export function AssistantPanel({
         };
 
         recorder.start(250);
+        startAudioMeter(stream);
         clearVoiceTimer();
         voiceTimerRef.current = window.setInterval(() => {
           setVoiceElapsedSec((prev) => {
@@ -1239,12 +1395,14 @@ export function AssistantPanel({
                   return (
                     <div key={turn.id} className="msg me">
                       <div className="bub">
-                        {turn.transcript ? (
-                          <div className="small mb-1 font-medium text-[var(--forest-3)]">
-                            {messages.atlas.youSaidPrefix} {turn.transcript}
+                        {turn.isTranscribing ? (
+                          <div className="inline-flex items-center gap-1.5 font-medium text-[var(--forest-3)]">
+                            <Microphone size={15} weight="fill" aria-hidden="true" />
+                            <span>{messages.atlas.voiceTranscribing}</span>
                           </div>
-                        ) : null}
-                        <div>{turn.content}</div>
+                        ) : (
+                          <div>{turn.content}</div>
+                        )}
                         {turn.attachmentsMeta && turn.attachmentsMeta.length > 0 ? (
                           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-2)]">
                             {turn.attachmentsMeta.map((att, idx) => (
@@ -1312,9 +1470,10 @@ export function AssistantPanel({
                           ) : null}
                           <FormattedReplyText text={turn.content} />
                         </div>
-                      ) : (
+                      ) : turn.content.trim() &&
+                        turn.content.trim() !== (turn.errorMessage ?? "").trim() ? (
                         <FormattedReplyText text={turn.content} />
-                      )}
+                      ) : null}
 
                       {turn.auditResult ? (
                         <AssistantResultCard
@@ -1615,7 +1774,7 @@ export function AssistantPanel({
                           </summary>
                           <ol>
                             {toolTrace.map((step, idx) => (
-                              <li key={step.step_id || idx}>
+                              <li key={`${step.step_id || "step"}-${idx}`}>
                                 <b>{getToolLabel(step.tool, lang)}</b>
                                 {step.summary ? ` - ${step.summary}` : ""}
                               </li>
@@ -1636,9 +1795,9 @@ export function AssistantPanel({
                   <div className="body">
                     <div className="steps-live" aria-live="polite">
                       {liveSteps.length > 0 ? (
-                        liveSteps.map((step) => (
+                        liveSteps.map((step, idx) => (
                           <div
-                            key={step.step_id}
+                            key={`${step.step_id || "live"}-${idx}`}
                             className={`step-chip ${step.state === "done" ? "done" : ""}`.trim()}
                           >
                             {step.state === "done" ? (
@@ -1877,6 +2036,18 @@ export function AssistantPanel({
                   : "idle"
             }
           />
+
+          <div
+            ref={micMeterRef}
+            className={`voice-meter ${voiceStatus === "listening" && micActive ? "on" : ""}`.trim()}
+            aria-hidden="true"
+          >
+            <span />
+            <span />
+            <span />
+            <span />
+            <span />
+          </div>
 
           <div className="vt">{voiceTranscript}</div>
 

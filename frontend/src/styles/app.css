@@ -119,7 +119,7 @@
   .plot-ctx-pill .dot.block{background:var(--block)}
   .plot-ctx-pill button{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border:0;border-radius:50%;background:transparent;color:var(--ink-2);cursor:pointer;padding:0}
   .plot-ctx-pill button:hover{background:var(--surface-3);color:var(--ink)}
-  @media (prefers-reduced-motion:reduce){.step-chip,.msg{animation:none!important}.step-chip .spin{animation:none!important}}
+  @media (prefers-reduced-motion:reduce){.step-chip,.msg{animation:none!important}.step-chip .spin{animation:none!important}.voice-meter span{transition:none!important;transform:scaleY(0.45)!important}}
   .act-card{border-radius:16px;background:var(--surface-2);padding:12px;display:grid;gap:10px}
   .act-card .ah{display:flex;gap:10px;align-items:center;font-weight:550;font-size:14px}
   .act-card .ah .ic{width:32px;height:32px;border-radius:50%;background:#fff;display:grid;place-items:center;color:var(--forest-3);font-size:18px}
@@ -145,6 +145,14 @@
   .voice{position:absolute;inset:0;z-index:5;background:radial-gradient(120% 70% at 50% 40%,#F6FFE0,#fff 60%);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:26px;padding:24px;opacity:0;pointer-events:none;transition:opacity var(--t-norm)}
   .voice.on{opacity:1;pointer-events:auto}
   .voice .vt{font-size:17px;line-height:1.55;text-align:center;max-width:320px;min-height:80px;color:var(--ink-2)}
+  .voice-meter{display:flex;align-items:center;justify-content:center;gap:5px;height:24px;margin-top:-12px;opacity:0;transition:opacity var(--t-fast)}
+  .voice-meter.on{opacity:1}
+  .voice-meter span{width:4px;height:20px;border-radius:var(--pill);background:var(--forest-3);transform:scaleY(var(--b,0.28));transform-origin:center;transition:transform 70ms linear}
+  .voice-meter span:nth-child(1){--b:var(--b0,0.28)}
+  .voice-meter span:nth-child(2){--b:var(--b1,0.28)}
+  .voice-meter span:nth-child(3){--b:var(--b2,0.28)}
+  .voice-meter span:nth-child(4){--b:var(--b3,0.28)}
+  .voice-meter span:nth-child(5){--b:var(--b4,0.28)}
   .voice .vs{font-size:13px;font-weight:500;color:var(--forest-3);display:flex;gap:8px;align-items:center}
   .voice .vb{display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center}
   .voice .vb .icon-btn{width:52px;height:52px;font-size:22px;background:var(--surface-2);box-shadow:none;flex:none}
