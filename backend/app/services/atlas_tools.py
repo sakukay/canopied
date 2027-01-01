@@ -21,6 +21,7 @@ from app.domain.batch import (
 )
 from app.domain.exif_gps import extract_explicit_coords_from_text
 from app.domain.geometry import validate_traces_geometry
+from app.domain.permit import check_gps_vs_deed_location_guard, validate_and_normalize_permit_code
 from app.domain.pii import redact_pii, redact_pii_in_text
 from app.domain.remediation import LanguageCode, build_rc123_checklist
 from app.domain.rrisl import DEFAULT_AMBER_MAX, DEFAULT_GREEN_MAX, evaluate_rrisl_yield
@@ -510,6 +511,10 @@ def format_live_step_label(
         label = "Centering map on village"
     elif tool_key == "fill_plot_form":
         label = "Filling plot form fields"
+    elif tool_key == "fill_add_plot_form":
+        label = "Filling Add Plot form"
+    elif tool_key == "get_add_plot_state":
+        label = "Checking Add Plot form"
     elif tool_key == "use_device_location":
         label = "Reading device GPS"
     elif tool_key == "transcribe_audio":
@@ -565,13 +570,36 @@ def build_agent_system_instruction(
         (
             "Current surface: Forest Watch.\n"
             "- Answer from the active group's real data first using your read tools.\n"
+            "- Guided Add-Plot workflow (follow cleanly: Documents -> Location -> Review -> Confirm & Save) "
+            "without unrequested KB lectures:\n"
+            "  * ATTACHMENTS FIRST (MANDATORY): Whenever photos or PDFs are attached on Forest Watch, ALWAYS "
+            "call read_attachments() FIRST before any other tool so all RAM-only files are read in one pass. "
+            "Do NOT call search_eudr_rules() unless the user explicitly asked a regulatory/EUDR question.\n"
+            "  * SINGLE-PLOT VS SUPPLIER LIST: After read_attachments(), if intake_mode is 'supplier_list' "
+            "(multiple rows in supplier_list_rows), call draft_plots_from_list() for human review without saving. "
+            "Otherwise, for a single-plot deed and/or RDD permit pair, call fill_add_plot_form() with all "
+            "reconciled fields (flagging low_confidence_fields) so the Add Plot drawer opens pre-filled, and "
+            "call center_map_on_village() if village/GN is known. Never leave extracted values only in chat.\n"
+            "  * PERMIT & TIER INTEGRITY: Accept ONLY valid 7-part RDD permit codes "
+            "(YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial). Never write placeholder or prose strings like "
+            "'Title deed' or 'Not provided' into permit_code. Deed + valid 7-part RDD permit is Tier 1; "
+            "deed only is Tier 2; neither is Tier 3. If the user says they have a permit (or mentions an "
+            "earlier attachment) and no valid 7-part code is present, clearly ask them to re-attach the "
+            "permit photo or type the 7-part code instead of silently keeping the wrong tier.\n"
+            "  * LOCATION CAPTURE: When the user asks to capture current location or use GPS on Forest Watch, "
+            "call use_device_location() immediately and wait for the browser result (never give a generic "
+            "welcome reply).\n"
+            "  * PRE-SAVE REVIEW & MISMATCH GUARD: Inspect get_add_plot_state() when needed before saving. "
+            "Only call add_plot() once documents and location are ready. If add_plot() or GPS lookup reports "
+            "a district mismatch between GPS and deed district/GN, explain the exact mismatch clearly in plain "
+            "language, do NOT queue a save confirmation, and offer to center the map on the deed village "
+            "(center_map_on_village()), enter field coordinates, or upload a parcel boundary file. "
+            "Never fabricate GPS coordinates from a village name.\n"
             "- When asked to open, filter, switch view, run a sweep, prepare a volume check, "
             "switch group, load a sample, or open summary/upload/add-plot, call the action tool "
             "immediately and state clearly what you did.\n"
             "- When the user attaches CSV, GeoJSON, or KML files, call import_plots_from_files(target, name) "
             "immediately so the deterministic parser previews valid and rejected rows with a Yes/No card.\n"
-            "- When the user attaches photos/PDFs (such as a handwritten or printed supplier list), call "
-            "read_attachments() first, then draft_plots_from_list() for human review without saving.\n"
             "- When asked to create/rename/delete a group, add/remove a plot, or reset draft workspace data, "
             "call the matching tool (create_group, rename_group, add_plot, remove_plot, delete_group, "
             "reset_workspace). Those tools queue a Yes/No confirmation card and NEVER save until confirmed.\n"
@@ -791,28 +819,53 @@ def build_request_tools(
             ],
         }
 
+    def _summarize_attachment_reading(res: Any) -> dict[str, Any]:
+        merged_non_null = {
+            k: v.model_dump(mode="json")
+            for k, v in res.merged_fields.items()
+            if v.value is not None
+        }
+        raw_permit_entry = res.merged_fields.get("permit_number")
+        valid_permit_code, _ = validate_and_normalize_permit_code(
+            str(raw_permit_entry.value) if raw_permit_entry and raw_permit_entry.value else None,
+            rule_pack=service._rule_pack,
+        )
+        kinds_seen = {str(f.kind or "") for f in res.files}
+        permit_doc_seen = "permit" in kinds_seen
+        deed_doc_seen = "deed" in kinds_seen or any(
+            k in merged_non_null for k in ("acres", "roods", "perches")
+        )
+        if len(res.supplier_list_rows) > 0:
+            intake_mode = "supplier_list"
+        elif merged_non_null:
+            intake_mode = "single_plot"
+        else:
+            intake_mode = "other"
+        return {
+            "file_count": len(res.files),
+            "files": [f.model_dump(mode="json") for f in res.files],
+            "merged_fields": merged_non_null,
+            "low_confidence_fields": list(res.low_confidence_fields),
+            "legality_tier": res.legality_tier,
+            "valid_permit_code": valid_permit_code,
+            "permit_document_seen": permit_doc_seen,
+            "deed_document_seen": deed_doc_seen,
+            "missing_valid_permit_code": bool(permit_doc_seen and valid_permit_code is None),
+            "intake_mode": intake_mode,
+            "deed_arp_formatted": res.deed_arp_formatted,
+            "deed_area_ha": res.deed_area_ha,
+            "proposed_pin": res.proposed_pin,
+            "supplier_list_rows_count": len(res.supplier_list_rows),
+            "supplier_list_rows": res.supplier_list_rows,
+            "quality_notes": list(res.quality_notes),
+            "degraded": res.degraded,
+        }
+
     async def read_attachments() -> dict[str, Any]:
         """Classify and read up to 6 attached photos/PDFs in RAM, mask PII, and extract EXIF GPS if present."""
         started = time.perf_counter()
         if run_ctx.attachment_readings is not None:
-            res = run_ctx.attachment_readings
-            return {
-                "file_count": len(res.files),
-                "files": [f.model_dump(mode="json") for f in res.files],
-                "merged_fields": {
-                    k: v.model_dump(mode="json")
-                    for k, v in res.merged_fields.items()
-                    if v.value is not None
-                },
-                "low_confidence_fields": list(res.low_confidence_fields),
-                "legality_tier": res.legality_tier,
-                "deed_arp_formatted": res.deed_arp_formatted,
-                "deed_area_ha": res.deed_area_ha,
-                "proposed_pin": res.proposed_pin,
-                "supplier_list_rows_count": len(res.supplier_list_rows),
-                "quality_notes": list(res.quality_notes),
-                "degraded": res.degraded,
-            }
+            return _summarize_attachment_reading(run_ctx.attachment_readings)
 
         media_atts = [
             {
@@ -840,7 +893,7 @@ def build_request_tools(
         if res.degraded:
             run_ctx.degraded = True
 
-        # Bridge to DocumentIntakeResult so Check UI intake callbacks stay populated
+        # Bridge to DocumentIntakeResult so Check/Watch UI intake callbacks stay populated
         gn_field = res.merged_fields.get("gn_division")
         dist_field = res.merged_fields.get("district")
         gn_centroid = None
@@ -864,7 +917,7 @@ def build_request_tools(
             latency_ms=res.latency_ms,
         )
 
-        if res.proposed_pin and run_ctx.active_tab == "check":
+        if res.proposed_pin and run_ctx.active_tab in ("check", "watch"):
             from app.services.atlas_agent import AtlasProposedPin
 
             pin_obj = AtlasProposedPin(
@@ -878,6 +931,7 @@ def build_request_tools(
             run_ctx.proposed_pin = pin_obj
             _queue_action(run_ctx, action_type="PROPOSE_PIN", payload=pin_obj.model_dump(mode="json"))
 
+        summary_payload = _summarize_attachment_reading(res)
         _record_agent_step(
             run_ctx,
             tool="read_attachments",
@@ -888,26 +942,12 @@ def build_request_tools(
             details={
                 "file_count": len(res.files),
                 "kinds": [f.kind for f in res.files],
+                "intake_mode": summary_payload["intake_mode"],
                 "has_proposed_pin": bool(res.proposed_pin),
+                "missing_valid_permit_code": summary_payload["missing_valid_permit_code"],
             },
         )
-        return {
-            "file_count": len(res.files),
-            "files": [f.model_dump(mode="json") for f in res.files],
-            "merged_fields": {
-                k: v.model_dump(mode="json")
-                for k, v in res.merged_fields.items()
-                if v.value is not None
-            },
-            "low_confidence_fields": list(res.low_confidence_fields),
-            "legality_tier": res.legality_tier,
-            "deed_arp_formatted": res.deed_arp_formatted,
-            "deed_area_ha": res.deed_area_ha,
-            "proposed_pin": res.proposed_pin,
-            "supplier_list_rows": res.supplier_list_rows,
-            "quality_notes": list(res.quality_notes),
-            "degraded": res.degraded,
-        }
+        return summary_payload
 
     if run_ctx.active_tab == "watch":
         return _build_watch_tools(
@@ -1452,6 +1492,423 @@ def _build_watch_tools(
         )
         return {**headroom, "group_locked": is_locked}
 
+    def _get_add_plot_form_dict() -> dict[str, Any]:
+        raw = run_ctx.screen_context.get("add_plot_form")
+        return dict(raw) if isinstance(raw, dict) else {}
+
+    def _message_claims_existing_permit(text: str) -> bool:
+        return bool(
+            re.search(
+                r"\b(?:already\s+(?:shared|sent|attached|uploaded|provided|gave)|"
+                r"(?:shared|attached|uploaded|gave)\s+(?:you\s+)?(?:the|my)\s+(?:rdd\s+)?permit|"
+                r"i\s+(?:also\s+)?have\s+(?:a|the|my)\s+(?:rdd\s+)?permit|"
+                r"permit\s+(?:was\s+)?(?:attached|shared|sent|given))\b",
+                text or "",
+                re.IGNORECASE,
+            )
+        )
+
+    def get_add_plot_state() -> dict[str, Any]:
+        """Inspect live Forest Watch Add-Plot drawer fields, GPS status, and guided intake stage."""
+        started = time.perf_counter()
+        ctx = run_ctx.screen_context
+        form = _get_add_plot_form_dict()
+        geom = ctx.get("geometry")
+        has_geom = isinstance(geom, dict) and bool(geom.get("type"))
+        hdx_loc = ctx.get("hdx_gps_location") if isinstance(ctx.get("hdx_gps_location"), dict) else None
+
+        raw_permit = form.get("permit_code")
+        valid_permit, _ = validate_and_normalize_permit_code(
+            str(raw_permit) if raw_permit else None,
+            rule_pack=service._rule_pack,
+        )
+        owner = str(form.get("owner_name") or "").strip() or None
+        area_ha = form.get("declared_area_ha") or form.get("area_ha")
+        district = str(form.get("district") or "").strip() or None
+        gn = str(form.get("gn_division") or "").strip() or None
+        tier_val = form.get("legality_tier")
+        tier = int(tier_val) if str(tier_val) in {"1", "2", "3"} else None
+
+        missing: list[str] = []
+        if not owner:
+            missing.append("owner_name")
+        if not area_ha:
+            missing.append("area_ha")
+        if not has_geom:
+            missing.append("location")
+        if tier == 1 and valid_permit is None:
+            missing.append("permit_code")
+
+        if not owner and not area_ha and not district and not gn:
+            stage = "documents"
+        elif not has_geom:
+            stage = "location"
+        elif tier == 1 and valid_permit is None:
+            stage = "review"
+        elif missing:
+            stage = "review"
+        else:
+            stage = "confirm"
+
+        state = redact_pii(
+            {
+                "add_plot_open": bool(ctx.get("add_plot_open")),
+                "add_plot_way": ctx.get("add_plot_way"),
+                "stage": stage,
+                "has_geometry": has_geom,
+                "geometry_type": ctx.get("geometry_type") or (geom.get("type") if isinstance(geom, dict) else None),
+                "center": ctx.get("center"),
+                "gps_accuracy_m": ctx.get("gps_accuracy_m"),
+                "hdx_gps_location": hdx_loc,
+                "owner_name": owner,
+                "area_ha": area_ha,
+                "acres": form.get("acres"),
+                "roods": form.get("roods"),
+                "perches": form.get("perches"),
+                "deed_arp": form.get("deed_arp"),
+                "district": district,
+                "gn_division": gn,
+                "permit_code": valid_permit,
+                "legality_tier": tier,
+                "plot_ref": form.get("plot_ref"),
+                "missing_fields": missing,
+            }
+        )
+        run_ctx.tool_results["get_add_plot_state"] = state
+        _record_agent_step(
+            run_ctx,
+            tool="get_add_plot_state",
+            title="Check Add Plot Form",
+            summary=f"Stage={stage}, open={state['add_plot_open']}, geometry={'set' if has_geom else 'missing'}.",
+            started=started,
+        )
+        return state
+
+    def fill_add_plot_form(
+        owner_name: str | None = None,
+        acres: float | None = None,
+        roods: float | None = None,
+        perches: float | None = None,
+        declared_area_ha: float | None = None,
+        district: str | None = None,
+        gn_division: str | None = None,
+        permit_code: str | None = None,
+        legality_tier: int | None = None,
+        plot_ref: str | None = None,
+        low_confidence_fields: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Open the Forest Watch Add-Plot drawer and sync extracted fields (strict 7-part RDD permit check)."""
+        started = time.perf_counter()
+        batch, _ = _resolve_batch_and_plots()
+        if batch is not None and batch.get("status") == "APPROVED":
+            _record_agent_step(
+                run_ctx,
+                tool="fill_add_plot_form",
+                title="Fill Add Plot Form",
+                summary="Refused: group is APPROVED and locked.",
+                started=started,
+                status="blocked",
+            )
+            return {
+                "filled": False,
+                "locked": True,
+                "message": "This group is APPROVED and locked. Start a new group to add plots.",
+            }
+
+        existing_form = _get_add_plot_form_dict()
+        safe_fields: dict[str, Any] = {}
+        permit_rejected = False
+        permit_error: str | None = None
+
+        if owner_name and str(owner_name).strip():
+            safe_fields["owner_name"] = redact_pii_in_text(" ".join(str(owner_name).split())).strip()
+        if acres is not None:
+            a_num = float(acres)
+            if math.isfinite(a_num) and a_num >= 0:
+                safe_fields["acres"] = a_num
+        if roods is not None:
+            r_num = float(roods)
+            if math.isfinite(r_num) and r_num >= 0:
+                safe_fields["roods"] = r_num
+        if perches is not None:
+            p_num = float(perches)
+            if math.isfinite(p_num) and p_num >= 0:
+                safe_fields["perches"] = p_num
+        if declared_area_ha is not None:
+            ha_val = float(declared_area_ha)
+            if math.isfinite(ha_val) and ha_val > 0:
+                safe_fields["declared_area_ha"] = round(ha_val, 4)
+        if district and str(district).strip():
+            safe_fields["district"] = str(district).strip()
+        if gn_division and str(gn_division).strip():
+            safe_fields["gn_division"] = str(gn_division).strip()
+        if plot_ref and str(plot_ref).strip():
+            safe_fields["plot_ref"] = redact_pii_in_text(str(plot_ref).strip())
+
+        # Strictly validate permit_code against the 7-part RDD regex; never write placeholders
+        valid_permit_now: str | None = None
+        if permit_code is not None and str(permit_code).strip():
+            valid_permit_now, decoded = validate_and_normalize_permit_code(
+                str(permit_code).strip(),
+                rule_pack=service._rule_pack,
+            )
+            if valid_permit_now is not None:
+                safe_fields["permit_code"] = valid_permit_now
+            else:
+                permit_rejected = True
+                permit_error = (
+                    (decoded.error if decoded and decoded.error else None)
+                    or "Permit format must match YYYY/cycle/(NP|RP)/range/(S|E)/DISTRICT/serial."
+                )
+
+        # Deterministic A-R-P conversion when extent provided
+        merged_a = safe_fields.get("acres", existing_form.get("acres"))
+        merged_r = safe_fields.get("roods", existing_form.get("roods"))
+        merged_p = safe_fields.get("perches", existing_form.get("perches"))
+        if any(k in safe_fields for k in ("acres", "roods", "perches")):
+            try:
+                a_f = max(0.0, float(merged_a or 0.0))
+                r_f = max(0.0, float(merged_r or 0.0))
+                p_f = max(0.0, float(merged_p or 0.0))
+                if a_f > 0 or r_f > 0 or p_f > 0:
+                    deed_ha = convert_arp_to_ha(
+                        acres=a_f,
+                        roods=r_f,
+                        perches=p_f,
+                        rule_pack=service._rule_pack,
+                    )
+                    safe_fields["deed_area_ha"] = round(deed_ha, 4)
+
+                    def _fmt_num(n: float) -> str:
+                        return str(int(n)) if n.is_integer() else f"{n:.2f}".rstrip("0").rstrip(".")
+
+                    safe_fields["deed_arp"] = f"{_fmt_num(a_f)}A {_fmt_num(r_f)}R {_fmt_num(p_f)}P"
+                    if "declared_area_ha" not in safe_fields:
+                        safe_fields["declared_area_ha"] = round(deed_ha, 2)
+            except (TypeError, ValueError):
+                pass
+
+        # Reconcile deed & valid permit presence to enforce deterministic legality tier integrity
+        existing_valid_permit, _ = validate_and_normalize_permit_code(
+            str(existing_form.get("permit_code") or "") or None,
+            rule_pack=service._rule_pack,
+        )
+        intake_permit_entry = (
+            run_ctx.attachment_readings.merged_fields.get("permit_number")
+            if run_ctx.attachment_readings is not None
+            else None
+        )
+        intake_valid_permit, _ = validate_and_normalize_permit_code(
+            str(intake_permit_entry.value) if intake_permit_entry and intake_permit_entry.value else None,
+            rule_pack=service._rule_pack,
+        )
+        effective_valid_permit = valid_permit_now or intake_valid_permit or existing_valid_permit
+        if effective_valid_permit and "permit_code" not in safe_fields:
+            safe_fields["permit_code"] = effective_valid_permit
+
+        kinds_seen = (
+            {str(f.kind or "") for f in run_ctx.attachment_readings.files}
+            if run_ctx.attachment_readings is not None
+            else set()
+        )
+        has_deed = (
+            ("deed" in kinds_seen)
+            or any(safe_fields.get(k) not in (None, "", 0, 0.0) for k in ("acres", "roods", "perches", "deed_arp"))
+            or any(existing_form.get(k) not in (None, "", 0, 0.0) for k in ("acres", "roods", "perches", "deed_arp"))
+        )
+        needs_permit_input = bool(
+            permit_rejected
+            or ("permit" in kinds_seen and effective_valid_permit is None)
+            or (legality_tier == 1 and effective_valid_permit is None)
+        )
+        tier_adjusted_reason: str | None = None
+        if has_deed and effective_valid_permit is not None:
+            resolved_tier: Literal[1, 2, 3] = 1
+        elif has_deed:
+            resolved_tier = 2
+            if legality_tier == 1:
+                tier_adjusted_reason = (
+                    "Kept at Tier 2 until a valid 7-part RDD permit code is provided."
+                )
+        elif effective_valid_permit is not None:
+            resolved_tier = 2
+        else:
+            resolved_tier = 3
+            if legality_tier in (1, 2):
+                tier_adjusted_reason = (
+                    "Tier 1 requires both deed and a valid 7-part RDD permit code; "
+                    "Tier 2 requires a deed or a valid 7-part RDD permit code."
+                )
+
+        safe_fields["legality_tier"] = resolved_tier
+
+        # Strip forbidden non-form keys defensively
+        safe_fields = {
+            k: v
+            for k, v in safe_fields.items()
+            if k.lower() not in FORBIDDEN_FORM_KEYS and v is not None
+        }
+
+        merged_form = dict(existing_form)
+        merged_form.update(safe_fields)
+        run_ctx.screen_context["add_plot_open"] = True
+        run_ctx.screen_context["add_plot_form"] = redact_pii(merged_form)
+
+        badge_text = f"Filled by {service._settings.assistant_name}. Please check."
+        candidate_low_conf = (
+            low_confidence_fields
+            if low_confidence_fields is not None
+            else (list(run_ctx.intake.low_confidence_fields) if run_ctx.intake else [])
+        )
+        low_conf_mapped: list[str] = []
+        for raw_key in candidate_low_conf:
+            key = str(raw_key).strip()
+            if key == "permit_number":
+                key = "permit_code"
+            if key in safe_fields and key not in low_conf_mapped:
+                low_conf_mapped.append(key)
+        if (permit_rejected or needs_permit_input) and "permit_code" not in low_conf_mapped:
+            low_conf_mapped.append("permit_code")
+
+        payload: dict[str, Any] = {
+            "open_drawer": True,
+            "fields": safe_fields,
+            "low_confidence_fields": low_conf_mapped,
+            "badge_text": badge_text,
+        }
+        if run_ctx.proposed_pin is not None:
+            payload["proposed_pin"] = run_ctx.proposed_pin.model_dump(mode="json")
+        else:
+            explicit_coords = extract_explicit_coords_from_text(run_ctx.message or "")
+            if explicit_coords is not None:
+                payload["proposed_pin"] = {
+                    "lat": round(float(explicit_coords["lat"]), 6),
+                    "lon": round(float(explicit_coords["lon"]), 6),
+                    "source": explicit_coords.get("source") or "document_text",
+                    "label": "From your message, please confirm",
+                    "confirmed": False,
+                }
+
+        _queue_action(run_ctx, action_type="FILL_ADD_PLOT_FORM", payload=payload)
+        result_out: dict[str, Any] = {
+            "filled": True,
+            "open_drawer": True,
+            "filled_keys": sorted(safe_fields.keys()),
+            "fields": redact_pii(safe_fields),
+            "legality_tier": resolved_tier,
+            "low_confidence_fields": low_conf_mapped,
+            "permit_rejected": permit_rejected,
+            "needs_permit_input": needs_permit_input,
+        }
+        if permit_error:
+            result_out["permit_error"] = permit_error
+        if tier_adjusted_reason:
+            result_out["tier_adjusted_reason"] = tier_adjusted_reason
+        if "proposed_pin" in payload:
+            result_out["proposed_pin"] = payload["proposed_pin"]
+
+        run_ctx.tool_results["fill_add_plot_form"] = result_out
+        _record_agent_step(
+            run_ctx,
+            tool="fill_add_plot_form",
+            title="Fill Add Plot Form",
+            summary=(
+                f"Opened Add Plot drawer and synced {len(safe_fields)} field(s) (Tier {resolved_tier})."
+                + (" Permit code rejected: invalid 7-part format." if permit_rejected else "")
+            ),
+            started=started,
+            status="warning" if (permit_rejected or low_conf_mapped or needs_permit_input) else "ok",
+            details={
+                "filled_keys": sorted(safe_fields.keys()),
+                "legality_tier": resolved_tier,
+                "permit_rejected": permit_rejected,
+                "needs_permit_input": needs_permit_input,
+            },
+        )
+        return redact_pii(result_out)
+
+    def center_map_on_village(village_name: str, district: str | None = None) -> dict[str, Any]:
+        """Center the Forest Watch map on a Sri Lankan village/GN centroid without placing a plot pin."""
+        started = time.perf_counter()
+        if service._gis_index is None:
+            return {"found": False, "reason": "GIS index unavailable."}
+        centroid = service._gis_index.find_gn_centroid(village_name, district=district)
+        if centroid is None:
+            hits = service._gis_index.search_gn_divisions(village_name, district=district, limit=1)
+            centroid = hits[0] if hits else None
+        if centroid is None:
+            _record_agent_step(
+                run_ctx,
+                tool="center_map_on_village",
+                title="Center Map on Village",
+                summary=f"No matching GN division found for '{village_name}'.",
+                started=started,
+                status="warning",
+            )
+            return {"found": False, "query": village_name}
+
+        payload = {
+            "gn_division": centroid["gn_division"],
+            "ds_division": centroid["ds_division"],
+            "district": centroid["district"],
+            "center_lat": centroid["center_lat"],
+            "center_lon": centroid["center_lon"],
+            "zoom": 14,
+            "is_exact_plot_gps": False,
+        }
+        _queue_action(run_ctx, action_type="CENTER_MAP", payload=payload)
+        run_ctx.tool_results["center_map_on_gn"] = {"found": True, **payload}
+        _record_agent_step(
+            run_ctx,
+            tool="center_map_on_village",
+            title="Center Map on Village",
+            summary=f"Centered map near {centroid['gn_division']} ({centroid['district']}).",
+            started=started,
+        )
+        return {"found": True, **payload}
+
+    def use_device_location(accuracy_needed_m: int = 20) -> dict[str, Any]:
+        """Request the browser to capture the user's real device GPS location on Forest Watch."""
+        started = time.perf_counter()
+        batch, _ = _resolve_batch_and_plots()
+        if batch is not None and batch.get("status") == "APPROVED":
+            _record_agent_step(
+                run_ctx,
+                tool="use_device_location",
+                title="Capture Device GPS",
+                summary="Refused: group is APPROVED and locked.",
+                started=started,
+                status="blocked",
+            )
+            return {"ok": False, "locked": True, "message": "This group is APPROVED and locked."}
+        target_acc = max(5, min(100, int(accuracy_needed_m or 20)))
+        action_id = _queue_action(
+            run_ctx,
+            action_type="CAPTURE_GPS",
+            payload={"accuracy_needed_m": target_acc},
+            await_client_result=True,
+            settings=service._settings,
+        )
+        run_ctx.tool_results["use_device_location"] = {
+            "status": "awaiting_client_gps",
+            "action_id": action_id,
+        }
+        _record_agent_step(
+            run_ctx,
+            tool="use_device_location",
+            title="Capture Device GPS",
+            summary="Requested live GPS reading from device browser.",
+            started=started,
+        )
+        return {
+            "status": "awaiting_client_gps",
+            "action_id": action_id,
+            "instruction": (
+                "Client GPS capture has been queued. Stop calling tools now and wait for the "
+                "browser action_results payload with lat, lon, and accuracy_m."
+            ),
+        }
+
     def open_add_plot() -> dict[str, Any]:
         """Open the Add Plot panel in Forest Watch."""
         started = time.perf_counter()
@@ -1762,6 +2219,110 @@ def _build_watch_tools(
                 "message": "Plots over 4.00 ha require a closed polygon boundary rather than a single pin.",
             }
 
+        form_state = _get_add_plot_form_dict()
+        raw_permit = (
+            permit.strip()
+            if isinstance(permit, str) and permit.strip()
+            else (
+                str(form_state.get("permit_code") or "").strip()
+                or (
+                    str(run_ctx.intake.fields["permit_number"].value).strip()
+                    if run_ctx.intake
+                    and "permit_number" in run_ctx.intake.fields
+                    and run_ctx.intake.fields["permit_number"].value
+                    else ""
+                )
+            )
+        )
+        valid_permit: str | None = None
+        decoded_permit = None
+        if raw_permit:
+            valid_permit, decoded_permit = validate_and_normalize_permit_code(
+                raw_permit,
+                rule_pack=service._rule_pack,
+            )
+            if valid_permit is None:
+                msg = (
+                    f"Cannot save permit value '{redact_pii_in_text(raw_permit)}'. "
+                    "RDD permit codes must match the 7-part format "
+                    "YYYY/cycle/(NP|RP)/range/(S|E)/DISTRICT/serial. "
+                    "Please re-attach the permit photo or type the 7-part code."
+                )
+                run_ctx.tool_results["add_plot"] = {
+                    "ok": False,
+                    "blocked": True,
+                    "reason": "invalid_permit_code",
+                    "message": msg,
+                }
+                _record_agent_step(
+                    run_ctx,
+                    tool="add_plot",
+                    title="Reject Invalid Permit Code",
+                    summary="Blocked confirmation: permit did not match 7-part RDD format.",
+                    started=started,
+                    status="blocked",
+                )
+                return {
+                    "ok": False,
+                    "blocked": True,
+                    "reason": "invalid_permit_code",
+                    "expected_format": "YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial",
+                    "message": msg,
+                }
+
+        eff_district = (
+            district.strip()
+            if isinstance(district, str) and district.strip()
+            else (str(form_state.get("district") or "").strip() or None)
+        )
+        eff_gn = (
+            gn_division.strip()
+            if isinstance(gn_division, str) and gn_division.strip()
+            else (str(form_state.get("gn_division") or "").strip() or None)
+        )
+        eff_ref = (
+            plot_ref.strip()
+            if isinstance(plot_ref, str) and plot_ref.strip()
+            else (str(form_state.get("plot_ref") or "").strip() or None)
+        )
+        has_deed_context = any(
+            form_state.get(k) not in (None, "", 0, 0.0)
+            for k in ("acres", "roods", "perches", "deed_arp")
+        ) or (
+            run_ctx.attachment_readings is not None
+            and any(f.kind == "deed" for f in run_ctx.attachment_readings.files)
+        )
+
+        # Prevent silent wrong-tier save when user claims to have a permit or requests Tier 1 without a 7-part code
+        if valid_permit is None and (tier == 1 or _message_claims_existing_permit(run_ctx.message or "")):
+            reason_code = "missing_permit_for_tier1" if tier == 1 else "missing_permit_code"
+            msg = (
+                "No valid 7-part RDD permit code is attached on this turn. Because photos are cleared "
+                "from RAM after each turn, please re-attach the permit photo or type the 7-part code "
+                "(YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial) so we can keep Tier 1 accurate."
+            )
+            run_ctx.tool_results["add_plot"] = {
+                "ok": False,
+                "blocked": True,
+                "reason": reason_code,
+                "message": msg,
+            }
+            _record_agent_step(
+                run_ctx,
+                tool="add_plot",
+                title="Request Missing RDD Permit",
+                summary="Blocked save confirmation until valid 7-part RDD permit code is provided.",
+                started=started,
+                status="warning",
+            )
+            return {
+                "ok": False,
+                "blocked": True,
+                "reason": reason_code,
+                "expected_format": "YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial",
+                "message": msg,
+            }
+
         geom_check = validate_traces_geometry(
             resolved_geom,
             declared_area_ha=area_val,
@@ -1774,35 +2335,111 @@ def _build_watch_tools(
                 "message": "; ".join(e.message for e in geom_check.errors) or "Invalid plot coordinates.",
             }
 
+        # Deterministic pre-save GPS vs. deed district/GN mismatch guard via HDX ADM4 STRtree
+        hdx_res = None
+        loc_guard = None
+        if service._gis_index is not None:
+            hdx_res = service._gis_index.lookup_hdx_adm4(geom_check.normalized_geometry)
+            inferred_dist = None
+            if not eff_district and eff_gn:
+                gn_hit = service._gis_index.find_gn_centroid(eff_gn)
+                if gn_hit is not None:
+                    inferred_dist = gn_hit.get("district")
+            loc_guard = check_gps_vs_deed_location_guard(
+                hdx_result=hdx_res,
+                deed_district=eff_district,
+                deed_gn=eff_gn,
+                decoded_permit=decoded_permit,
+                inferred_deed_district=inferred_dist,
+            )
+            if loc_guard.blocked:
+                mismatch_reason = (
+                    "gps_deed_district_mismatch"
+                    if loc_guard.status == "DISTRICT_MISMATCH"
+                    else "gps_outside_sri_lanka"
+                )
+                if run_ctx.screen_context.get("add_plot_open") or form_state:
+                    _queue_action(
+                        run_ctx,
+                        action_type="FILL_ADD_PLOT_FORM",
+                        payload={
+                            "open_drawer": True,
+                            "fields": {},
+                            "low_confidence_fields": [],
+                            "location_mismatch_warning": loc_guard.message,
+                        },
+                    )
+                run_ctx.tool_results["add_plot"] = {
+                    "ok": False,
+                    "blocked": True,
+                    "reason": mismatch_reason,
+                    "deed_district": loc_guard.deed_district,
+                    "deed_gn": loc_guard.deed_gn,
+                    "gps_district": loc_guard.gps_district,
+                    "gps_gn": loc_guard.gps_gn,
+                    "message": loc_guard.message,
+                    "next_steps": list(loc_guard.next_steps),
+                }
+                _record_agent_step(
+                    run_ctx,
+                    tool="add_plot",
+                    title="Pre-Save Location Mismatch Guard",
+                    summary=loc_guard.message,
+                    started=started,
+                    status="blocked",
+                    details={
+                        "reason": mismatch_reason,
+                        "deed_district": loc_guard.deed_district,
+                        "gps_district": loc_guard.gps_district,
+                    },
+                )
+                return redact_pii(run_ctx.tool_results["add_plot"])
+
         clean_owner = redact_pii_in_text(" ".join((owner or "").split())).strip() or "Unnamed grower"
-        clean_permit = redact_pii_in_text(permit.strip()) if permit and permit.strip() else None
-        clean_ref = redact_pii_in_text(plot_ref.strip()) if plot_ref and plot_ref.strip() else None
-        safe_tier = tier if tier in (1, 2, 3) else 2
+        clean_permit = valid_permit
+        clean_ref = redact_pii_in_text(eff_ref) if eff_ref else None
+        if valid_permit is not None and has_deed_context:
+            safe_tier: Literal[1, 2, 3] = 1
+        elif valid_permit is not None or has_deed_context:
+            safe_tier = 2
+        else:
+            safe_tier = 3
+
+        props: dict[str, Any] = {
+            "plot_ref": clean_ref,
+            "owner_name": clean_owner,
+            "declared_area_ha": round(area_val, 4),
+            "legality_tier": safe_tier,
+            "permit_code": clean_permit,
+            "deed_district": eff_district,
+            "deed_gn": eff_gn,
+            "country_iso": "LK",
+        }
+        for ext_key in ("deed_arp", "acres", "roods", "perches"):
+            if form_state.get(ext_key) is not None:
+                props[ext_key] = form_state[ext_key]
+
         feature = {
             "type": "Feature",
-            "properties": redact_pii(
-                {
-                    "plot_ref": clean_ref,
-                    "owner_name": clean_owner,
-                    "declared_area_ha": round(area_val, 4),
-                    "legality_tier": safe_tier,
-                    "permit_code": clean_permit,
-                    "deed_district": district.strip() if district and district.strip() else None,
-                    "deed_gn": gn_division.strip() if gn_division and gn_division.strip() else None,
-                    "country_iso": "LK",
-                }
-            ),
+            "properties": redact_pii(props),
             "geometry": geom_check.normalized_geometry,
         }
         bid = str(batch.get("batch_id") or "")
+        details = [
+            f"Area: {area_val:.2f} ha | Tier {safe_tier}",
+            f"Permit: {clean_permit or 'Not provided'}",
+        ]
+        if hdx_res is not None and hdx_res.in_sri_lanka and hdx_res.district:
+            gps_loc_label = f"{hdx_res.gn_division}, {hdx_res.district}" if hdx_res.gn_division else hdx_res.district
+            details.append(f"GPS location: {gps_loc_label}")
+        if loc_guard is not None and loc_guard.status == "GN_DIFF" and loc_guard.message:
+            details.append(loc_guard.message)
+
         res = _stage_card(
             action_type="add_plot",
             title="Add plot to group?",
             summary=f"Add {clean_ref or 'new plot'} ({area_val:.2f} ha, owner {clean_owner}) to {batch.get('label')}.",
-            details=[
-                f"Area: {area_val:.2f} ha | Tier {safe_tier}",
-                f"Permit: {clean_permit or 'Not provided'}",
-            ],
+            details=details,
             batch_id=bid,
             payload={"batch_id": bid, "feature": feature},
         )
@@ -2164,6 +2801,10 @@ def _build_watch_tools(
         switch_view,
         run_forest_sweep,
         prepare_volume_check,
+        get_add_plot_state,
+        fill_add_plot_form,
+        center_map_on_village,
+        use_device_location,
         open_add_plot,
         open_upload,
         draft_forest_summary,
@@ -2337,7 +2978,12 @@ def _build_check_tools(
         if gn_division and gn_division.strip():
             raw_fields["gn_division"] = gn_division.strip()
         if permit_number and permit_number.strip():
-            raw_fields["permit_number"] = redact_pii_in_text(permit_number.strip())
+            valid_code, _ = validate_and_normalize_permit_code(
+                permit_number.strip(),
+                rule_pack=service._rule_pack,
+            )
+            if valid_code is not None:
+                raw_fields["permit_number"] = valid_code
         if rdd_reference_id and rdd_reference_id.strip():
             raw_fields["rdd_reference_id"] = redact_pii_in_text(rdd_reference_id.strip())
 

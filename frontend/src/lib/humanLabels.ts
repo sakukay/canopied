@@ -206,6 +206,16 @@ const TOOL_LABELS: Record<string, LocalizedLabels> = {
     si: "ඉඩම එක් කිරීමේ පුවරුව විවෘත කිරීම",
     ta: "நிலம் சேர்க்கும் பலகத்தைத் திறத்தல்",
   },
+  fill_add_plot_form: {
+    en: "Filling Add Plot form",
+    si: "ඉඩම එක් කිරීමේ පෝරමය පිරවීම",
+    ta: "நிலம் சேர்க்கும் படிவத்தை நிரப்புதல்",
+  },
+  get_add_plot_state: {
+    en: "Checking Add Plot form",
+    si: "ඉඩම එක් කිරීමේ පෝරමය පරීක්ෂා කිරීම",
+    ta: "நிலம் சேர்க்கும் படிவத்தைச் சரிபார்த்தல்",
+  },
   open_upload: {
     en: "Opening plot upload",
     si: "ඉඩම් උඩුගත කිරීම විවෘත කිරීම",

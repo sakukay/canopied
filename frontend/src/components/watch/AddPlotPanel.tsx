@@ -13,7 +13,9 @@ import {
   MapPin,
   Polygon,
   ShieldCheck,
+  Sparkle,
   User,
+  WarningCircle,
 } from "@phosphor-icons/react";
 import { IconButton } from "@/components/kit/Button";
 import { Chip } from "@/components/kit/Chip";
@@ -32,15 +34,23 @@ import {
   searchOfflineVillages,
 } from "@/lib/geo";
 import type { SinglePlotRelayInput } from "@/lib/batchUpload";
+import {
+  isValidRddPermitCode,
+  normalizeRddPermitCode,
+  type AddPlotDraftState,
+} from "@/lib/watchAddPlot";
 
 interface AddPlotPanelProps {
   groupName: string;
   addedCount: number;
   way: "gps" | "pin" | "draw" | "file";
+  draft: AddPlotDraftState;
   draftGeometry: GeoJsonGeometry | null;
   draftVertexCount: number;
   draftEstimatedHa: number | null;
   saving: boolean;
+  onDraftChange: (updater: (prev: AddPlotDraftState) => AddPlotDraftState) => void;
+  onResetDraft: () => void;
   onWayChange: (way: "gps" | "pin" | "draw" | "file") => void;
   onDraftGeometrySet: (geom: GeoJsonGeometry | null, mode?: WatchDraftMode) => void;
   onUndoVertex: () => void;
@@ -56,10 +66,13 @@ export default function AddPlotPanel({
   groupName,
   addedCount,
   way,
+  draft,
   draftGeometry,
   draftVertexCount,
   draftEstimatedHa,
   saving,
+  onDraftChange,
+  onResetDraft,
   onWayChange,
   onDraftGeometrySet,
   onUndoVertex,
@@ -68,32 +81,42 @@ export default function AddPlotPanel({
   onSave,
 }: AddPlotPanelProps) {
   const { showToast } = useToast();
-  const [haInput, setHaInput] = useState("");
-  const [ownerName, setOwnerName] = useState("");
-  const [plotRef, setPlotRef] = useState("");
-  const [legalityTier, setLegalityTier] = useState<"" | "1" | "2" | "3">("");
-  const [permitCode, setPermitCode] = useState("");
-  const [district, setDistrict] = useState("");
-  const [gnDivision, setGnDivision] = useState("");
-  const [allocatedKg, setAllocatedKg] = useState("");
-
-  const [villageQuery, setVillageQuery] = useState("");
   const [villageResults, setVillageResults] = useState<GnCentroid[]>([]);
   const [villageOpen, setVillageOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const [locError, setLocError] = useState(false);
   const [haError, setHaError] = useState(false);
   const [ownerError, setOwnerError] = useState(false);
+  const [permitError, setPermitError] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const geoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const villageUserTypedRef = useRef(false);
+
+  const hasOptionalSynced = Boolean(
+    draft.plotRef.trim() ||
+      draft.legalityTier ||
+      draft.permitCode.trim() ||
+      draft.district.trim() ||
+      draft.gnDivision.trim(),
+  );
+
+  useEffect(() => {
+    if (hasOptionalSynced) {
+      setMoreOpen(true);
+    }
+  }, [hasOptionalSynced]);
 
   useEffect(() => {
     if (draftEstimatedHa !== null && Number.isFinite(draftEstimatedHa)) {
-      setHaInput(draftEstimatedHa.toFixed(2));
+      onDraftChange((prev) => ({
+        ...prev,
+        haInput: draftEstimatedHa.toFixed(2),
+      }));
       setHaError(false);
     }
-  }, [draftEstimatedHa]);
+  }, [draftEstimatedHa, onDraftChange]);
 
   useEffect(() => {
     if (draftGeometry) {
@@ -102,7 +125,11 @@ export default function AddPlotPanel({
   }, [draftGeometry]);
 
   useEffect(() => {
-    const trimmed = villageQuery.trim();
+    if (!villageUserTypedRef.current) {
+      setVillageOpen(false);
+      return;
+    }
+    const trimmed = draft.villageQuery.trim();
     if (trimmed.length < 2) {
       setVillageResults([]);
       setVillageOpen(false);
@@ -129,9 +156,9 @@ export default function AddPlotPanel({
       ctrl.abort();
       window.clearTimeout(timer);
     };
-  }, [villageQuery]);
+  }, [draft.villageQuery]);
 
-  const parsedHa = Number.parseFloat(haInput);
+  const parsedHa = Number.parseFloat(draft.haInput);
   const isPolygon = draftGeometry !== null && draftGeometry.type !== "Point";
   const overPinCap =
     !isPolygon &&
@@ -139,21 +166,37 @@ export default function AddPlotPanel({
     Number.isFinite(parsedHa) &&
     parsedHa > 4.0;
 
+  const lowConfSet = new Set(draft.lowConfidenceFields);
+  const needsReview = (fieldKey: string) => lowConfSet.has(fieldKey);
+
+  function updateField<K extends keyof AddPlotDraftState>(
+    key: K,
+    value: AddPlotDraftState[K],
+    reviewKeys: string[] = [],
+  ) {
+    onDraftChange((prev) => {
+      const nextLow =
+        reviewKeys.length > 0
+          ? prev.lowConfidenceFields.filter((f) => !reviewKeys.includes(f))
+          : prev.lowConfidenceFields;
+      return {
+        ...prev,
+        [key]: value,
+        lowConfidenceFields: nextLow,
+      };
+    });
+  }
+
   function resetFields() {
-    setHaInput("");
-    setOwnerName("");
-    setPlotRef("");
-    setLegalityTier("");
-    setPermitCode("");
-    setDistrict("");
-    setGnDivision("");
-    setAllocatedKg("");
-    setVillageQuery("");
+    villageUserTypedRef.current = false;
+    onResetDraft();
     setVillageResults([]);
     setVillageOpen(false);
+    setMoreOpen(false);
     setLocError(false);
     setHaError(false);
     setOwnerError(false);
+    setPermitError(false);
     setSubmitError(null);
   }
 
@@ -188,7 +231,7 @@ export default function AddPlotPanel({
       onDraftGeometrySet(parsed.geometry, "preview");
       onFlyToLatLon(parsed.center.lat, parsed.center.lon, 15);
       if (parsed.declaredAreaHa) {
-        setHaInput(parsed.declaredAreaHa.toFixed(2));
+        updateField("haInput", parsed.declaredAreaHa.toFixed(2), ["declared_area_ha"]);
         setHaError(false);
       }
       setLocError(false);
@@ -212,27 +255,42 @@ export default function AddPlotPanel({
       setHaError(true);
       ok = false;
     }
-    const cleanOwner = ownerName.trim();
+    const cleanOwner = draft.ownerName.trim();
     if (!cleanOwner) {
       setOwnerError(true);
       ok = false;
     }
+    const rawPermit = draft.permitCode.trim();
+    let validatedPermit: string | undefined;
+    if (rawPermit) {
+      if (!isValidRddPermitCode(rawPermit)) {
+        setPermitError(true);
+        setMoreOpen(true);
+        ok = false;
+      } else {
+        validatedPermit = normalizeRddPermitCode(rawPermit) ?? undefined;
+        setPermitError(false);
+      }
+    } else {
+      setPermitError(false);
+    }
+
     if (!ok || !draftGeometry) return;
 
-    const kgNum = Number.parseFloat(allocatedKg);
-    const tierNum = legalityTier
-      ? (Number.parseInt(legalityTier, 10) as LegalityTier)
+    const kgNum = Number.parseFloat(draft.allocatedKg);
+    const tierNum = draft.legalityTier
+      ? (Number.parseInt(draft.legalityTier, 10) as LegalityTier)
       : undefined;
 
     const input: SinglePlotRelayInput = {
       geometry: draftGeometry,
       areaHa: parsedHa,
       ownerName: cleanOwner,
-      plotRef: plotRef.trim() || undefined,
+      plotRef: draft.plotRef.trim() || undefined,
       legalityTier: tierNum,
-      permitCode: permitCode.trim() || undefined,
-      district: district.trim() || undefined,
-      gnDivision: gnDivision.trim() || villageQuery.trim() || undefined,
+      permitCode: validatedPermit,
+      district: draft.district.trim() || undefined,
+      gnDivision: draft.gnDivision.trim() || draft.villageQuery.trim() || undefined,
       allocatedMassKg: Number.isFinite(kgNum) && kgNum > 0 ? kgNum : null,
     };
 
@@ -270,6 +328,20 @@ export default function AddPlotPanel({
       </div>
 
       <div className="pd addf">
+        {draft.filledBadgeText ? (
+          <div className="filled-badge" role="status">
+            <Sparkle size={16} weight="fill" className="shrink-0 text-[var(--forest-3)]" aria-hidden="true" />
+            <span>{draft.filledBadgeText}</span>
+          </div>
+        ) : null}
+
+        {draft.locationMismatchWarning ? (
+          <div className="loc-mismatch-banner" role="alert">
+            <WarningCircle size={17} weight="fill" className="mt-0.5 shrink-0 text-[var(--review)]" aria-hidden="true" />
+            <span>{draft.locationMismatchWarning}</span>
+          </div>
+        ) : null}
+
         <div className={`field ${locError ? "bad" : ""}`}>
           <span className="label">
             Plot location<span className="req">required</span>
@@ -388,8 +460,11 @@ export default function AddPlotPanel({
           <label className="search input m-0">
             <MagnifyingGlass size={18} weight="light" className="adorn" aria-hidden="true" />
             <input
-              value={villageQuery}
-              onChange={(e) => setVillageQuery(e.target.value)}
+              value={draft.villageQuery}
+              onChange={(e) => {
+                villageUserTypedRef.current = true;
+                updateField("villageQuery", e.target.value);
+              }}
               placeholder="Find a village or GN division"
               aria-label="Find a village or GN division"
             />
@@ -402,9 +477,17 @@ export default function AddPlotPanel({
                   type="button"
                   className="flex w-full items-center justify-between rounded-[10px] px-3 py-2 text-left text-[13px] hover:bg-[var(--surface-2)]"
                   onClick={() => {
-                    setVillageQuery(`${gn.gn_division}, ${gn.district}`);
-                    setDistrict(gn.district);
-                    setGnDivision(gn.gn_division);
+                    villageUserTypedRef.current = false;
+                    onDraftChange((prev) => ({
+                      ...prev,
+                      villageQuery: `${gn.gn_division}, ${gn.district}`,
+                      district: gn.district,
+                      gnDivision: gn.gn_division,
+                      locationMismatchWarning: null,
+                      lowConfidenceFields: prev.lowConfidenceFields.filter(
+                        (f) => f !== "district" && f !== "gn_division",
+                      ),
+                    }));
                     setVillageOpen(false);
                     onFlyToLatLon(gn.center_lat, gn.center_lon, 14);
                   }}
@@ -417,22 +500,48 @@ export default function AddPlotPanel({
           ) : null}
         </div>
 
-        <div className={`field ${haError ? "bad" : ""}`}>
+        <div
+          className={`field ${haError ? "bad" : ""} ${
+            needsReview("declared_area_ha") ||
+            needsReview("acres") ||
+            needsReview("roods") ||
+            needsReview("perches")
+              ? "needs-review"
+              : ""
+          }`}
+        >
           <span className="label">
             Plot size<span className="req">required</span>
           </span>
           <label className={`input ${overPinCap ? "bad" : ""}`}>
             <input
               inputMode="decimal"
-              value={haInput}
+              value={draft.haInput}
               onChange={(e) => {
-                setHaInput(e.target.value);
+                updateField("haInput", e.target.value, [
+                  "declared_area_ha",
+                  "acres",
+                  "roods",
+                  "perches",
+                ]);
                 setHaError(false);
               }}
               placeholder="e.g. 1.20"
             />
             <span className="adorn">ha</span>
           </label>
+          {draft.deedArp ? (
+            <span className="hint">Deed extent: {draft.deedArp}</span>
+          ) : null}
+          {needsReview("declared_area_ha") ||
+          needsReview("acres") ||
+          needsReview("roods") ||
+          needsReview("perches") ? (
+            <span className="review-hint">
+              <WarningCircle size={13} weight="fill" aria-hidden="true" />
+              <span>Please check plot extent</span>
+            </span>
+          ) : null}
           <span className="hint">
             {overPinCap ? (
               <span className="text-[var(--review)]">
@@ -449,25 +558,39 @@ export default function AddPlotPanel({
           </span>
         </div>
 
-        <div className={`field ${ownerError ? "bad" : ""}`}>
+        <div
+          className={`field ${ownerError ? "bad" : ""} ${
+            needsReview("owner_name") ? "needs-review" : ""
+          }`}
+        >
           <span className="label">
             Farmer or estate name<span className="req">required</span>
           </span>
           <label className="input">
             <User size={18} weight="light" className="adorn" aria-hidden="true" />
             <input
-              value={ownerName}
+              value={draft.ownerName}
               onChange={(e) => {
-                setOwnerName(e.target.value);
+                updateField("ownerName", e.target.value, ["owner_name"]);
                 setOwnerError(false);
               }}
               placeholder="e.g. K. Perera or Hapugoda Estate"
             />
           </label>
+          {needsReview("owner_name") ? (
+            <span className="review-hint">
+              <WarningCircle size={13} weight="fill" aria-hidden="true" />
+              <span>Please check owner name</span>
+            </span>
+          ) : null}
           <span className="ferr">Add the farmer or estate name.</span>
         </div>
 
-        <details className="more">
+        <details
+          className="more"
+          open={moreOpen}
+          onToggle={(e) => setMoreOpen((e.currentTarget as HTMLDetailsElement).open)}
+        >
           <summary>
             <span>More details</span>
             <span className="opt">optional</span>
@@ -478,8 +601,8 @@ export default function AddPlotPanel({
               <span className="label">Plot reference</span>
               <label className="input">
                 <input
-                  value={plotRef}
-                  onChange={(e) => setPlotRef(e.target.value)}
+                  value={draft.plotRef}
+                  onChange={(e) => updateField("plotRef", e.target.value, ["plot_ref"])}
                   placeholder="Fills itself if left blank"
                 />
               </label>
@@ -488,9 +611,13 @@ export default function AddPlotPanel({
               <span className="label">Land papers</span>
               <label className="input">
                 <select
-                  value={legalityTier}
+                  value={draft.legalityTier}
                   onChange={(e) =>
-                    setLegalityTier(e.target.value as "" | "1" | "2" | "3")
+                    updateField(
+                      "legalityTier",
+                      e.target.value as "" | "1" | "2" | "3",
+                      ["legality_tier"],
+                    )
                   }
                 >
                   <option value="">Not sure</option>
@@ -500,43 +627,89 @@ export default function AddPlotPanel({
                 </select>
               </label>
             </div>
-            <div className="field">
+            <div
+              className={`field ${permitError ? "bad" : ""} ${
+                needsReview("permit_code") ? "needs-review" : ""
+              }`}
+            >
               <span className="label">Rubber permit number</span>
               <label className="input">
                 <input
-                  value={permitCode}
-                  onChange={(e) => setPermitCode(e.target.value)}
+                  value={draft.permitCode}
+                  onChange={(e) => {
+                    updateField("permitCode", e.target.value, ["permit_code"]);
+                    setPermitError(false);
+                  }}
                   placeholder="e.g. 2018/1/RP/04/S/KL/0088"
                 />
               </label>
+              {needsReview("permit_code") ? (
+                <span className="review-hint">
+                  <WarningCircle size={13} weight="fill" aria-hidden="true" />
+                  <span>Please check 7-part permit code</span>
+                </span>
+              ) : null}
+              <span className="ferr">
+                Use the 7-part RDD format: YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial.
+              </span>
             </div>
-            <div className="field">
+            <div
+              className={`field ${needsReview("district") ? "needs-review" : ""}`}
+            >
               <span className="label">District</span>
               <label className="input">
                 <input
-                  value={district}
-                  onChange={(e) => setDistrict(e.target.value)}
+                  value={draft.district}
+                  onChange={(e) => {
+                    onDraftChange((prev) => ({
+                      ...prev,
+                      district: e.target.value,
+                      locationMismatchWarning: null,
+                      lowConfidenceFields: prev.lowConfidenceFields.filter((f) => f !== "district"),
+                    }));
+                  }}
                   placeholder="e.g. Kalutara"
                 />
               </label>
+              {needsReview("district") ? (
+                <span className="review-hint">
+                  <WarningCircle size={13} weight="fill" aria-hidden="true" />
+                  <span>Please check district</span>
+                </span>
+              ) : null}
             </div>
-            <div className="field">
+            <div
+              className={`field ${needsReview("gn_division") ? "needs-review" : ""}`}
+            >
               <span className="label">GN division</span>
               <label className="input">
                 <input
-                  value={gnDivision}
-                  onChange={(e) => setGnDivision(e.target.value)}
+                  value={draft.gnDivision}
+                  onChange={(e) => {
+                    onDraftChange((prev) => ({
+                      ...prev,
+                      gnDivision: e.target.value,
+                      locationMismatchWarning: null,
+                      lowConfidenceFields: prev.lowConfidenceFields.filter((f) => f !== "gn_division"),
+                    }));
+                  }}
                   placeholder="e.g. Dodangoda"
                 />
               </label>
+              {needsReview("gn_division") ? (
+                <span className="review-hint">
+                  <WarningCircle size={13} weight="fill" aria-hidden="true" />
+                  <span>Please check GN division</span>
+                </span>
+              ) : null}
             </div>
             <div className="field">
               <span className="label">Rubber weight</span>
               <label className="input">
                 <input
                   inputMode="decimal"
-                  value={allocatedKg}
-                  onChange={(e) => setAllocatedKg(e.target.value)}
+                  value={draft.allocatedKg}
+                  onChange={(e) => updateField("allocatedKg", e.target.value)}
                   placeholder="For volume checks"
                 />
                 <span className="adorn">kg</span>

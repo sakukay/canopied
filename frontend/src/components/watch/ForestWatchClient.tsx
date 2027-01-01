@@ -151,8 +151,14 @@ import {
   type ClientActionRegistry,
 } from "@/lib/atlasActionExecutor";
 import { buildLocalWatchOpener } from "@/lib/atlasFormatting";
-import { getGeometryCenter } from "@/lib/geo";
+import { buildPointGeometry, getGeometryCenter } from "@/lib/geo";
 import { interpolate } from "@/lib/i18n";
+import {
+  applyFillAddPlotAction,
+  buildWatchAddPlotScreenContext,
+  EMPTY_ADD_PLOT_DRAFT,
+  type AddPlotDraftState,
+} from "@/lib/watchAddPlot";
 import {
   deriveWatchdogAlerts,
   SAMPLE_RESERVES,
@@ -396,6 +402,7 @@ export default function ForestWatchClient() {
   const [dialogBusy, setDialogBusy] = useState(false);
 
   const [addWay, setAddWay] = useState<"gps" | "pin" | "draw" | "file">("pin");
+  const [addPlotDraft, setAddPlotDraft] = useState<AddPlotDraftState>(EMPTY_ADD_PLOT_DRAFT);
   const [draftMode, setDraftMode] = useState<WatchDraftMode>("idle");
   const [draftGeometry, setDraftGeometry] = useState<GeoJsonGeometry | null>(null);
   const [draftVertexCount, setDraftVertexCount] = useState(0);
@@ -431,6 +438,9 @@ export default function ForestWatchClient() {
   const selectedPlotIdRef = useRef<string | null>(null);
   selectedPlotIdRef.current = selectedPlotId;
   const screenContextRef = useRef<Record<string, unknown>>({});
+  const isLockedRef = useRef(false);
+  const batchRef = useRef<WatchBatchView | null>(null);
+  batchRef.current = batch;
 
   const isAuthenticated = Boolean(authUser);
 
@@ -517,6 +527,7 @@ export default function ForestWatchClient() {
   }, []);
 
   const isLocked = batch?.status === "APPROVED";
+  isLockedRef.current = Boolean(isLocked);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -977,6 +988,7 @@ export default function ForestWatchClient() {
     setDraftGeometry(null);
     setDraftVertexCount(0);
     setDraftEstimatedHa(null);
+    setAddPlotDraft(EMPTY_ADD_PLOT_DRAFT);
     mapHandleRef.current?.clearDraft();
     setLeftMode("list");
   }
@@ -995,15 +1007,15 @@ export default function ForestWatchClient() {
     }, 60);
   }
 
-  function openAddPlotMode() {
-    if (isLocked) {
+  function openAddPlotMode(options?: { preserveDraft?: boolean }) {
+    if (isLockedRef.current) {
       showToast(
         "Approved groups are locked. Start a new group to add plots.",
         "warning",
       );
       return;
     }
-    if (!batch) {
+    if (!batchRef.current) {
       setNewGroupThenAdd(true);
       setNewGroupInput("");
       setNewGroupOpen(true);
@@ -1011,12 +1023,15 @@ export default function ForestWatchClient() {
     }
     setActiveView("map");
     setLeftMode("add");
-    setAddWay("pin");
-    setDraftMode("pin");
-    setDraftGeometry(null);
-    setDraftVertexCount(0);
-    setDraftEstimatedHa(null);
-    setAddedRelayCount(0);
+    if (!options?.preserveDraft) {
+      setAddWay("pin");
+      setDraftMode("pin");
+      setDraftGeometry(null);
+      setDraftVertexCount(0);
+      setDraftEstimatedHa(null);
+      setAddPlotDraft(EMPTY_ADD_PLOT_DRAFT);
+      setAddedRelayCount(0);
+    }
     restoreLp();
     if (typeof window !== "undefined" && window.innerWidth <= 760) {
       lpSheet.set(1);
@@ -1748,6 +1763,7 @@ export default function ForestWatchClient() {
   }
 
   function handleAssistantUiActions(actions: AtlasUiAction[]) {
+    let pinAppliedInBatch = false;
     for (const action of actions) {
       if (action.type === "FILTER_VIEW") {
         const f = String(action.payload.plot_filter || "");
@@ -1856,6 +1872,57 @@ export default function ForestWatchClient() {
         }
       } else if (action.type === "OPEN_ADD_PLOT") {
         openAddPlotMode();
+      } else if (action.type === "FILL_ADD_PLOT_FORM") {
+        setAddPlotDraft((prev) => applyFillAddPlotAction(prev, action.payload));
+        if (action.payload.open_drawer !== false) {
+          openAddPlotMode({ preserveDraft: true });
+        }
+        const propPin = action.payload.proposed_pin;
+        if (propPin && typeof propPin === "object" && !pinAppliedInBatch) {
+          const pLat = Number((propPin as Record<string, unknown>).lat);
+          const pLon = Number((propPin as Record<string, unknown>).lon);
+          if (Number.isFinite(pLat) && Number.isFinite(pLon) && !isLocked && batch) {
+            pinAppliedInBatch = true;
+            setDraftGeometry(buildPointGeometry(pLon, pLat));
+            setDraftMode("pin");
+            mapHandleRef.current?.flyToLatLon(pLat, pLon, 15);
+            showToast("Pin loaded from attachment. Please confirm location before saving.", "info");
+          }
+        }
+      } else if (action.type === "CENTER_MAP") {
+        if (!pinAppliedInBatch) {
+          const cLat = Number(action.payload.center_lat);
+          const cLon = Number(action.payload.center_lon);
+          const cZoom = Number(action.payload.zoom) || 14;
+          const gnName = typeof action.payload.gn_division === "string" ? action.payload.gn_division : "";
+          const distName = typeof action.payload.district === "string" ? action.payload.district : "";
+          if (Number.isFinite(cLat) && Number.isFinite(cLon)) {
+            setActiveView("map");
+            mapHandleRef.current?.flyToLatLon(cLat, cLon, cZoom);
+            if (gnName) {
+              showToast(
+                distName ? `Centered map on ${gnName}, ${distName}` : `Centered map on ${gnName}`,
+                "info",
+              );
+            }
+          }
+        }
+      } else if (action.type === "PROPOSE_PIN") {
+        if (!pinAppliedInBatch) {
+          const pLat = Number(action.payload.lat);
+          const pLon = Number(action.payload.lon);
+          if (Number.isFinite(pLat) && Number.isFinite(pLon) && !isLocked && batch) {
+            pinAppliedInBatch = true;
+            openAddPlotMode({ preserveDraft: true });
+            setDraftGeometry(buildPointGeometry(pLon, pLat));
+            setDraftMode("pin");
+            mapHandleRef.current?.flyToLatLon(pLat, pLon, 15);
+            showToast(
+              String(action.payload.label || "From your photo, please confirm location before saving."),
+              "info",
+            );
+          }
+        }
       } else if (action.type === "OPEN_UPLOAD") {
         openUploadModal(false);
       } else if (action.type === "OPEN_FOREST_SUMMARY") {
@@ -2102,6 +2169,9 @@ export default function ForestWatchClient() {
           setDraftGeometry(geom);
           setDraftEstimatedHa(estHa);
           setDraftVertexCount(vertCount);
+          setAddPlotDraft((prev) =>
+            prev.locationMismatchWarning ? { ...prev, locationMismatchWarning: null } : prev,
+          );
         }}
         onMapReady={(handle) => {
           mapHandleRef.current = handle;
@@ -2226,7 +2296,7 @@ export default function ForestWatchClient() {
             id="mAdd"
             aria-label={wm.addPlotBtn}
             disabled={isLocked}
-            onClick={openAddPlotMode}
+            onClick={() => openAddPlotMode()}
           >
             <Plus size={15} weight="regular" aria-hidden="true" />
             <span>{wm.addShortBtn}</span>
@@ -2258,7 +2328,7 @@ export default function ForestWatchClient() {
                 ? "Approved groups are locked. Start a new group to add plots."
                 : undefined
             }
-            onClick={openAddPlotMode}
+            onClick={() => openAddPlotMode()}
           >
             <Plus size={16} weight="regular" aria-hidden="true" />
             <span>Add plot</span>
@@ -2765,13 +2835,19 @@ export default function ForestWatchClient() {
             groupName={batch?.batchLabel || "Current group"}
             addedCount={addedRelayCount}
             way={addWay}
+            draft={addPlotDraft}
             draftGeometry={draftGeometry}
             draftVertexCount={draftVertexCount}
             draftEstimatedHa={draftEstimatedHa}
             saving={addSaving}
+            onDraftChange={setAddPlotDraft}
+            onResetDraft={() => setAddPlotDraft(EMPTY_ADD_PLOT_DRAFT)}
             onWayChange={(nextWay) => setAddWay(nextWay)}
             onDraftGeometrySet={(geom, mode) => {
               setDraftGeometry(geom);
+              setAddPlotDraft((prev) =>
+                prev.locationMismatchWarning ? { ...prev, locationMismatchWarning: null } : prev,
+              );
               if (!geom) {
                 setDraftVertexCount(0);
                 setDraftEstimatedHa(null);
@@ -2996,7 +3072,7 @@ export default function ForestWatchClient() {
                       type="button"
                       className="btn btn-lime btn-sm"
                       disabled={isLocked}
-                      onClick={openAddPlotMode}
+                      onClick={() => openAddPlotMode()}
                     >
                       <Plus size={15} weight="regular" aria-hidden="true" />
                       <span>{wm.addPlotBtn}</span>
@@ -3878,6 +3954,12 @@ export default function ForestWatchClient() {
           })),
         };
 
+        const addPlotCtx = buildWatchAddPlotScreenContext({
+          addPlotOpen: leftMode === "add",
+          addPlotWay: addWay,
+          draft: addPlotDraft,
+          draftGeometry,
+        });
         const liveWatchScreenContext = {
           batch_id: batch?.isBackendSynced ? batch.id : null,
           batch_label: batch?.batchLabel ?? null,
@@ -3891,14 +3973,32 @@ export default function ForestWatchClient() {
           hs_code: batch?.hsCode ?? null,
           natural_rubber_pct: batch?.naturalRubberPct ?? null,
           net_mass_kg: batch?.netMassKg ?? null,
+          ...addPlotCtx,
         };
         screenContextRef.current = liveWatchScreenContext;
         const watchActionRegistry: ClientActionRegistry = {
           CAPTURE_GPS: async (payload) => {
             const targetAcc = Number(payload.accuracy_needed_m) || 20;
-            const reading = await captureBestGpsReading(targetAcc, 5500);
+            const reading = await captureBestGpsReading(targetAcc, 15000);
+            const gpsGeom = buildPointGeometry(reading.lon, reading.lat);
+            const liveLocked = isLockedRef.current;
+            const liveBatch = batchRef.current;
+            if (!liveLocked && liveBatch) {
+              openAddPlotMode({ preserveDraft: true });
+              setAddWay("gps");
+              setDraftMode("pin");
+              setDraftGeometry(gpsGeom);
+              setAddPlotDraft((prev) =>
+                prev.locationMismatchWarning ? { ...prev, locationMismatchWarning: null } : prev,
+              );
+              mapHandleRef.current?.flyToLatLon(reading.lat, reading.lon, 16);
+            }
             screenContextRef.current = {
               ...screenContextRef.current,
+              add_plot_open: !liveLocked && Boolean(liveBatch) ? true : screenContextRef.current.add_plot_open,
+              add_plot_way: "gps",
+              geometry: gpsGeom,
+              geometry_type: "Point",
               center: { lat: reading.lat, lon: reading.lon },
               gps_accuracy_m: reading.accuracy_m,
             };

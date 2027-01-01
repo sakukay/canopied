@@ -18,6 +18,7 @@ from app.core.config import Settings
 from app.db.firestore_repo import FirestoreRepository
 from app.domain.arp import convert_arp_to_ha
 from app.domain.exif_gps import extract_exif_gps, extract_explicit_coords_from_text
+from app.domain.permit import validate_and_normalize_permit_code
 from app.domain.pii import redact_pii, redact_pii_in_text
 from app.domain.remediation import FixCard, LanguageCode
 from app.domain.verdict import VerdictResult
@@ -353,16 +354,15 @@ def _infer_legality_tier(
 ) -> Literal[1, 2, 3]:
     if hint in (1, 2, 3):
         return hint
-    has_permit = bool(fields["permit_number"].value)
+    raw_permit = fields["permit_number"].value
+    valid_permit, _ = validate_and_normalize_permit_code(str(raw_permit) if raw_permit else None)
+    has_valid_permit = valid_permit is not None
     has_deed_extent = any(fields[k].value is not None for k in ("acres", "roods", "perches"))
-    if has_deed_extent and has_permit:
+    if has_deed_extent and has_valid_permit:
         return 1
-    if has_permit:
+    if has_deed_extent or has_valid_permit:
         return 2
-    if raw_tier in (1, 2, 3):
-        return int(raw_tier)  # type: ignore[return-value]
-    if has_deed_extent:
-        return 1
+    _ = raw_tier
     return 3
 
 
@@ -953,6 +953,19 @@ class AIGateway:
                     val = _coerce_numeric(val)
                 elif field_name == "replanting_year":
                     val = _coerce_int(val)
+                elif field_name == "permit_number" and val is not None:
+                    valid_permit, _ = validate_and_normalize_permit_code(str(val))
+                    if valid_permit is None:
+                        invalid_note = (
+                            "Permit code did not match the 7-part RDD format "
+                            "(YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial); "
+                            "please re-attach the permit photo or type the code."
+                        )
+                        if invalid_note not in all_quality_notes:
+                            all_quality_notes.append(invalid_note)
+                        val = None
+                    else:
+                        val = valid_permit
                 elif val is not None:
                     val = redact_pii(str(val).strip()) or None
 
@@ -1030,15 +1043,20 @@ class AIGateway:
             merged["perches"].value,
         )
 
-        # Infer tenure tier deterministically from classified document kinds & fields
-        if "deed" in seen_kinds and (
-            "permit" in seen_kinds or merged["permit_number"].value is not None
-        ):
+        # Infer tenure tier deterministically from classified document kinds & valid 7-part RDD permit
+        valid_merged_permit, _ = validate_and_normalize_permit_code(
+            str(merged["permit_number"].value) if merged["permit_number"].value else None
+        )
+        has_valid_permit = valid_merged_permit is not None
+        has_deed = ("deed" in seen_kinds) or any(
+            merged[k].value is not None for k in ("acres", "roods", "perches")
+        )
+        if has_deed and has_valid_permit:
             tier: Literal[1, 2, 3] = 1
-        elif "RC123" in seen_kinds and "deed" not in seen_kinds and "permit" not in seen_kinds:
-            tier = 3
+        elif has_deed or has_valid_permit:
+            tier = 2
         else:
-            tier = _infer_legality_tier(merged, parsed.get("legality_tier"), None)
+            tier = 3
 
         raw_rows = parsed.get("supplier_list_rows") if isinstance(parsed.get("supplier_list_rows"), list) else []
         supplier_rows: list[dict[str, Any]] = []
@@ -1056,6 +1074,11 @@ class AIGateway:
                 continue
             r_area = _coerce_numeric(row.get("area_ha"))
             r_tier = _coerce_int(row.get("legality_tier"))
+            raw_row_permit = str(row.get("permit_code") or "").strip() or None
+            valid_row_permit, _ = validate_and_normalize_permit_code(raw_row_permit)
+            safe_row_tier: int = r_tier if r_tier in (1, 2, 3) else 2
+            if valid_row_permit is None and safe_row_tier == 1:
+                safe_row_tier = 2
             supplier_rows.append(
                 redact_pii(
                     {
@@ -1066,8 +1089,8 @@ class AIGateway:
                         "area_ha": round(float(r_area), 4) if r_area and float(r_area) > 0 else 1.0,
                         "district": str(row.get("district") or "").strip() or None,
                         "gn_division": str(row.get("gn_division") or "").strip() or None,
-                        "permit_code": str(row.get("permit_code") or "").strip() or None,
-                        "legality_tier": r_tier if r_tier in (1, 2, 3) else 2,
+                        "permit_code": valid_row_permit,
+                        "legality_tier": safe_row_tier,
                         "confidence": _clamp_confidence(row.get("confidence", 0.75)),
                     }
                 )
@@ -1272,6 +1295,9 @@ class AIGateway:
                 val = _coerce_numeric(val)
             elif field_name == "replanting_year":
                 val = _coerce_int(val)
+            elif field_name == "permit_number" and val is not None:
+                valid_permit, _ = validate_and_normalize_permit_code(str(val))
+                val = valid_permit
             elif val is not None:
                 val = redact_pii(str(val).strip()) or None
 

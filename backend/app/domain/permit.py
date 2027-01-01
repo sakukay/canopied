@@ -95,6 +95,22 @@ class FourWayConsistencyResult(BaseModel):
     verification_notice: str = VERIFICATION_NOTICE
 
 
+class LocationMismatchCheck(BaseModel):
+    """Deterministic pre-save check comparing resolved GPS HDX location against deed/permit location."""
+
+    model_config = ConfigDict(frozen=True)
+
+    status: Literal["MATCH", "GN_DIFF", "DISTRICT_MISMATCH", "OUTSIDE_SRI_LANKA", "NOT_CHECKED"]
+    blocked: bool = False
+    deed_district: str | None = None
+    deed_gn: str | None = None
+    gps_district: str | None = None
+    gps_gn: str | None = None
+    permit_district: str | None = None
+    message: str = ""
+    next_steps: tuple[str, ...] = ()
+
+
 def _normalize_text(value: str | None) -> str:
     if not value:
         return ""
@@ -107,6 +123,172 @@ def _normalize_district_name(value: str | None) -> str:
     if norm.endswith(" district"):
         norm = norm[: -len(" district")].strip()
     return norm
+
+
+def validate_and_normalize_permit_code(
+    permit_code: str | None,
+    rule_pack: dict[str, Any] | None = None,
+) -> tuple[str | None, DecodedPermit | None]:
+    """Validate an RDD permit string against the 7-part regex; reject placeholders or prose."""
+    raw = str(permit_code or "").strip()
+    if not raw:
+        return None, None
+    decoded = decode_rdd_permit(raw, rule_pack=rule_pack)
+    if decoded.valid:
+        return decoded.raw_code, decoded
+    return None, decoded
+
+
+def is_valid_rdd_permit_code(
+    permit_code: str | None,
+    rule_pack: dict[str, Any] | None = None,
+) -> bool:
+    """Return True only when permit_code matches the strict 7-part RDD format."""
+    valid_code, _ = validate_and_normalize_permit_code(permit_code, rule_pack=rule_pack)
+    return valid_code is not None
+
+
+def _format_location_label(gn: str | None, district: str | None) -> str:
+    parts = [p.strip() for p in (gn or "", district or "") if p and p.strip()]
+    return ", ".join(parts) if parts else "Unknown location"
+
+
+def check_gps_vs_deed_location_guard(
+    *,
+    hdx_result: Any | None,
+    deed_district: str | None = None,
+    deed_gn: str | None = None,
+    decoded_permit: DecodedPermit | None = None,
+    inferred_deed_district: str | None = None,
+) -> LocationMismatchCheck:
+    """Block premature Add-Plot confirmation when GPS district conflicts with deed or permit district."""
+    clean_deed_dist = deed_district.strip() if isinstance(deed_district, str) and deed_district.strip() else None
+    clean_deed_gn = deed_gn.strip() if isinstance(deed_gn, str) and deed_gn.strip() else None
+    clean_inferred_dist = (
+        inferred_deed_district.strip()
+        if isinstance(inferred_deed_district, str) and inferred_deed_district.strip()
+        else None
+    )
+    permit_dist = (
+        decoded_permit.district_name
+        if decoded_permit is not None and decoded_permit.valid and decoded_permit.district_name
+        else None
+    )
+
+    if hdx_result is None:
+        return LocationMismatchCheck(
+            status="NOT_CHECKED",
+            blocked=False,
+            deed_district=clean_deed_dist or clean_inferred_dist,
+            deed_gn=clean_deed_gn,
+            permit_district=permit_dist,
+        )
+
+    if not bool(getattr(hdx_result, "in_sri_lanka", False)):
+        return LocationMismatchCheck(
+            status="OUTSIDE_SRI_LANKA",
+            blocked=True,
+            deed_district=clean_deed_dist or clean_inferred_dist,
+            deed_gn=clean_deed_gn,
+            permit_district=permit_dist,
+            message=str(
+                getattr(hdx_result, "message", "")
+                or "Selected coordinates fall outside Sri Lanka land boundaries."
+            ),
+            next_steps=(
+                "Center the map on the deed village/GN",
+                "Enter field coordinates from the plot",
+                "Upload a GeoJSON or KML parcel boundary file",
+            ),
+        )
+
+    gps_dist_raw = getattr(hdx_result, "district", None)
+    gps_gn_raw = getattr(hdx_result, "gn_division", None)
+    gps_dist = gps_dist_raw.strip() if isinstance(gps_dist_raw, str) and gps_dist_raw.strip() else None
+    gps_gn = gps_gn_raw.strip() if isinstance(gps_gn_raw, str) and gps_gn_raw.strip() else None
+
+    expected_dist = clean_deed_dist or clean_inferred_dist or permit_dist
+    exp_dist_norm = _normalize_district_name(expected_dist)
+    gps_dist_norm = _normalize_district_name(gps_dist)
+    permit_dist_norm = _normalize_district_name(permit_dist)
+
+    if exp_dist_norm and gps_dist_norm and exp_dist_norm != gps_dist_norm:
+        deed_label = _format_location_label(clean_deed_gn, expected_dist)
+        gps_label = _format_location_label(gps_gn, gps_dist)
+        source_label = "deed" if (clean_deed_dist or clean_inferred_dist) else "RDD permit"
+        return LocationMismatchCheck(
+            status="DISTRICT_MISMATCH",
+            blocked=True,
+            deed_district=clean_deed_dist or clean_inferred_dist,
+            deed_gn=clean_deed_gn,
+            gps_district=gps_dist,
+            gps_gn=gps_gn,
+            permit_district=permit_dist,
+            message=(
+                f"Save blocked because the {source_label} location ({deed_label}) does not match "
+                f"the GPS pin district ({gps_label}). I will not place a pin from the village name. "
+                "You can center the map on the deed village/GN, enter field coordinates, or upload "
+                "a parcel boundary file."
+            ),
+            next_steps=(
+                f"Center the map on {deed_label}",
+                "Enter field coordinates captured at the plot",
+                "Upload a GeoJSON or KML parcel boundary file",
+            ),
+        )
+
+    if permit_dist_norm and gps_dist_norm and permit_dist_norm != gps_dist_norm:
+        gps_label = _format_location_label(gps_gn, gps_dist)
+        return LocationMismatchCheck(
+            status="DISTRICT_MISMATCH",
+            blocked=True,
+            deed_district=clean_deed_dist or clean_inferred_dist,
+            deed_gn=clean_deed_gn,
+            gps_district=gps_dist,
+            gps_gn=gps_gn,
+            permit_district=permit_dist,
+            message=(
+                f"Save blocked because the RDD permit district ({permit_dist}) does not match "
+                f"the GPS pin district ({gps_label}). Please center the map on the plot village, "
+                "enter field coordinates, or upload a parcel boundary file."
+            ),
+            next_steps=(
+                "Center the map on the deed village/GN",
+                "Enter field coordinates captured at the plot",
+                "Upload a GeoJSON or KML parcel boundary file",
+            ),
+        )
+
+    d_gn_norm = _normalize_text(clean_deed_gn)
+    g_gn_norm = _normalize_text(gps_gn)
+    if d_gn_norm and g_gn_norm and d_gn_norm != g_gn_norm:
+        return LocationMismatchCheck(
+            status="GN_DIFF",
+            blocked=False,
+            deed_district=clean_deed_dist or clean_inferred_dist,
+            deed_gn=clean_deed_gn,
+            gps_district=gps_dist,
+            gps_gn=gps_gn,
+            permit_district=permit_dist,
+            message=(
+                f"Deed GN ({clean_deed_gn}) differs from GPS GN ({gps_gn}) within {gps_dist or 'this district'}."
+            ),
+        )
+
+    return LocationMismatchCheck(
+        status="MATCH",
+        blocked=False,
+        deed_district=clean_deed_dist or clean_inferred_dist,
+        deed_gn=clean_deed_gn,
+        gps_district=gps_dist,
+        gps_gn=gps_gn,
+        permit_district=permit_dist,
+        message=(
+            f"GPS location ({_format_location_label(gps_gn, gps_dist)}) matches deed details."
+            if (exp_dist_norm or d_gn_norm) and gps_dist
+            else ""
+        ),
+    )
 
 
 def decode_rdd_permit(

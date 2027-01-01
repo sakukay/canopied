@@ -265,9 +265,10 @@ def _build_test_app(
     repo: InMemoryFirestoreRepository,
     ai_gateway: AIGateway | None = None,
     settings: Settings | None = None,
+    gis_index: GISIndex | None = None,
 ) -> Any:
     resolved_settings = settings or _make_settings()
-    gis = _make_gis_index()
+    gis = gis_index or _make_gis_index()
     sat = _FakeSatelliteProvider()
     kb = KnowledgeBaseStore(KB_DB_PATH)
     gw = ai_gateway or AIGateway(resolved_settings, repo, genai_client=None)
@@ -2943,3 +2944,633 @@ def test_issue64_zero_hit_reserve_search_clears_matched_plots_and_blocks_overvie
         reserve_names = {r["reserve_name"] for r in find_payload["nearest_reserves_in_group"]}
         assert reserve_names == {"Hurulu Forest Reserve", "Kanneliya Forest Reserve"}
         assert "get_group_overview" in body["tools_called"]
+
+
+def _make_dual_district_gis_index() -> GISIndex:
+    kalutara_poly = Polygon([(80.05, 6.50), (80.25, 6.50), (80.25, 6.70), (80.05, 6.70), (80.05, 6.50)])
+    gampaha_poly = Polygon([(79.90, 6.90), (80.10, 6.90), (80.10, 7.10), (79.90, 7.10), (79.90, 6.90)])
+    sinharaja_wdpa = Polygon([(80.42, 6.38), (80.50, 6.38), (80.50, 6.45), (80.42, 6.45), (80.42, 6.38)])
+    return GISIndex(
+        hdx_geoms=[kalutara_poly, gampaha_poly],
+        hdx_meta=[
+            {
+                "adm1_name": "Western",
+                "adm2_name": "Kalutara",
+                "adm3_name": "Dodangoda",
+                "adm4_name": "Dodangoda",
+                "adm4_name1": "දොඩංගොඩ",
+                "adm4_name2": "தொடங்கொட",
+                "adm4_pcode": "LK1309001",
+                "center_lat": 6.58,
+                "center_lon": 80.12,
+            },
+            {
+                "adm1_name": "Western",
+                "adm2_name": "Gampaha",
+                "adm3_name": "Biyagama",
+                "adm4_name": "Heiyanthuduwa East",
+                "adm4_name1": "හෙයියන්තුඩුව නැගෙනහිර",
+                "adm4_name2": "ஹெய்யந்துடுவ கிழக்கு",
+                "adm4_pcode": "LK1215002",
+                "center_lat": 6.96,
+                "center_lon": 79.98,
+            },
+        ],
+        wdpa_geoms=[sinharaja_wdpa],
+        wdpa_meta=[
+            {
+                "site_id": "99999",
+                "name": "Sinharaja Forest Reserve",
+                "desig_eng": "National Heritage Wilderness Area",
+                "iucn_cat": "II",
+            }
+        ],
+    )
+
+
+def test_issue67_watch_multi_attachment_reads_all_files_on_turn1_and_infers_tier1() -> None:
+    import types as py_types
+
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    headers_a = {"Authorization": "Bearer test-uid:tenant_a"}
+
+    def _sync_deed_and_permit(*, model: str, contents: Any, config: Any) -> Any:
+        _ = (model, config)
+        prompt_str = "\n".join(str(c) for c in (contents if isinstance(contents, list) else [contents]))
+        if "permit_photo.jpg" in prompt_str:
+            return py_types.SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "detected_language": "en",
+                        "files": [
+                            {
+                                "filename": "deed_photo.jpg",
+                                "kind": "deed",
+                                "quality_notes": ["clear"],
+                                "fields": {
+                                    "owner_name": {"value": "A. Perera 851234567V", "confidence": 0.92},
+                                    "acres": {"value": 2, "confidence": 0.91},
+                                    "roods": {"value": 1, "confidence": 0.72},
+                                    "perches": {"value": 10, "confidence": 0.88},
+                                    "district": {"value": "Kalutara", "confidence": 0.95},
+                                    "gn_division": {"value": "Dodangoda", "confidence": 0.90},
+                                },
+                            },
+                            {
+                                "filename": "permit_photo.jpg",
+                                "kind": "permit",
+                                "quality_notes": ["clear"],
+                                "fields": {
+                                    "permit_number": {"value": "2021/1/rp/04/s/kl/0155", "confidence": 0.93},
+                                },
+                            },
+                        ],
+                    }
+                )
+            )
+        # Deed-only photo -> should infer Tier 2
+        return py_types.SimpleNamespace(
+            text=json.dumps(
+                {
+                    "detected_language": "en",
+                    "files": [
+                        {
+                            "filename": "deed_only.jpg",
+                            "kind": "deed",
+                            "quality_notes": ["clear"],
+                            "fields": {
+                                "owner_name": {"value": "B. Silva", "confidence": 0.92},
+                                "acres": {"value": 1, "confidence": 0.90},
+                                "district": {"value": "Kalutara", "confidence": 0.92},
+                                "gn_division": {"value": "Dodangoda", "confidence": 0.90},
+                            },
+                        }
+                    ],
+                }
+            )
+        )
+
+    blocked_early_errors: list[str] = []
+
+    def _turn1_router(
+        llm_req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        call_num: int,
+    ) -> LlmResponse:
+        prompt = _extract_user_prompt_text(llm_req)
+        if "permit_photo.jpg" in prompt:
+            # Attempt open_add_plot & search_eudr_rules BEFORE read_attachments on Turn 1!
+            if not tool_res:
+                return _fc_response(("open_add_plot", {}), ("search_eudr_rules", {"query": "deed"}))
+            if any("read_attachments() FIRST" in str(r.get("error") or "") for _, r in tool_res):
+                if not any(name == "read_attachments" for name, _ in tool_res):
+                    for _, r in tool_res:
+                        if r.get("error"):
+                            blocked_early_errors.append(str(r["error"]))
+                    return _fc_response(("read_attachments", {}))
+            read_resp = next((r for name, r in tool_res if name == "read_attachments"), None)
+            if read_resp and not any(name == "fill_add_plot_form" for name, _ in tool_res):
+                assert read_resp["intake_mode"] == "single_plot"
+                assert read_resp["legality_tier"] == 1
+                assert read_resp["valid_permit_code"] == "2021/1/RP/04/S/KL/0155"
+                mf = read_resp["merged_fields"]
+                return _fc_response(
+                    (
+                        "fill_add_plot_form",
+                        {
+                            "owner_name": mf["owner_name"]["value"],
+                            "acres": mf["acres"]["value"],
+                            "roods": mf["roods"]["value"],
+                            "perches": mf["perches"]["value"],
+                            "district": mf["district"]["value"],
+                            "gn_division": mf["gn_division"]["value"],
+                            "permit_code": mf["permit_number"]["value"],
+                            "legality_tier": read_resp["legality_tier"],
+                            "low_confidence_fields": read_resp["low_confidence_fields"],
+                        },
+                    ),
+                    ("center_map_on_village", {"village_name": "Dodangoda", "district": "Kalutara"}),
+                )
+            return _text_response(
+                "Read both deed and permit photos, inferred Tier 1, and populated the Add Plot drawer."
+            )
+        # Safety net test: LLM ignores read_attachments on deed_only.jpg and returns text directly
+        return _text_response("Hello, please type your plot details.")
+
+    fake_sync = py_types.SimpleNamespace(models=py_types.SimpleNamespace(generate_content=_sync_deed_and_permit))
+    settings = _make_settings()
+    gw = AIGateway(settings, repo, genai_client=fake_sync)
+    app = _build_test_app(repo=repo, ai_gateway=gw, settings=settings)
+
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_turn1_router)
+        res = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            data={
+                "message": "fill in en and verify",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": json.dumps({"batch_id": bid}),
+            },
+            files=[
+                ("files", ("deed_photo.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")),
+                ("files", ("permit_photo.jpg", b"\xff\xd8\xff\xd9", "image/jpeg")),
+            ],
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert len(blocked_early_errors) >= 1
+        assert "read_attachments" in body["tools_called"]
+        assert "fill_add_plot_form" in body["tools_called"]
+        assert "draft_plots_from_list" not in body["tools_called"]
+        assert body["attachment_readings"] is not None
+        assert len(body["attachment_readings"]["files"]) == 2
+        assert body["attachment_readings"]["legality_tier"] == 1
+        fill_action = next(a for a in body["ui_actions"] if a["type"] == "FILL_ADD_PLOT_FORM")
+        assert fill_action["payload"]["open_drawer"] is True
+        assert fill_action["payload"]["fields"]["legality_tier"] == 1
+        assert fill_action["payload"]["fields"]["permit_code"] == "2021/1/RP/04/S/KL/0155"
+        assert fill_action["payload"]["fields"]["district"] == "Kalutara"
+        assert fill_action["payload"]["fields"]["gn_division"] == "Dodangoda"
+        assert "roods" in fill_action["payload"]["low_confidence_fields"]
+        assert contains_unmasked_pii(json.dumps(body)) is False
+
+        # Sub-case B: safety net fires if LLM skips read_attachments() -> deed only infers Tier 2
+        res_deed_only = client.post(
+            "/api/v1/atlas/assist",
+            headers=headers_a,
+            data={
+                "message": "fill in and verify",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": json.dumps({"batch_id": bid}),
+            },
+            files=[("files", ("deed_only.jpg", b"\xff\xd8\xff\xd9", "image/jpeg"))],
+        )
+        assert res_deed_only.status_code == 200
+        b2 = res_deed_only.json()
+        assert "read_attachments" in b2["tools_called"]
+        assert "fill_add_plot_form" in b2["tools_called"]
+        fill2 = next(a for a in b2["ui_actions"] if a["type"] == "FILL_ADD_PLOT_FORM")
+        assert fill2["payload"]["fields"]["legality_tier"] == 2
+        assert "permit_code" not in fill2["payload"]["fields"]
+
+
+def test_issue67_watch_add_plot_drawer_state_and_form_sync() -> None:
+    import inspect
+
+    from app.services.atlas_agent import _AtlasRunContext
+    from app.services.atlas_tools import build_request_tools
+
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    captured_prompts: list[str] = []
+
+    def _state_router(
+        llm_req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        captured_prompts.append(_extract_user_prompt_text(llm_req))
+        if not tool_res:
+            return _fc_response(("get_add_plot_state", {}))
+        if len(tool_res) == 1:
+            assert tool_res[0][1]["add_plot_open"] is True
+            assert tool_res[0][1]["owner_name"] == "Nimal Perera"
+            assert tool_res[0][1]["stage"] == "location"
+            return _fc_response(
+                (
+                    "fill_add_plot_form",
+                    {
+                        "acres": 1,
+                        "roods": 2,
+                        "perches": 20,
+                        "district": "Kalutara",
+                        "gn_division": "Dodangoda",
+                        "permit_code": "2022/1/RP/04/S/KL/0042",
+                        "low_confidence_fields": ["perches"],
+                    },
+                )
+            )
+        return _text_response("Updated the open Add Plot drawer with 1A 2R 20P (0.66 ha) and Tier 1.")
+
+    app = _build_test_app(repo=repo, settings=_make_settings())
+    with TestClient(app) as client:
+        svc = app.state.atlas_agent
+        ctx = _AtlasRunContext(
+            message="check form",
+            active_tab="watch",
+            language="en",
+            detected_dialect="en",
+            screen_context={"batch_id": bid},
+            tenant_uid="tenant_a",
+            history=[],
+            action_results=[],
+        )
+        tool_map = {fn.__name__: fn for fn in build_request_tools(svc, ctx)}
+        fill_params = set(inspect.signature(tool_map["fill_add_plot_form"]).parameters.keys())
+        assert "lat" not in fill_params
+        assert "lon" not in fill_params
+
+        svc._adk_llm = _ScriptedAdkLlm(_state_router)
+        res = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "update the open plot form with 1A 2R 20P Dodangoda Kalutara",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {
+                    "batch_id": bid,
+                    "add_plot_open": True,
+                    "add_plot_way": "pin",
+                    "add_plot_form": {"owner_name": "Nimal Perera"},
+                },
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert "Live Add-Plot drawer state:" in captured_prompts[0]
+        assert "Nimal Perera" in captured_prompts[0]
+        fill_action = next(a for a in body["ui_actions"] if a["type"] == "FILL_ADD_PLOT_FORM")
+        assert fill_action["payload"]["open_drawer"] is True
+        assert fill_action["payload"]["fields"]["deed_arp"] == "1A 2R 20P"
+        assert fill_action["payload"]["fields"]["declared_area_ha"] == 0.66
+        assert fill_action["payload"]["fields"]["legality_tier"] == 1
+        assert fill_action["payload"]["low_confidence_fields"] == ["perches"]
+
+
+def test_issue67_strict_rdd_permit_validation_rejects_placeholders_and_preserves_tier() -> None:
+    import asyncio
+    import types as py_types
+
+    from app.domain.atlas_policy import sanitize_ui_actions
+
+    # 1. Policy sanitizer strips placeholder permit strings
+    sanitized = sanitize_ui_actions(
+        [
+            {
+                "type": "FILL_ADD_PLOT_FORM",
+                "payload": {
+                    "open_drawer": True,
+                    "fields": {
+                        "owner_name": "K. Perera",
+                        "permit_code": "Title deed",
+                        "permit_number": "Not provided",
+                        "lat": 6.58,
+                    },
+                },
+            }
+        ]
+    )
+    fields = sanitized[0]["payload"]["fields"]
+    assert "permit_code" not in fields
+    assert "permit_number" not in fields
+    assert "lat" not in fields
+    assert fields["owner_name"] == "K. Perera"
+
+    # 2. Multimodal gateway strips placeholder permit strings & appends quality note
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    fake_sync = py_types.SimpleNamespace(
+        models=py_types.SimpleNamespace(
+            generate_content=lambda **_kw: py_types.SimpleNamespace(
+                text=json.dumps(
+                    {
+                        "detected_language": "en",
+                        "files": [
+                            {
+                                "filename": "deed.jpg",
+                                "kind": "deed",
+                                "fields": {
+                                    "acres": {"value": 1, "confidence": 0.9},
+                                    "permit_number": {"value": "Title deed", "confidence": 0.9},
+                                },
+                            }
+                        ],
+                    }
+                )
+            )
+        )
+    )
+    settings = _make_settings()
+    gw = AIGateway(settings, repo, genai_client=fake_sync)
+    mm_res = asyncio.run(
+        gw.read_multimodal_attachments(
+            [{"index": 0, "filename": "deed.jpg", "content_type": "image/jpeg", "data_bytes": b"\xff\xd8\xff\xd9"}],
+            active_tab="watch",
+        )
+    )
+    assert mm_res.merged_fields["permit_number"].value is None
+    assert mm_res.legality_tier == 2
+    assert any("7-part" in note for note in mm_res.quality_notes)
+
+    # 3. add_plot rejects placeholder permit & blocks silent save when user says they already shared a permit
+    def _permit_router(
+        llm_req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        msg = _extract_user_prompt_text(llm_req).lower()
+        if "title deed" in msg:
+            if not tool_res:
+                return _fc_response(
+                    (
+                        "add_plot",
+                        {
+                            "owner": "K. Perera",
+                            "area_ha": 1.2,
+                            "tier": 2,
+                            "permit": "Title deed",
+                        },
+                    )
+                )
+            assert tool_res[0][1]["blocked"] is True
+            assert tool_res[0][1]["reason"] == "invalid_permit_code"
+            return _text_response("Permit code rejected. Please share a valid 7-part RDD permit code.")
+        if not tool_res:
+            return _fc_response(
+                (
+                    "add_plot",
+                    {
+                        "owner": "K. Perera",
+                        "area_ha": 1.2,
+                        "tier": 2,
+                    },
+                )
+            )
+        assert tool_res[0][1]["blocked"] is True
+        assert tool_res[0][1]["reason"] == "missing_permit_code"
+        return _text_response(
+            "Please re-attach the RDD permit photo or type the 7-part code so we keep Tier 1 accurate."
+        )
+
+    app = _build_test_app(repo=repo, ai_gateway=gw, settings=settings)
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_permit_router)
+
+        r_bad = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "add plot with permit Title deed",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid, "geometry": KALUTARA_POINT},
+            },
+        )
+        assert r_bad.status_code == 200
+        assert r_bad.json()["confirmation_card"] is None
+
+        r_claimed = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "I already shared the permit earlier, save it now",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid, "geometry": KALUTARA_POINT},
+            },
+        )
+        assert r_claimed.status_code == 200
+        assert r_claimed.json()["confirmation_card"] is None
+        assert "7-part" in r_claimed.json()["reply_text"]
+
+
+def test_issue67_pre_save_gps_vs_deed_district_mismatch_blocks_confirmation_card() -> None:
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    dual_gis = _make_dual_district_gis_index()
+    gampaha_point = {"type": "Point", "coordinates": [79.98, 6.96]}
+
+    def _mismatch_router(
+        llm_req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        prompt = _extract_user_prompt_text(llm_req).lower()
+        if "center on deed village" in prompt:
+            if not tool_res:
+                return _fc_response(("center_map_on_village", {"village_name": "Dodangoda", "district": "Kalutara"}))
+            return _text_response("Centered the map on Dodangoda, Kalutara without placing a plot pin.")
+        if not tool_res:
+            return _fc_response(
+                (
+                    "add_plot",
+                    {
+                        "owner": "K. Perera",
+                        "area_ha": 1.2,
+                        "tier": 1,
+                        "permit": "2022/1/RP/04/S/KL/0042",
+                        "district": "Kalutara",
+                        "gn_division": "Dodangoda",
+                    },
+                )
+            )
+        if tool_res[0][1].get("blocked"):
+            return _text_response(tool_res[0][1]["message"])
+        return _text_response("GPS matches Kalutara. Please confirm adding this plot.")
+
+    app = _build_test_app(repo=repo, gis_index=dual_gis, settings=_make_settings())
+    with TestClient(app) as client:
+        app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_mismatch_router)
+
+        # 1. Conflicting GPS (Gampaha) vs deed (Dodangoda, Kalutara) -> blocks confirmation card
+        r_mismatch = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "save this plot",
+                "active_tab": "watch",
+                "screen_context_json": {
+                    "batch_id": bid,
+                    "add_plot_open": True,
+                    "geometry": gampaha_point,
+                    "add_plot_form": {
+                        "owner_name": "K. Perera",
+                        "district": "Kalutara",
+                        "gn_division": "Dodangoda",
+                    },
+                },
+            },
+        )
+        assert r_mismatch.status_code == 200
+        bm = r_mismatch.json()
+        assert bm["confirmation_card"] is None
+        assert "Kalutara" in bm["reply_text"]
+        assert "Gampaha" in bm["reply_text"]
+        assert any(
+            a["type"] == "FILL_ADD_PLOT_FORM" and a["payload"].get("location_mismatch_warning")
+            for a in bm["ui_actions"]
+        )
+
+        # 2. Village centering moves map without inventing GPS
+        r_center = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "center on deed village",
+                "active_tab": "watch",
+                "screen_context_json": {"batch_id": bid},
+            },
+        )
+        assert r_center.status_code == 200
+        center_act = next(a for a in r_center.json()["ui_actions"] if a["type"] == "CENTER_MAP")
+        assert center_act["payload"]["gn_division"] == "Dodangoda"
+        assert center_act["payload"]["is_exact_plot_gps"] is False
+
+        # 3. Matching GPS (Kalutara) queues confirmation card cleanly
+        r_ok = client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "save this plot",
+                "active_tab": "watch",
+                "screen_context_json": {
+                    "batch_id": bid,
+                    "add_plot_open": True,
+                    "geometry": KALUTARA_POINT,
+                    "add_plot_form": {
+                        "owner_name": "K. Perera",
+                        "district": "Kalutara",
+                        "gn_division": "Dodangoda",
+                    },
+                },
+            },
+        )
+        assert r_ok.status_code == 200
+        bok = r_ok.json()
+        assert bok["confirmation_card"] is not None
+        assert bok["confirmation_card"]["action_type"] == "add_plot"
+
+
+def test_issue67_watch_capture_current_location_never_falls_back_to_welcome() -> None:
+    repo = InMemoryFirestoreRepository()
+    bid = _seed_watch_workspace(repo)
+    dual_gis = _make_dual_district_gis_index()
+
+    # 1. Deterministic fallback mode: "capture current location" queues CAPTURE_GPS, never welcome message
+    det_settings = _make_settings(atlas_mode="legacy")
+    det_app = _build_test_app(repo=repo, gis_index=dual_gis, settings=det_settings)
+    with TestClient(det_app) as det_client:
+        r_det = det_client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "capture current location",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {
+                    "batch_id": bid,
+                    "add_plot_open": True,
+                    "add_plot_form": {"district": "Kalutara", "gn_division": "Dodangoda"},
+                },
+            },
+        )
+        assert r_det.status_code == 200
+        b_det = r_det.json()
+        assert any(a["type"] == "CAPTURE_GPS" for a in b_det["pending_client_actions"])
+        assert "is ready to help with Supply & Forest Watch" not in b_det["reply_text"]
+        assert "GPS" in b_det["reply_text"]
+
+        # Continuation action_results returning Gampaha GPS reports mismatch clearly
+        act_id = b_det["pending_client_actions"][0]["action_id"]
+        r_rt = det_client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": None,
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {
+                    "batch_id": bid,
+                    "add_plot_open": True,
+                    "add_plot_form": {"district": "Kalutara", "gn_division": "Dodangoda"},
+                },
+                "action_results": [
+                    {
+                        "action_id": act_id,
+                        "type": "CAPTURE_GPS",
+                        "ok": True,
+                        "data": {"lat": 6.96, "lon": 79.98, "accuracy_m": 15},
+                    }
+                ],
+            },
+        )
+        assert r_rt.status_code == 200
+        b_rt = r_rt.json()
+        assert "Kalutara" in b_rt["reply_text"]
+        assert "Gampaha" in b_rt["reply_text"]
+        assert "is ready to help with Supply & Forest Watch" not in b_rt["reply_text"]
+        assert any(
+            a["type"] == "FILL_ADD_PLOT_FORM" and a["payload"].get("location_mismatch_warning")
+            for a in b_rt["ui_actions"]
+        )
+
+    # 2. Agent mode: "capture current location" invokes use_device_location -> CAPTURE_GPS
+    def _gps_router(
+        _req: LlmRequest,
+        tool_res: list[tuple[str, dict[str, Any]]],
+        _call_idx: int,
+    ) -> LlmResponse:
+        if not tool_res:
+            return _fc_response(("use_device_location", {"accuracy_needed_m": 20}))
+        return _text_response("Capturing your device GPS location now.")
+
+    agent_app = _build_test_app(repo=repo, gis_index=dual_gis, settings=_make_settings())
+    with TestClient(agent_app) as agent_client:
+        agent_app.state.atlas_agent._adk_llm = _ScriptedAdkLlm(_gps_router)
+        r_ag = agent_client.post(
+            "/api/v1/atlas/assist",
+            headers={"Authorization": "Bearer test-uid:tenant_a"},
+            json={
+                "message": "capture current location",
+                "active_tab": "watch",
+                "language": "en",
+                "screen_context_json": {"batch_id": bid},
+            },
+        )
+        assert r_ag.status_code == 200
+        b_ag = r_ag.json()
+        assert "use_device_location" in b_ag["tools_called"]
+        assert any(a["type"] == "CAPTURE_GPS" for a in b_ag["pending_client_actions"])
