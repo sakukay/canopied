@@ -56,6 +56,7 @@
 - Kept the pre-existing `handleUseGps()` unavailable-geolocation branch in `frontend/src/components/watch/AddPlotPanel.tsx` untouched to keep the diff scoped to Issue #67.
 - Used non-named capturing groups in `frontend/src/lib/watchAddPlot.ts` to match the repository's TypeScript target without widening `tsconfig`.
 - Deduplicated simultaneous `PROPOSE_PIN` and `FILL_ADD_PLOT_FORM.proposed_pin` actions on the frontend with `pinAppliedInBatch`.
+- Decoupled `RamOnlyMultiPartParser.on_headers_finished` in `backend/app/api/ram_multipart.py` from Starlette's private `_charset` and `_user_safe_decode` using UTF-8 with `latin-1` fallback for compatibility with Starlette `1.11.2+` (keeping the `CVE-2026-155725` security fix instead of pinning an older version).
 
 ## 5. Proposed Spec / FRD Changes
 - None required (`AGENTS.md`, `docs/FRD.md`, and `docs/product-decisions.md` were not modified).

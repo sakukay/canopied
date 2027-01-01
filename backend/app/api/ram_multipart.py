@@ -19,6 +19,14 @@ def normalize_mime(raw: str | None) -> str:
     return (raw or "").split(";")[0].strip().lower()
 
 
+def _decode_multipart_value(src: bytes | bytearray) -> str:
+    """Decode multipart header names/filenames safely as UTF-8 with latin-1 fallback."""
+    try:
+        return src.decode("utf-8")
+    except UnicodeDecodeError:
+        return src.decode("latin-1")
+
+
 class RamBytesIO(io.BytesIO):
     """In-memory buffer flagged so Starlette UploadFile never rolls or uses disk."""
 
@@ -54,12 +62,12 @@ class RamOnlyMultiPartParser(MultiPartParser):
         )
 
     def on_headers_finished(self) -> None:
-        from starlette.formparsers import _user_safe_decode, parse_options_header
+        from starlette.formparsers import parse_options_header
 
         disposition, options = parse_options_header(self._current_part.content_disposition)
         _ = disposition
         try:
-            self._current_part.field_name = _user_safe_decode(options[b"name"], self._charset)
+            self._current_part.field_name = _decode_multipart_value(options[b"name"])
         except KeyError as exc:
             raise MultiPartException('The Content-Disposition header field "name" must be provided.') from exc
         if b"filename" in options:
@@ -67,7 +75,7 @@ class RamOnlyMultiPartParser(MultiPartParser):
             if self._current_files > self.max_files:
                 raise MultiPartException(f"Too many files. Maximum number of files is {self.max_files}.")
             self._current_file_bytes = 0
-            filename = _user_safe_decode(options[b"filename"], self._charset)
+            filename = _decode_multipart_value(options[b"filename"])
             ram_buf = RamBytesIO()
             ram_buf._max_size = self._max_file_bytes + 1  # type: ignore[attr-defined]
             self.ram_buffers.append(ram_buf)
