@@ -46,6 +46,8 @@ export interface GnCentroid {
   center_lon: number;
 }
 
+export type CrossCheckStatus = "matched" | "discrepancy" | "fallback_used";
+
 export interface DocumentIntakeResult {
   fields: Record<string, ExtractedField>;
   low_confidence_fields: string[];
@@ -59,6 +61,9 @@ export interface DocumentIntakeResult {
   degraded_reason: string | null;
   model_used: string | null;
   latency_ms: number;
+  cross_check_status?: CrossCheckStatus | null;
+  cross_check_mismatches?: string[];
+  cross_check_note?: string | null;
 }
 
 export interface PlotAuditRequest {

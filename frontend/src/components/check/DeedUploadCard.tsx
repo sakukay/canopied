@@ -264,7 +264,7 @@ export default function DeedUploadCard({
         </div>
       ) : null}
 
-      {intakeResult && !isReading && (intakeResult.degraded || maskedNic || maskedPhone || showLowConfidenceList) ? (
+      {intakeResult && !isReading && (intakeResult.degraded || maskedNic || maskedPhone || showLowConfidenceList || Boolean(intakeResult.cross_check_status)) ? (
         <div
           className={`grid gap-1.5 rounded-[12px] p-3 text-xs ${
             intakeResult.degraded
@@ -300,6 +300,27 @@ export default function DeedUploadCard({
               {intakeResult.low_confidence_fields
                 .map((key) => fieldLabels[key] || key)
                 .join(", ")}
+            </div>
+          ) : null}
+
+          {intakeResult.cross_check_status === "matched" ? (
+            <div className="flex items-center gap-1.5 text-[var(--pass)]">
+              <ShieldCheck size={14} weight="light" className="shrink-0" aria-hidden="true" />
+              <span>{m.check.crossCheckMatched}</span>
+            </div>
+          ) : null}
+
+          {intakeResult.cross_check_status === "discrepancy" ? (
+            <div className="flex items-start gap-1.5 font-medium text-[var(--review)]">
+              <WarningCircle size={14} weight="fill" className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{m.check.crossCheckDiscrepancy}</span>
+            </div>
+          ) : null}
+
+          {intakeResult.cross_check_status === "fallback_used" ? (
+            <div className="flex items-start gap-1.5 text-[var(--ink-2)]">
+              <WarningCircle size={14} weight="fill" className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>{m.check.crossCheckFallback}</span>
             </div>
           ) : null}
         </div>

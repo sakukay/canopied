@@ -33,6 +33,7 @@ import {
   parseUploadedMapFile,
   searchOfflineVillages,
 } from "@/lib/geo";
+import { getMessages } from "@/lib/i18n";
 import type { SinglePlotRelayInput } from "@/lib/batchUpload";
 import {
   isValidRddPermitCode,
@@ -81,6 +82,7 @@ export default function AddPlotPanel({
   onSave,
 }: AddPlotPanelProps) {
   const { showToast } = useToast();
+  const checkMessages = getMessages("en").check;
   const [villageResults, setVillageResults] = useState<GnCentroid[]>([]);
   const [villageOpen, setVillageOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -332,6 +334,45 @@ export default function AddPlotPanel({
           <div className="filled-badge" role="status">
             <Sparkle size={16} weight="fill" className="shrink-0 text-[var(--forest-3)]" aria-hidden="true" />
             <span>{draft.filledBadgeText}</span>
+          </div>
+        ) : null}
+
+        {draft.crossCheckStatus === "matched" ? (
+          <div className="flex items-center gap-1.5 rounded-[10px] bg-[var(--pass-bg)] px-2.5 py-1.5 text-xs text-[var(--pass)]" role="status">
+            <ShieldCheck size={14} weight="light" className="shrink-0" aria-hidden="true" />
+            <span>{checkMessages.crossCheckMatched}</span>
+          </div>
+        ) : null}
+
+        {draft.crossCheckStatus === "discrepancy" ? (
+          <div className="flex items-start gap-1.5 rounded-[10px] bg-[var(--review-bg)] px-2.5 py-1.5 text-xs font-medium text-[var(--review)]" role="status">
+            <WarningCircle size={14} weight="fill" className="mt-0.5 shrink-0" aria-hidden="true" />
+            <span>
+              {checkMessages.crossCheckDiscrepancy}
+              {draft.crossCheckMismatches.length > 0
+                ? ` (${draft.crossCheckMismatches
+                    .map((key) => {
+                      const labels: Record<string, string> = {
+                        acres: checkMessages.acresLabel,
+                        roods: checkMessages.roodsLabel,
+                        perches: checkMessages.perchesLabel,
+                        district: checkMessages.districtLabel,
+                        gn_division: checkMessages.gnLabel,
+                        permit_number: checkMessages.permitLabel,
+                        replanting_year: checkMessages.replantingYearLabel,
+                      };
+                      return labels[key] || key;
+                    })
+                    .join(", ")})`
+                : ""}
+            </span>
+          </div>
+        ) : null}
+
+        {draft.crossCheckStatus === "fallback_used" ? (
+          <div className="flex items-start gap-1.5 rounded-[10px] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-[var(--ink-2)]" role="status">
+            <WarningCircle size={14} weight="fill" className="mt-0.5 shrink-0" aria-hidden="true" />
+            <span>{checkMessages.crossCheckFallback}</span>
           </div>
         ) : null}
 

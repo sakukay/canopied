@@ -841,7 +841,7 @@ def build_request_tools(
             intake_mode = "single_plot"
         else:
             intake_mode = "other"
-        return {
+        summary_out: dict[str, Any] = {
             "file_count": len(res.files),
             "files": [f.model_dump(mode="json") for f in res.files],
             "merged_fields": merged_non_null,
@@ -860,6 +860,12 @@ def build_request_tools(
             "quality_notes": list(res.quality_notes),
             "degraded": res.degraded,
         }
+        if getattr(res, "cross_check_status", None) is not None:
+            summary_out["cross_check_status"] = res.cross_check_status
+            summary_out["cross_check_mismatches"] = list(
+                getattr(res, "cross_check_mismatches", ()) or ()
+            )
+        return summary_out
 
     async def read_attachments() -> dict[str, Any]:
         """Classify and read up to 6 attached photos/PDFs in RAM, mask PII, and extract EXIF GPS if present."""
@@ -915,6 +921,9 @@ def build_request_tools(
             degraded_reason=res.degraded_reason,
             model_used=res.model_used,
             latency_ms=res.latency_ms,
+            cross_check_status=res.cross_check_status,
+            cross_check_mismatches=res.cross_check_mismatches,
+            cross_check_note=res.cross_check_note,
         )
 
         if res.proposed_pin and run_ctx.active_tab in ("check", "watch"):
@@ -1776,6 +1785,11 @@ def _build_watch_tools(
             "low_confidence_fields": low_conf_mapped,
             "badge_text": badge_text,
         }
+        if run_ctx.intake is not None and run_ctx.intake.cross_check_status is not None:
+            payload["cross_check_status"] = run_ctx.intake.cross_check_status
+            payload["cross_check_mismatches"] = list(run_ctx.intake.cross_check_mismatches)
+            if run_ctx.intake.cross_check_note:
+                payload["cross_check_note"] = run_ctx.intake.cross_check_note
         if run_ctx.proposed_pin is not None:
             payload["proposed_pin"] = run_ctx.proposed_pin.model_dump(mode="json")
         else:

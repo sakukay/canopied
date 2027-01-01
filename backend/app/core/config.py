@@ -56,6 +56,12 @@ class Settings(BaseSettings):
     gemini_timeout_seconds: float = 20.0
     max_upload_bytes: int = 5 * 1024 * 1024
 
+    # Optional detached external document cross-verifier / fallback (strictly from .env)
+    external_ai_gateway_url: str = ""
+    external_ai_gateway_key: SecretStr | None = None
+    secondary_verifier_model: str = ""
+    external_ai_timeout_seconds: float = 8.0
+
     # Satellite provider
     satellite_provider: str = "gee"
     gee_project_id: str | None = None
