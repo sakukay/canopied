@@ -123,3 +123,40 @@ test("Issue #67: ForestWatchClient, AddPlotPanel, api.ts, and humanLabels.ts wir
   assert.ok(addPanel.includes("isValidRddPermitCode"));
   assert.ok(addPanel.includes("locationMismatchWarning"));
 });
+
+test("Issue #70: cross-check status propagates and i18n dictionaries stay clean across en/si/ta", () => {
+  const mod = transpileTsModule(path.join(FRONTEND_DIR, "src", "lib", "watchAddPlot.ts"));
+  const matched = mod.applyFillAddPlotAction(mod.EMPTY_ADD_PLOT_DRAFT, {
+    cross_check_status: "matched",
+    fields: { owner_name: "K. Silva" },
+  });
+  assert.equal(matched.crossCheckStatus, "matched");
+
+  const discrepancy = mod.applyFillAddPlotAction(matched, {
+    cross_check_status: "discrepancy",
+    cross_check_mismatches: ["replanting_year", "permit_number"],
+    fields: { owner_name: "K. Silva" },
+  });
+  assert.equal(discrepancy.crossCheckStatus, "discrepancy");
+  assert.deepEqual(discrepancy.crossCheckMismatches, ["replanting_year", "permit_number"]);
+
+  const cleared = mod.applyFillAddPlotAction(discrepancy, {
+    cross_check_status: null,
+  });
+  assert.equal(cleared.crossCheckStatus, null);
+  assert.deepEqual(cleared.crossCheckMismatches, []);
+
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u;
+  const longDashRe = /[\u2013\u2014]/;
+  for (const lang of ["en", "si", "ta"]) {
+    const dictPath = path.join(FRONTEND_DIR, "messages", `${lang}.json`);
+    const dict = JSON.parse(fs.readFileSync(dictPath, "utf8"));
+    for (const key of ["crossCheckMatched", "crossCheckDiscrepancy", "crossCheckFallback"]) {
+      const val = dict.check?.[key];
+      assert.equal(typeof val, "string", `${lang}.json missing check.${key}`);
+      assert.ok(val.trim().length > 0, `${lang}.json check.${key} is empty`);
+      assert.ok(!emojiRe.test(val), `${lang}.json check.${key} contains emoji`);
+      assert.ok(!longDashRe.test(val), `${lang}.json check.${key} contains long dash`);
+    }
+  }
+});

@@ -1,4 +1,4 @@
-import type { GeoJsonGeometry } from "./api";
+import type { CrossCheckStatus, GeoJsonGeometry } from "./api";
 
 export const RDD_PERMIT_REGEX = /^(\d{4})\/(\d+)\/(NP|RP)\/(\d+)\/(S|E)\/([A-Z]{2})\/(\d+)$/;
 
@@ -48,6 +48,8 @@ export interface AddPlotDraftState {
   lowConfidenceFields: string[];
   filledBadgeText: string | null;
   locationMismatchWarning: string | null;
+  crossCheckStatus: CrossCheckStatus | null;
+  crossCheckMismatches: string[];
 }
 
 export const EMPTY_ADD_PLOT_DRAFT: AddPlotDraftState = {
@@ -68,6 +70,8 @@ export const EMPTY_ADD_PLOT_DRAFT: AddPlotDraftState = {
   lowConfidenceFields: [],
   filledBadgeText: null,
   locationMismatchWarning: null,
+  crossCheckStatus: null,
+  crossCheckMismatches: [],
 };
 
 export function hasAnyAddPlotDraftFields(draft: AddPlotDraftState): boolean {
@@ -225,6 +229,21 @@ export function applyFillAddPlotAction(
       typeof payload.location_mismatch_warning === "string" && payload.location_mismatch_warning.trim()
         ? payload.location_mismatch_warning.trim()
         : null;
+  }
+
+  if ("cross_check_status" in payload) {
+    const rawCc = payload.cross_check_status;
+    if (rawCc === "matched" || rawCc === "discrepancy" || rawCc === "fallback_used") {
+      next.crossCheckStatus = rawCc;
+      next.crossCheckMismatches = Array.isArray(payload.cross_check_mismatches)
+        ? payload.cross_check_mismatches
+            .map((k) => String(k || "").trim())
+            .filter(Boolean)
+        : [];
+    } else if (rawCc === null) {
+      next.crossCheckStatus = null;
+      next.crossCheckMismatches = [];
+    }
   }
 
   return next;
