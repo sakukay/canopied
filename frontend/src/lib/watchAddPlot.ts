@@ -1,6 +1,16 @@
-import type { CrossCheckStatus, GeoJsonGeometry } from "./api";
+import type { CrossCheckStatus, DocumentIntakeResult, GeoJsonGeometry } from "./api";
+import {
+  convertArpToHa,
+  formatArpCompact,
+  hasDeedDetailsInIntake,
+  hasNonEmptyFieldValue,
+  isValidRddPermitCode,
+  normalizeRddPermitCode,
+  parseNonNegativeNumber,
+  RDD_PERMIT_REGEX,
+} from "./intakeMerge";
 
-export const RDD_PERMIT_REGEX = /^(\d{4})\/(\d+)\/(NP|RP)\/(\d+)\/(S|E)\/([A-Z]{2})\/(\d+)$/;
+export { isValidRddPermitCode, normalizeRddPermitCode, RDD_PERMIT_REGEX };
 
 const FORBIDDEN_ADD_PLOT_KEYS = new Set([
   "geometry",
@@ -19,15 +29,15 @@ const FORBIDDEN_ADD_PLOT_KEYS = new Set([
   "dossier_sha256",
 ]);
 
-export function normalizeRddPermitCode(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const cleaned = raw.trim().toUpperCase();
-  if (!cleaned) return null;
-  return RDD_PERMIT_REGEX.test(cleaned) ? cleaned : null;
-}
-
-export function isValidRddPermitCode(raw: string | null | undefined): boolean {
-  return normalizeRddPermitCode(raw) !== null;
+export function parseValidReplantingYear(raw: unknown): number | null {
+  if (typeof raw === "boolean" || raw === null || raw === undefined || raw === "") {
+    return null;
+  }
+  const num = typeof raw === "number" ? raw : Number.parseInt(String(raw).trim(), 10);
+  if (!Number.isFinite(num)) return null;
+  const year = Math.round(num);
+  if (year < 1950 || year > 2100) return null;
+  return year;
 }
 
 export interface AddPlotDraftState {
@@ -36,6 +46,7 @@ export interface AddPlotDraftState {
   plotRef: string;
   legalityTier: "" | "1" | "2" | "3";
   permitCode: string;
+  replantingYear: string;
   district: string;
   gnDivision: string;
   allocatedKg: string;
@@ -58,6 +69,7 @@ export const EMPTY_ADD_PLOT_DRAFT: AddPlotDraftState = {
   plotRef: "",
   legalityTier: "",
   permitCode: "",
+  replantingYear: "",
   district: "",
   gnDivision: "",
   allocatedKg: "",
@@ -81,6 +93,7 @@ export function hasAnyAddPlotDraftFields(draft: AddPlotDraftState): boolean {
       draft.plotRef.trim() ||
       draft.legalityTier ||
       draft.permitCode.trim() ||
+      draft.replantingYear.trim() ||
       draft.district.trim() ||
       draft.gnDivision.trim() ||
       draft.deedArp.trim() ||
@@ -104,6 +117,272 @@ function asNonNegativeString(value: unknown): string | null {
   const num = Number(value);
   if (!Number.isFinite(num) || num < 0) return null;
   return Number.isInteger(num) ? String(num) : String(num);
+}
+
+const CROSS_CHECK_PRIORITY: Record<CrossCheckStatus, number> = {
+  matched: 1,
+  fallback_used: 2,
+  discrepancy: 3,
+};
+
+function mergeCrossCheckStatus(
+  prev: CrossCheckStatus | null,
+  incoming: CrossCheckStatus | null | undefined,
+): CrossCheckStatus | null {
+  if (!prev && !incoming) return null;
+  if (!prev) return incoming ?? null;
+  if (!incoming) return prev;
+  return CROSS_CHECK_PRIORITY[incoming] >= CROSS_CHECK_PRIORITY[prev] ? incoming : prev;
+}
+
+export function applyArpInputsToAddPlotDraft(
+  prev: AddPlotDraftState,
+  patch: Partial<{ acres: string; roods: string; perches: string }>,
+): AddPlotDraftState {
+  const nextAcres = patch.acres !== undefined ? patch.acres : prev.acres;
+  const nextRoods = patch.roods !== undefined ? patch.roods : prev.roods;
+  const nextPerches = patch.perches !== undefined ? patch.perches : prev.perches;
+
+  const a = parseNonNegativeNumber(nextAcres);
+  const r = parseNonNegativeNumber(nextRoods);
+  const p = parseNonNegativeNumber(nextPerches);
+  const ha = convertArpToHa(a, r, p);
+
+  const arpReviewKeys = new Set(["declared_area_ha", "acres", "roods", "perches"]);
+  const nextLow =
+    ha !== null
+      ? prev.lowConfidenceFields.filter((k) => !arpReviewKeys.has(k))
+      : prev.lowConfidenceFields;
+
+  return {
+    ...prev,
+    acres: nextAcres,
+    roods: nextRoods,
+    perches: nextPerches,
+    deedArp: ha !== null ? formatArpCompact(a, r, p) : "",
+    haInput: ha !== null ? ha.toFixed(2) : prev.haInput,
+    lowConfidenceFields: nextLow,
+  };
+}
+
+export function applyDocumentIntakeToAddPlotDraft(
+  prev: AddPlotDraftState,
+  intake: DocumentIntakeResult,
+): AddPlotDraftState {
+  const next: AddPlotDraftState = {
+    ...prev,
+    filledFields: [...prev.filledFields],
+    lowConfidenceFields: [...prev.lowConfidenceFields],
+    crossCheckMismatches: [...prev.crossCheckMismatches],
+  };
+  const filledSet = new Set(prev.filledFields);
+  const fields = intake.fields || {};
+
+  const shouldApply = (
+    key: string,
+    currentVal: string,
+    incomingNeedsReview: boolean,
+  ): boolean => {
+    if (!currentVal.trim()) return true;
+    if (!filledSet.has(key)) return false;
+    return prev.lowConfidenceFields.includes(key) && !incomingNeedsReview;
+  };
+
+  let locationUpdated = false;
+
+  if (fields.owner_name && hasNonEmptyFieldValue(fields.owner_name.value)) {
+    if (shouldApply("owner_name", next.ownerName, Boolean(fields.owner_name.needs_review))) {
+      next.ownerName = String(fields.owner_name.value).trim();
+      filledSet.add("owner_name");
+    }
+  }
+
+  let arpUpdated = false;
+  if (fields.acres && hasNonEmptyFieldValue(fields.acres.value)) {
+    const aStr = asNonNegativeString(fields.acres.value);
+    if (aStr !== null && shouldApply("acres", next.acres, Boolean(fields.acres.needs_review))) {
+      next.acres = aStr;
+      filledSet.add("acres");
+      arpUpdated = true;
+    }
+  }
+  if (fields.roods && hasNonEmptyFieldValue(fields.roods.value)) {
+    const rStr = asNonNegativeString(fields.roods.value);
+    if (rStr !== null && shouldApply("roods", next.roods, Boolean(fields.roods.needs_review))) {
+      next.roods = rStr;
+      filledSet.add("roods");
+      arpUpdated = true;
+    }
+  }
+  if (fields.perches && hasNonEmptyFieldValue(fields.perches.value)) {
+    const pStr = asNonNegativeString(fields.perches.value);
+    if (
+      pStr !== null &&
+      shouldApply("perches", next.perches, Boolean(fields.perches.needs_review))
+    ) {
+      next.perches = pStr;
+      filledSet.add("perches");
+      arpUpdated = true;
+    }
+  }
+
+  const mergedA = parseNonNegativeNumber(next.acres);
+  const mergedR = parseNonNegativeNumber(next.roods);
+  const mergedP = parseNonNegativeNumber(next.perches);
+  const computedHa = convertArpToHa(mergedA, mergedR, mergedP);
+  if (computedHa !== null && (arpUpdated || !next.haInput.trim())) {
+    next.deedArp = formatArpCompact(mergedA, mergedR, mergedP);
+    next.haInput = computedHa.toFixed(2);
+    filledSet.add("declared_area_ha");
+    filledSet.add("deed_arp");
+  } else {
+    if (
+      hasNonEmptyFieldValue(intake.deed_arp_formatted) &&
+      !next.deedArp.trim()
+    ) {
+      next.deedArp = String(intake.deed_arp_formatted).trim();
+      filledSet.add("deed_arp");
+    }
+    if (
+      typeof intake.deed_area_ha === "number" &&
+      intake.deed_area_ha > 0 &&
+      !next.haInput.trim()
+    ) {
+      next.haInput = intake.deed_area_ha.toFixed(2);
+      filledSet.add("declared_area_ha");
+    }
+  }
+
+  if (fields.district && hasNonEmptyFieldValue(fields.district.value)) {
+    if (shouldApply("district", next.district, Boolean(fields.district.needs_review))) {
+      next.district = String(fields.district.value).trim();
+      filledSet.add("district");
+      locationUpdated = true;
+    }
+  }
+
+  if (fields.gn_division && hasNonEmptyFieldValue(fields.gn_division.value)) {
+    if (shouldApply("gn_division", next.gnDivision, Boolean(fields.gn_division.needs_review))) {
+      next.gnDivision = String(fields.gn_division.value).trim();
+      filledSet.add("gn_division");
+      locationUpdated = true;
+    }
+  }
+
+  if (locationUpdated) {
+    const parts = [next.gnDivision, next.district].filter((s) => s.trim().length > 0);
+    if (parts.length > 0) {
+      next.villageQuery = parts.join(", ");
+    }
+  }
+
+  if (fields.permit_number && hasNonEmptyFieldValue(fields.permit_number.value)) {
+    const normalized = normalizeRddPermitCode(String(fields.permit_number.value));
+    if (
+      normalized &&
+      (!isValidRddPermitCode(next.permitCode) ||
+        shouldApply("permit_code", next.permitCode, Boolean(fields.permit_number.needs_review)))
+    ) {
+      next.permitCode = normalized;
+      filledSet.add("permit_code");
+    }
+  }
+
+  if (fields.replanting_year && hasNonEmptyFieldValue(fields.replanting_year.value)) {
+    const year = parseValidReplantingYear(fields.replanting_year.value);
+    if (
+      year !== null &&
+      shouldApply(
+        "replanting_year",
+        next.replantingYear,
+        Boolean(fields.replanting_year.needs_review),
+      )
+    ) {
+      next.replantingYear = String(year);
+      filledSet.add("replanting_year");
+    }
+  }
+
+  next.filledFields = Array.from(filledSet);
+
+  const mergedStatus = mergeCrossCheckStatus(prev.crossCheckStatus, intake.cross_check_status);
+  next.crossCheckStatus = mergedStatus;
+
+  const discrepancySet = new Set<string>();
+  if (prev.crossCheckStatus === "discrepancy") {
+    for (const k of prev.crossCheckMismatches) {
+      const norm = k === "permit_number" ? "permit_code" : k.trim();
+      if (norm) discrepancySet.add(norm);
+    }
+  }
+  if (intake.cross_check_status === "discrepancy") {
+    for (const k of intake.cross_check_mismatches || []) {
+      const norm = k === "permit_number" ? "permit_code" : k.trim();
+      if (norm) discrepancySet.add(norm);
+    }
+  }
+  next.crossCheckMismatches = Array.from(discrepancySet);
+
+  if (!intake.degraded) {
+    const normalizeLowKey = (raw: string) => {
+      const k = raw.trim();
+      return k === "permit_number" ? "permit_code" : k;
+    };
+    const incomingLow = new Set(
+      (intake.low_confidence_fields || []).map(normalizeLowKey).filter(Boolean),
+    );
+    const lowSet = new Set(prev.lowConfidenceFields.map(normalizeLowKey).filter(Boolean));
+    for (const [rawKey, field] of Object.entries(fields)) {
+      const normKey = normalizeLowKey(rawKey);
+      if (
+        field &&
+        hasNonEmptyFieldValue(field.value) &&
+        !field.needs_review &&
+        !incomingLow.has(normKey) &&
+        !discrepancySet.has(normKey)
+      ) {
+        if (
+          normKey === "permit_code" &&
+          !isValidRddPermitCode(String(field.value))
+        ) {
+          continue;
+        }
+        lowSet.delete(normKey);
+      }
+    }
+    for (const key of incomingLow) {
+      lowSet.add(key);
+    }
+    for (const key of discrepancySet) {
+      lowSet.add(key);
+    }
+    next.lowConfidenceFields = Array.from(lowSet);
+  }
+
+  const hasValidPermit = isValidRddPermitCode(next.permitCode);
+  const hasDeed = Boolean(
+    next.deedArp.trim() ||
+      parseNonNegativeNumber(next.acres) > 0 ||
+      parseNonNegativeNumber(next.roods) > 0 ||
+      parseNonNegativeNumber(next.perches) > 0 ||
+      hasDeedDetailsInIntake(intake),
+  );
+  if (hasDeed && hasValidPermit) {
+    next.legalityTier = "1";
+    filledSet.add("legality_tier");
+  } else if (hasDeed || hasValidPermit) {
+    next.legalityTier = "2";
+    filledSet.add("legality_tier");
+  } else if (!prev.legalityTier && !intake.degraded) {
+    next.legalityTier = intake.legality_tier === 1 ? "2" : String(intake.legality_tier) as "2" | "3";
+  }
+  next.filledFields = Array.from(filledSet);
+
+  if (!intake.degraded) {
+    next.filledBadgeText = intake.badge_text?.trim() || "Filled from paper. Please check.";
+  }
+
+  return next;
 }
 
 export function applyFillAddPlotAction(
@@ -150,6 +429,13 @@ export function applyFillAddPlotAction(
       if (normalized) {
         next.permitCode = normalized;
         filledSet.add("permit_code");
+        updatedAny = true;
+      }
+    } else if (key === "replanting_year") {
+      const year = parseValidReplantingYear(value);
+      if (year !== null) {
+        next.replantingYear = String(year);
+        filledSet.add("replanting_year");
         updatedAny = true;
       }
     } else if (key === "declared_area_ha") {
@@ -264,6 +550,7 @@ export function buildWatchAddPlotScreenContext(params: {
   const { addPlotOpen, addPlotWay, draft, draftGeometry } = params;
   const parsedHa = Number.parseFloat(draft.haInput);
   const validPermit = normalizeRddPermitCode(draft.permitCode);
+  const validReplantingYear = parseValidReplantingYear(draft.replantingYear);
   const tierNum =
     draft.legalityTier === "1" || draft.legalityTier === "2" || draft.legalityTier === "3"
       ? Number.parseInt(draft.legalityTier, 10)
@@ -275,6 +562,7 @@ export function buildWatchAddPlotScreenContext(params: {
     plot_ref: draft.plotRef.trim() || null,
     legality_tier: tierNum,
     permit_code: validPermit,
+    replanting_year: validReplantingYear,
     district: draft.district.trim() || null,
     gn_division: draft.gnDivision.trim() || null,
     acres: draft.acres ? Number(draft.acres) : null,

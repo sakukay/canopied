@@ -71,6 +71,8 @@
   .snap .si{width:48px;height:48px;border-radius:14px;flex:none;flex-shrink:0;margin-top:2px;display:grid;place-items:center;background:#fff;font-size:24px;color:var(--forest-3)}
   .snap > svg:last-child{align-self:center;flex-shrink:0}
   .snap.read{border-style:solid;border-color:#A9D62A;background:var(--lime-soft)}
+  .snap.compact{padding:11px 12px;gap:10px;border-radius:14px}
+  .snap.compact .si{width:38px;height:38px;border-radius:11px;font-size:20px}
   .privacy{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;color:var(--muted)}
   .privacy .privacy-icon{font-size:17px;color:var(--pass);flex:none;margin-top:1px}
   .flabel{display:flex;justify-content:space-between;align-items:center;gap:8px}

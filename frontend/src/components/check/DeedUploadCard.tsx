@@ -6,6 +6,7 @@ import {
   CaretRight,
   CheckCircle,
   FolderOpen,
+  PlusCircle,
   ShieldCheck,
   WarningCircle,
 } from "@phosphor-icons/react";
@@ -23,6 +24,11 @@ import {
 } from "@/lib/api";
 import { getMessages, interpolate } from "@/lib/i18n";
 import { type CompressedPhotoResult, compressPhotoForOffline } from "@/lib/imageCompress";
+import {
+  hasNonEmptyFieldValue,
+  MAX_MULTI_PAPER_FILES,
+  mergeDocumentIntakeResults,
+} from "@/lib/intakeMerge";
 
 export interface DeedUploadHandle {
   openCamera: () => void;
@@ -37,6 +43,8 @@ interface DeedUploadCardProps {
   legalityTier: LegalityTier;
   isOffline: boolean;
   pendingOfflinePhoto: CompressedPhotoResult | null;
+  compact?: boolean;
+  hidePrivacyNote?: boolean;
   onOfflinePhotoReady: (compressed: CompressedPhotoResult | null) => void;
   onIntakeComplete: (result: DocumentIntakeResult) => void;
 }
@@ -47,16 +55,26 @@ export default function DeedUploadCard({
   legalityTier,
   isOffline,
   pendingOfflinePhoto,
+  compact = false,
+  hidePrivacyNote = false,
   onOfflinePhotoReady,
   onIntakeComplete,
 }: DeedUploadCardProps) {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const snapBtnRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const accumulatedResultRef = useRef<DocumentIntakeResult | null>(null);
+  const generationRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [isReading, setIsReading] = useState(false);
+  const [readingProgress, setReadingProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [papersReadCount, setPapersReadCount] = useState(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);
   const [intakeResult, setIntakeResult] = useState<DocumentIntakeResult | null>(null);
@@ -70,9 +88,16 @@ export default function DeedUploadCard({
     },
     processFile: (file: File) => {
       cardRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      void processSelectedFile(file);
+      void processSelectedFiles([file]);
     },
     reset: () => {
+      generationRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      accumulatedResultRef.current = null;
+      setIsReading(false);
+      setPapersReadCount(0);
+      setReadingProgress(null);
       setErrorMsg(null);
       setFileName(null);
       setIntakeResult(null);
@@ -89,61 +114,127 @@ export default function DeedUploadCard({
     gn_division: m.check.gnLabel,
     owner_name: m.check.ownerLabel,
     permit_number: m.check.permitLabel,
+    permit_code: m.check.permitLabel,
     replanting_year: m.check.replantingYearLabel,
     rdd_reference_id: m.check.rddRefLabel,
     owner_nic_masked: m.check.maskedNicLabel,
     phone_masked: m.check.maskedPhoneLabel,
   };
 
-  async function processSelectedFile(file: File) {
-    setFileName(file.name);
+  async function processSelectedFiles(rawFiles: File[]) {
+    if (rawFiles.length === 0) return;
+
     setErrorMsg(null);
-    setIntakeResult(null);
 
-    if (file.size <= 0) {
-      setErrorMsg(m.check.deedEmptyFile);
-      return;
-    }
-    if (file.size > MAX_UPLOAD_BYTES) {
-      setErrorMsg(m.check.deedTooLarge);
-      return;
-    }
-    const normalizedMime = (file.type || "").split(";")[0].trim().toLowerCase();
-    if (normalizedMime && !ALLOWED_DOCUMENT_MIMES.has(normalizedMime)) {
-      setErrorMsg(m.check.deedUnsupportedType);
+    if (rawFiles.length > MAX_MULTI_PAPER_FILES) {
+      setErrorMsg(m.check.deedTooManyFiles);
       return;
     }
 
-    let compressedPhoto: CompressedPhotoResult | null = null;
-    try {
-      compressedPhoto = await compressPhotoForOffline(file, file.name);
-      onOfflinePhotoReady(compressedPhoto);
-    } catch (compressErr) {
-      onOfflinePhotoReady(null);
-      if (isOffline) {
+    const validFiles: File[] = [];
+    let firstValidationError: string | null = null;
+    for (const file of rawFiles) {
+      if (file.size <= 0) {
+        if (!firstValidationError) firstValidationError = `${file.name}: ${m.check.deedEmptyFile}`;
+        continue;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        if (!firstValidationError) firstValidationError = `${file.name}: ${m.check.deedTooLarge}`;
+        continue;
+      }
+      const normalizedMime = (file.type || "").split(";")[0].trim().toLowerCase();
+      if (normalizedMime && !ALLOWED_DOCUMENT_MIMES.has(normalizedMime)) {
+        if (!firstValidationError) {
+          firstValidationError = `${file.name}: ${m.check.deedUnsupportedType}`;
+        }
+        continue;
+      }
+      validFiles.push(file);
+    }
+
+    if (firstValidationError) {
+      setErrorMsg(firstValidationError);
+    }
+    if (validFiles.length === 0) {
+      return;
+    }
+
+    setFileName(
+      validFiles.length === 1
+        ? validFiles[0].name
+        : `${validFiles[0].name} (+${validFiles.length - 1})`,
+    );
+
+    if (isOffline) {
+      const firstFile = validFiles[0];
+      if (validFiles.length > 1) {
+        setErrorMsg(
+          `Offline mode: saved ${firstFile.name} for sync. Reconnect to read the remaining ${validFiles.length - 1} file(s).`,
+        );
+      }
+      try {
+        const compressedPhoto = await compressPhotoForOffline(firstFile, firstFile.name);
+        onOfflinePhotoReady(compressedPhoto);
+      } catch (compressErr) {
+        onOfflinePhotoReady(null);
         setErrorMsg(
           compressErr instanceof Error ? compressErr.message : m.check.offlinePdfTooLarge,
         );
-        return;
       }
-    }
-
-    if (isOffline) {
       return;
     }
 
-    setIsReading(true);
+    const runGen = generationRef.current + 1;
+    generationRef.current = runGen;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const result = await intakeDocument(file, {
-        language,
-        legalityTierHint: legalityTier,
-      });
-      setIntakeResult(result);
-      if (!result.degraded) {
-        onOfflinePhotoReady(null);
+      const compressedPhoto = await compressPhotoForOffline(validFiles[0], validFiles[0].name);
+      if (generationRef.current !== runGen) return;
+      onOfflinePhotoReady(compressedPhoto);
+    } catch {
+      if (generationRef.current !== runGen) return;
+      onOfflinePhotoReady(null);
+    }
+
+    setIsReading(true);
+    setReadingProgress({ current: 1, total: validFiles.length });
+    let readSuccessDelta = 0;
+
+    try {
+      for (let i = 0; i < validFiles.length; i += 1) {
+        if (generationRef.current !== runGen) return;
+        const file = validFiles[i];
+        setReadingProgress({ current: i + 1, total: validFiles.length });
+        const hintTier = accumulatedResultRef.current?.legality_tier ?? legalityTier;
+        const result = await intakeDocument(file, {
+          language,
+          legalityTierHint: hintTier,
+          signal: controller.signal,
+        });
+        if (generationRef.current !== runGen) return;
+        const merged = mergeDocumentIntakeResults(accumulatedResultRef.current, result);
+        accumulatedResultRef.current = merged;
+        if (!result.degraded) {
+          readSuccessDelta += 1;
+          onOfflinePhotoReady(null);
+        }
+        setIntakeResult(merged);
+        onIntakeComplete(merged);
       }
-      onIntakeComplete(result);
+      if (generationRef.current === runGen && readSuccessDelta > 0) {
+        setPapersReadCount((prev) => prev + readSuccessDelta);
+      }
     } catch (err) {
+      if (generationRef.current !== runGen) return;
+      if (readSuccessDelta > 0) {
+        setPapersReadCount((prev) => prev + readSuccessDelta);
+      }
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       if (err instanceof ApiError) {
         setErrorMsg(err.detail);
       } else if (err instanceof Error) {
@@ -152,7 +243,11 @@ export default function DeedUploadCard({
         setErrorMsg(m.check.deedDegraded);
       }
     } finally {
-      setIsReading(false);
+      if (generationRef.current === runGen) {
+        abortRef.current = null;
+        setIsReading(false);
+        setReadingProgress(null);
+      }
     }
   }
 
@@ -160,14 +255,40 @@ export default function DeedUploadCard({
   const maskedPhone = intakeResult?.fields.phone_masked?.value;
   const foundCount = intakeResult
     ? Object.values(intakeResult.fields).filter(
-        (item) => item && item.value !== null && item.value !== "",
+        (item) => item && hasNonEmptyFieldValue(item.value),
       ).length
     : 0;
   const showLowConfidenceList =
     intakeResult !== null &&
     intakeResult.low_confidence_fields.length > 0 &&
     !(intakeResult.degraded && foundCount === 0);
-  const isReadState = isReading || Boolean(intakeResult && !intakeResult.degraded);
+  const hasReadPapers = papersReadCount > 0;
+  const showConfirmationCard =
+    intakeResult !== null &&
+    !isReading &&
+    (hasReadPapers ||
+      intakeResult.degraded ||
+      Boolean(maskedNic) ||
+      Boolean(maskedPhone) ||
+      showLowConfidenceList ||
+      Boolean(intakeResult.cross_check_status));
+
+  const buttonTitle = isReading
+    ? readingProgress && readingProgress.total > 1
+      ? interpolate(m.check.deedReadingProgress, {
+          current: readingProgress.current,
+          total: readingProgress.total,
+        })
+      : m.check.deedReading
+    : hasReadPapers
+      ? m.check.deedAddAnotherTitle
+      : m.check.deedTitle;
+
+  const buttonSubtitle = hasReadPapers
+    ? m.check.deedAddAnotherSubtitle
+    : fileName
+      ? `${m.check.deedSelected}: ${fileName}`
+      : m.check.deedSubtitle;
 
   return (
     <div ref={cardRef} className="grid gap-2.5">
@@ -175,16 +296,17 @@ export default function DeedUploadCard({
         ref={fileInputRef}
         type="file"
         accept="image/jpeg,image/png,image/webp,application/pdf"
+        multiple
         disabled={isReading}
         onChange={(event) => {
-          const file = event.target.files?.[0];
+          const files = Array.from(event.target.files ?? []);
           event.target.value = "";
-          if (file) {
-            void processSelectedFile(file);
+          if (files.length > 0) {
+            void processSelectedFiles(files);
           }
         }}
         className="sr-only"
-        aria-label={m.check.deedTitle}
+        aria-label={hasReadPapers ? m.check.deedAddAnotherTitle : m.check.deedTitle}
       />
 
       <button
@@ -194,22 +316,18 @@ export default function DeedUploadCard({
         aria-haspopup="menu"
         aria-expanded={menuOpen}
         onClick={() => setMenuOpen((prev) => !prev)}
-        className={`snap w-full text-left ${isReadState ? "read" : ""}`.trim()}
+        className={`snap w-full text-left ${compact ? "compact" : ""}`.trim()}
       >
         <span className="si" aria-hidden="true">
-          {intakeResult && !intakeResult.degraded && !isReading ? (
-            <CheckCircle size={24} weight="fill" />
+          {hasReadPapers && !isReading ? (
+            <PlusCircle size={compact ? 20 : 24} weight="light" />
           ) : (
-            <Camera size={24} weight="light" />
+            <Camera size={compact ? 20 : 24} weight="light" />
           )}
         </span>
-        <span className="flex-1">
-          <b className="block text-[14.5px] text-[var(--ink)]">
-            {isReading
-              ? m.check.deedReading
-              : intakeResult && !intakeResult.degraded
-                ? m.check.deedReadingSuccess
-                : m.check.deedTitle}
+        <span className="flex-1 min-w-0">
+          <b className={`block text-[var(--ink)] ${compact ? "text-[13.5px]" : "text-[14.5px]"}`}>
+            {buttonTitle}
           </b>
           {isReading ? (
             <span
@@ -217,13 +335,7 @@ export default function DeedUploadCard({
               aria-live="polite"
             />
           ) : (
-            <span className="small block">
-              {intakeResult && !intakeResult.degraded
-                ? interpolate(m.check.deedReadingFoundCount, { count: foundCount })
-                : fileName
-                  ? `${m.check.deedSelected}: ${fileName}`
-                  : m.check.deedSubtitle}
-            </span>
+            <span className="small block">{buttonSubtitle}</span>
           )}
         </span>
         <CaretRight
@@ -234,15 +346,17 @@ export default function DeedUploadCard({
         />
       </button>
 
-      <div className="privacy">
-        <ShieldCheck
-          size={17}
-          weight="light"
-          className="privacy-icon"
-          aria-hidden="true"
-        />
-        <span>{m.check.deedPrivacyNote}</span>
-      </div>
+      {!hidePrivacyNote ? (
+        <div className="privacy">
+          <ShieldCheck
+            size={17}
+            weight="light"
+            className="privacy-icon"
+            aria-hidden="true"
+          />
+          <span>{m.check.deedPrivacyNote}</span>
+        </div>
+      ) : null}
 
       {pendingOfflinePhoto && !isReading && !intakeResult ? (
         <div className="rounded-[12px] bg-[var(--pass-bg)] px-3 py-2 text-xs font-medium text-[var(--pass)]">
@@ -264,8 +378,9 @@ export default function DeedUploadCard({
         </div>
       ) : null}
 
-      {intakeResult && !isReading && (intakeResult.degraded || maskedNic || maskedPhone || showLowConfidenceList || Boolean(intakeResult.cross_check_status)) ? (
+      {showConfirmationCard && intakeResult ? (
         <div
+          role="status"
           className={`grid gap-1.5 rounded-[12px] p-3 text-xs ${
             intakeResult.degraded
               ? "bg-[var(--review-bg)] text-[var(--review)]"
@@ -278,12 +393,25 @@ export default function DeedUploadCard({
               <span>{intakeResult.degraded_reason || m.check.deedDegraded}</span>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 font-semibold text-[#3D5A00]">
-              <span>
-                {interpolate(m.check.deedFilled, { assistant: BRAND.assistantName })}
-              </span>
-              <span>{m.check.deedPrivacyTag}</span>
-            </div>
+            <>
+              <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-[#3D5A00]">
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle size={15} weight="fill" className="shrink-0" aria-hidden="true" />
+                  <span>
+                    {papersReadCount <= 1
+                      ? m.check.deedPapersReadOne
+                      : interpolate(m.check.deedPapersReadMany, {
+                          count: papersReadCount,
+                        })}
+                  </span>
+                </span>
+                <span className="font-medium opacity-85">{m.check.deedPrivacyTag}</span>
+              </div>
+              <div className="text-[var(--ink-2)]">
+                {interpolate(m.check.deedFilled, { assistant: BRAND.assistantName })}{" "}
+                {interpolate(m.check.deedReadingFoundCount, { count: foundCount })}
+              </div>
+            </>
           )}
 
           {maskedNic || maskedPhone ? (
@@ -294,7 +422,7 @@ export default function DeedUploadCard({
             </div>
           ) : null}
 
-          {showLowConfidenceList && intakeResult ? (
+          {showLowConfidenceList ? (
             <div className="text-[var(--review)]">
               {m.check.deedLowConfPrefix}:{" "}
               {intakeResult.low_confidence_fields
@@ -362,7 +490,7 @@ export default function DeedUploadCard({
         onClose={() => setCameraOpen(false)}
         onCapture={(file) => {
           setCameraOpen(false);
-          void processSelectedFile(file);
+          void processSelectedFiles([file]);
         }}
         onFallbackFileSelect={() => {
           fileInputRef.current?.click();

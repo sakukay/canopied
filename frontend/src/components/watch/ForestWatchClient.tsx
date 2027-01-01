@@ -1119,14 +1119,16 @@ export default function ForestWatchClient() {
           gnDivision: plotInput.gnDivision || "Village not set",
           dsDivision: "",
           areaHa: plotInput.areaHa,
-          arpDisplay: `${plotInput.areaHa.toFixed(2)} ha`,
+          arpDisplay: plotInput.deedArp
+            ? `${plotInput.deedArp} (${plotInput.areaHa.toFixed(2)} ha)`
+            : `${plotInput.areaHa.toFixed(2)} ha`,
           permitCode: plotInput.permitCode || null,
           permitType: plotInput.permitCode?.includes("/NP/")
             ? "NP"
             : plotInput.permitCode
               ? "RP"
               : null,
-          replantingYear: null,
+          replantingYear: plotInput.replantingYear ?? null,
           geometry: plotInput.geometry,
           wdpaOverlap: false,
           nearestReserveKm: 8.5,
@@ -2840,6 +2842,7 @@ export default function ForestWatchClient() {
             draftVertexCount={draftVertexCount}
             draftEstimatedHa={draftEstimatedHa}
             saving={addSaving}
+            isOffline={isOffline}
             onDraftChange={setAddPlotDraft}
             onResetDraft={() => setAddPlotDraft(EMPTY_ADD_PLOT_DRAFT)}
             onWayChange={(nextWay) => setAddWay(nextWay)}
@@ -3382,57 +3385,61 @@ export default function ForestWatchClient() {
       </aside>
 
       {/* Bottom map command bar + proposed stepper + map key */}
-      <form
-        className="cmdbar glass-dark"
-        autoComplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const q =
-            cmdInput.trim() || "Show plots within 3 km of Sinharaja";
-          setCmdInput("");
-          setAssistantInitialPrompt(q);
-          setAssistantOpen(true);
-        }}
-      >
-        <AssistantOrb size="sm" />
-        <input
-          value={cmdInput}
-          onChange={(e) => setCmdInput(e.target.value)}
-          placeholder={`Ask ${BRAND.assistantName}: "Show plots within 3 km of Sinharaja"`}
-          aria-label={`Ask ${BRAND.assistantName}`}
-        />
-        <button type="submit" className="btn btn-lime btn-sm">
-          Ask
-        </button>
-      </form>
+      {leftMode !== "add" ? (
+        <form
+          className="cmdbar glass-dark"
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const q =
+              cmdInput.trim() || "Show plots within 3 km of Sinharaja";
+            setCmdInput("");
+            setAssistantInitialPrompt(q);
+            setAssistantOpen(true);
+          }}
+        >
+          <AssistantOrb size="sm" />
+          <input
+            value={cmdInput}
+            onChange={(e) => setCmdInput(e.target.value)}
+            placeholder={`Ask ${BRAND.assistantName}: "Show plots within 3 km of Sinharaja"`}
+            aria-label={`Ask ${BRAND.assistantName}`}
+          />
+          <button type="submit" className="btn btn-lime btn-sm">
+            Ask
+          </button>
+        </form>
+      ) : null}
 
-      <div className="stepper glass-dark">
-        <span className="design-only proposed">proposed</span>
-        <button
-          type="button"
-          aria-label="Previous plot"
-          onClick={() => stepPlot(-1)}
-        >
-          <CaretLeft size={15} weight="regular" aria-hidden="true" />
-        </button>
-        <span className="sv">
-          <b>
-            {selectedPlot
-              ? activePlots.findIndex((p) => p.id === selectedPlot.id) + 1
-              : activePlots.length > 0
-                ? 1
-                : 0}
-          </b>{" "}
-          of {activePlots.length} plots
-        </span>
-        <button
-          type="button"
-          aria-label="Next plot"
-          onClick={() => stepPlot(1)}
-        >
-          <CaretRight size={15} weight="regular" aria-hidden="true" />
-        </button>
-      </div>
+      {leftMode !== "add" ? (
+        <div className="stepper glass-dark">
+          <span className="design-only proposed">proposed</span>
+          <button
+            type="button"
+            aria-label="Previous plot"
+            onClick={() => stepPlot(-1)}
+          >
+            <CaretLeft size={15} weight="regular" aria-hidden="true" />
+          </button>
+          <span className="sv">
+            <b>
+              {selectedPlot
+                ? activePlots.findIndex((p) => p.id === selectedPlot.id) + 1
+                : activePlots.length > 0
+                  ? 1
+                  : 0}
+            </b>{" "}
+            of {activePlots.length} plots
+          </span>
+          <button
+            type="button"
+            aria-label="Next plot"
+            onClick={() => stepPlot(1)}
+          >
+            <CaretRight size={15} weight="regular" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
 
       <button
         type="button"

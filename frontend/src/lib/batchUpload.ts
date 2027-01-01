@@ -8,7 +8,7 @@ import type {
   GeoJsonGeometry,
   VerdictType,
 } from "@/lib/api";
-import { buildPointGeometry, roundCoord6 } from "@/lib/geo";
+import { buildPointGeometry, buildPolygonGeometry, roundCoord6 } from "@/lib/geo";
 import {
   SAMPLE_WATCH_SCENARIOS,
   type SampleScenarioId,
@@ -17,6 +17,9 @@ import {
 
 const MAX_BATCH_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_BATCH_PLOTS = 50;
+const MAX_RAW_CSV_ROWS = 2500;
+const WKT_POLYGON_RE = /^\s*POLYGON\s*\(([\s\S]+)\)\s*$/i;
+const WKT_RING_RE = /\(([^()]+)\)/g;
 
 export interface WatchBatchView {
   id: string;
@@ -52,28 +55,44 @@ export function createIdempotencyKey(prefix = "batch"): string {
   return `${prefix}-${Date.now()}-${rand}`;
 }
 
-function splitCsvLine(line: string): string[] {
-  const cells: string[] = [];
+function parseCsvRows(csvText: string): string[][] {
+  const text = csvText.replace(/^\uFEFF/, "");
+  const rows: string[][] = [];
+  let row: string[] = [];
   let current = "";
   let inQuotes = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
     if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
+      if (inQuotes && text[i + 1] === '"') {
         current += '"';
         i += 1;
       } else {
         inQuotes = !inQuotes;
       }
     } else if (ch === "," && !inQuotes) {
-      cells.push(current.trim());
+      row.push(current.trim());
+      current = "";
+    } else if ((ch === "\r" || ch === "\n") && !inQuotes) {
+      if (ch === "\r" && text[i + 1] === "\n") {
+        i += 1;
+      }
+      row.push(current.trim());
+      if (row.some((cell) => cell.length > 0)) {
+        rows.push(row);
+      }
+      row = [];
       current = "";
     } else {
       current += ch;
     }
   }
-  cells.push(current.trim());
-  return cells;
+  row.push(current.trim());
+  if (row.some((cell) => cell.length > 0)) {
+    rows.push(row);
+  }
+  return rows;
 }
 
 function normalizeHeader(raw: string): string {
@@ -89,32 +108,246 @@ function parseOptionalFloat(raw: string | undefined): number | null {
   return Number.isFinite(num) ? num : null;
 }
 
+function isSlLatLonPair(a: number, b: number): boolean {
+  return a >= 5.0 && a <= 10.5 && b >= 79.0 && b <= 82.5;
+}
+
+function isValidLonLat(lon: number, lat: number): boolean {
+  return lon >= -180 && lon <= 180 && lat >= -90 && lat <= 90;
+}
+
+function countDistinctVertices(ring: number[][]): number {
+  const seen = new Set<string>();
+  for (const pt of ring) {
+    seen.add(`${roundCoord6(pt[0])},${roundCoord6(pt[1])}`);
+  }
+  return seen.size;
+}
+
+function finalizeRing(
+  rawRing: number[][],
+  allowSlSwap: boolean,
+): number[][] {
+  if (rawRing.length === 0) {
+    throw new Error("Polygon ring is empty.");
+  }
+  const shouldSwap =
+    allowSlSwap && rawRing.every((pt) => isSlLatLonPair(pt[0], pt[1]));
+  const rounded: number[][] = [];
+  for (const pt of rawRing) {
+    const lon = shouldSwap ? pt[1] : pt[0];
+    const lat = shouldSwap ? pt[0] : pt[1];
+    if (!Number.isFinite(lon) || !Number.isFinite(lat) || !isValidLonLat(lon, lat)) {
+      throw new Error(`Coordinate out of range (lon=${lon}, lat=${lat}).`);
+    }
+    rounded.push([roundCoord6(lon), roundCoord6(lat)]);
+  }
+  if (countDistinctVertices(rounded) < 3) {
+    throw new Error("Polygon must contain at least 3 distinct vertices.");
+  }
+  const first = rounded[0];
+  const last = rounded[rounded.length - 1];
+  if (first[0] !== last[0] || first[1] !== last[1]) {
+    rounded.push([first[0], first[1]]);
+  }
+  return rounded;
+}
+
+function parseJsonRingCoords(rawRing: unknown): number[][] {
+  if (!Array.isArray(rawRing) || rawRing.length < 3) {
+    throw new Error("Polygon ring must be a coordinate list with at least 3 points.");
+  }
+  const pts: number[][] = [];
+  for (const item of rawRing) {
+    if (!Array.isArray(item) || item.length < 2) {
+      throw new Error("Each polygon vertex must be a [lon, lat] numeric pair.");
+    }
+    const x = Number(item[0]);
+    const y = Number(item[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      throw new Error("Polygon vertex contains non-numeric coordinates.");
+    }
+    pts.push([x, y]);
+  }
+  return finalizeRing(pts, true);
+}
+
+function parseInlinePolygonCell(rawCell: string): GeoJsonGeometry {
+  const text = rawCell.trim();
+  if (!text) {
+    throw new Error("Polygon cell is empty.");
+  }
+
+  if (text.toUpperCase().startsWith("POLYGON")) {
+    const wktMatch = WKT_POLYGON_RE.exec(text);
+    if (!wktMatch) {
+      throw new Error("Invalid WKT POLYGON syntax. Expected POLYGON((lon lat, ...)).");
+    }
+    const ringsRaw: string[] = [];
+    let match: RegExpExecArray | null;
+    WKT_RING_RE.lastIndex = 0;
+    while ((match = WKT_RING_RE.exec(wktMatch[1])) !== null) {
+      ringsRaw.push(match[1]);
+    }
+    if (ringsRaw.length === 0) {
+      throw new Error("WKT POLYGON contains no coordinate rings.");
+    }
+    const rings = ringsRaw.map((ringText) => {
+      const pts = ringText.split(",").map((pair) => {
+        const tokens = pair.trim().split(/\s+/);
+        if (tokens.length < 2) {
+          throw new Error("WKT POLYGON vertex must have 'lon lat' values.");
+        }
+        const lon = Number.parseFloat(tokens[0]);
+        const lat = Number.parseFloat(tokens[1]);
+        if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
+          throw new Error("WKT POLYGON contains non-numeric coordinates.");
+        }
+        return [lon, lat];
+      });
+      return finalizeRing(pts, false);
+    });
+    return buildPolygonGeometry(rings);
+  }
+
+  if (text.startsWith("{") || text.startsWith("[")) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw new Error("Invalid JSON syntax in polygon column.");
+    }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      let obj = parsed as Record<string, unknown>;
+      if (obj.type === "Feature" && obj.geometry && typeof obj.geometry === "object") {
+        obj = obj.geometry as Record<string, unknown>;
+      }
+      if (obj.type === "Polygon" && Array.isArray(obj.coordinates) && obj.coordinates.length > 0) {
+        return {
+          type: "Polygon",
+          coordinates: obj.coordinates.map((ring) => parseJsonRingCoords(ring)),
+        };
+      }
+      if (
+        obj.type === "MultiPolygon" &&
+        Array.isArray(obj.coordinates) &&
+        obj.coordinates.length > 0
+      ) {
+        return {
+          type: "MultiPolygon",
+          coordinates: obj.coordinates.map((poly) => {
+            if (!Array.isArray(poly) || poly.length === 0) {
+              throw new Error("Invalid GeoJSON MultiPolygon structure.");
+            }
+            return poly.map((ring) => parseJsonRingCoords(ring));
+          }),
+        };
+      }
+      throw new Error("JSON polygon object must be a GeoJSON Polygon or MultiPolygon.");
+    }
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const first = parsed[0];
+      if (Array.isArray(first) && first.length > 0 && Array.isArray(first[0])) {
+        return {
+          type: "Polygon",
+          coordinates: parsed.map((ring) => parseJsonRingCoords(ring)),
+        };
+      }
+      return {
+        type: "Polygon",
+        coordinates: [parseJsonRingCoords(parsed)],
+      };
+    }
+    throw new Error("JSON polygon cell is empty or invalid.");
+  }
+
+  if (text.includes(";")) {
+    const rawPairs = text
+      .split(";")
+      .map((seg) => seg.trim())
+      .filter((seg) => seg.length > 0);
+    if (rawPairs.length < 3) {
+      throw new Error("Semicolon coordinate list must contain at least 3 lat,lon pairs.");
+    }
+    const pts: number[][] = [];
+    for (const seg of rawPairs) {
+      const parts = seg.split(",").map((p) => p.trim());
+      if (parts.length < 2) {
+        throw new Error(`Invalid lat,lon pair '${seg}' in polygon column.`);
+      }
+      const lat = Number.parseFloat(parts[0]);
+      const lon = Number.parseFloat(parts[1]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon) || !isValidLonLat(lon, lat)) {
+        throw new Error(`Invalid coordinates in pair '${seg}'.`);
+      }
+      pts.push([roundCoord6(lon), roundCoord6(lat)]);
+    }
+    if (countDistinctVertices(pts) < 3) {
+      throw new Error("Polygon must contain at least 3 distinct vertices.");
+    }
+    return buildPolygonGeometry([pts]);
+  }
+
+  throw new Error(
+    "Unrecognized polygon format. Use WKT POLYGON((...)), GeoJSON/JSON array, or semicolon lat,lon pairs.",
+  );
+}
+
+function mergePlotProps(
+  base: Record<string, unknown>,
+  extra: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, val] of Object.entries(extra)) {
+    if (val === null || val === undefined || val === "") continue;
+    const current = merged[key];
+    if (current === null || current === undefined || current === "") {
+      merged[key] = val;
+    }
+  }
+  return merged;
+}
+
+function parseOptionalReplantingYear(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const num = Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(num) || num < 1950 || num > 2100) return null;
+  return num;
+}
+
 function parseCsvToFeatures(
   csvText: string,
 ): BatchAuditRequestPayload["plots_geojson"]["features"] {
-  const lines = csvText
-    .replace(/\r\n/g, "\n")
-    .replace(/\r/g, "\n")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+  const rows = parseCsvRows(csvText);
 
-  if (lines.length < 2) {
+  if (rows.length < 2) {
     throw new Error("CSV file must contain a header row and at least 1 plot row.");
   }
 
-  const headers = splitCsvLine(lines[0]).map(normalizeHeader);
+  const dataRows = rows.slice(1);
+  if (dataRows.length > MAX_RAW_CSV_ROWS) {
+    throw new Error(
+      `CSV contains ${dataRows.length} rows; maximum allowed is ${MAX_RAW_CSV_ROWS} raw rows.`,
+    );
+  }
+
+  const headers = rows[0].map(normalizeHeader);
   const idxOf = (...names: string[]) => headers.findIndex((h) => names.includes(h));
 
   const latIdx = idxOf("lat", "latitude", "y");
   const lonIdx = idxOf("lon", "lng", "long", "longitude", "x");
-  if (latIdx === -1 || lonIdx === -1) {
-    throw new Error("CSV file must include latitude (lat) and longitude (lon) columns.");
+  const polyIdx = idxOf("polygon", "coordinates", "coords", "wkt", "geometry", "boundary");
+  if ((latIdx === -1 || lonIdx === -1) && polyIdx === -1) {
+    throw new Error(
+      "CSV file must include latitude/longitude (lat, lon) or polygon/coordinates columns.",
+    );
   }
 
   const refIdx = idxOf("plot_ref", "plot_id", "ref", "name", "id");
+  const orderIdx = idxOf("vertex_order", "point_order", "seq", "order");
   const areaIdx = idxOf("area_ha", "declared_area_ha", "area", "hectares");
   const permitIdx = idxOf("permit_code", "permit_number", "permit");
+  const replantingIdx = idxOf("replanting_year");
   const ownerIdx = idxOf("owner_name", "farmer_name", "farmer", "owner");
   const districtIdx = idxOf("district", "deed_district");
   const gnIdx = idxOf("gn_division", "deed_gn", "gn", "village");
@@ -123,40 +356,147 @@ function parseCsvToFeatures(
   const arpIdx = idxOf("deed_arp", "arp");
   const allocIdx = idxOf("allocated_commodity_mass_kg", "allocated_mass_kg", "mass_kg");
 
-  const dataRows = lines.slice(1);
-  if (dataRows.length > MAX_BATCH_PLOTS) {
-    throw new Error(`CSV contains ${dataRows.length} rows; Phase 1 supports up to ${MAX_BATCH_PLOTS} plots per batch.`);
+  const cell = (row: string[], idx: number): string =>
+    idx >= 0 && idx < row.length ? row[idx].trim() : "";
+
+  const buildProps = (row: string[], rawRef: string): Record<string, unknown> => {
+    const areaHa = areaIdx !== -1 ? parseOptionalFloat(cell(row, areaIdx)) : null;
+    const tierVal = tierIdx !== -1 ? parseOptionalFloat(cell(row, tierIdx)) : null;
+    const allocVal = allocIdx !== -1 ? parseOptionalFloat(cell(row, allocIdx)) : null;
+    const replantingYear =
+      replantingIdx !== -1 ? parseOptionalReplantingYear(cell(row, replantingIdx)) : null;
+    const props: Record<string, unknown> = {
+      plot_ref: rawRef || null,
+      declared_area_ha: areaHa,
+      permit_code: permitIdx !== -1 && cell(row, permitIdx) ? cell(row, permitIdx) : null,
+      owner_name: ownerIdx !== -1 && cell(row, ownerIdx) ? cell(row, ownerIdx) : null,
+      deed_district: districtIdx !== -1 && cell(row, districtIdx) ? cell(row, districtIdx) : null,
+      deed_gn: gnIdx !== -1 && cell(row, gnIdx) ? cell(row, gnIdx) : null,
+      legality_tier: tierVal && [1, 2, 3].includes(Math.round(tierVal)) ? Math.round(tierVal) : 2,
+      country_iso: countryIdx !== -1 && cell(row, countryIdx) ? cell(row, countryIdx) : "LK",
+      deed_arp: arpIdx !== -1 && cell(row, arpIdx) ? cell(row, arpIdx) : null,
+      allocated_commodity_mass_kg: allocVal,
+    };
+    if (replantingYear !== null) {
+      props.replanting_year = replantingYear;
+    }
+    return props;
+  };
+
+  type GroupedEntry = {
+    rowNum: number;
+    order: number | null;
+    lon: number;
+    lat: number;
+    props: Record<string, unknown>;
+  };
+
+  const slots: Array<
+    | { kind: "feature"; geometry: GeoJsonGeometry; props: Record<string, unknown> }
+    | { kind: "group"; refKey: string }
+  > = [];
+  const groups = new Map<string, GroupedEntry[]>();
+
+  for (let i = 0; i < dataRows.length; i += 1) {
+    const rowNum = i + 2;
+    const row = dataRows[i];
+    const rawRef = refIdx !== -1 ? cell(row, refIdx) : "";
+    const polyCell = polyIdx !== -1 ? cell(row, polyIdx) : "";
+
+    if (polyCell) {
+      let geom: GeoJsonGeometry;
+      try {
+        geom = parseInlinePolygonCell(polyCell);
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : "Invalid polygon coordinates.";
+        throw new Error(`Row ${rowNum}: ${reason}`);
+      }
+      slots.push({ kind: "feature", geometry: geom, props: buildProps(row, rawRef) });
+      continue;
+    }
+
+    if (latIdx === -1 || lonIdx === -1) {
+      throw new Error(`Row ${rowNum} is missing polygon coordinates and no lat/lon columns exist.`);
+    }
+
+    const lat = parseOptionalFloat(cell(row, latIdx));
+    const lon = parseOptionalFloat(cell(row, lonIdx));
+    if (lat === null || lon === null || !isValidLonLat(lon, lat)) {
+      throw new Error(`Row ${rowNum} is missing valid numeric lat/lon coordinates.`);
+    }
+
+    const props = buildProps(row, rawRef);
+    const orderVal = orderIdx !== -1 ? parseOptionalFloat(cell(row, orderIdx)) : null;
+
+    if (rawRef) {
+      if (!groups.has(rawRef)) {
+        groups.set(rawRef, []);
+        slots.push({ kind: "group", refKey: rawRef });
+      }
+      groups.get(rawRef)!.push({ rowNum, order: orderVal, lon, lat, props });
+    } else {
+      slots.push({ kind: "feature", geometry: buildPointGeometry(lon, lat), props });
+    }
   }
 
   const features: BatchAuditRequestPayload["plots_geojson"]["features"] = [];
-  for (let i = 0; i < dataRows.length; i += 1) {
-    const row = splitCsvLine(dataRows[i]);
-    const lat = parseOptionalFloat(row[latIdx]);
-    const lon = parseOptionalFloat(row[lonIdx]);
-    if (lat === null || lon === null) {
-      throw new Error(`Row ${i + 2} is missing valid numeric lat/lon coordinates.`);
+  for (let i = 0; i < slots.length; i += 1) {
+    const slot = slots[i];
+    let geometry: GeoJsonGeometry;
+    let props: Record<string, unknown>;
+
+    if (slot.kind === "feature") {
+      geometry = slot.geometry;
+      props = slot.props;
+    } else {
+      const entries = groups.get(slot.refKey) ?? [];
+      if (entries.length === 1) {
+        geometry = buildPointGeometry(entries[0].lon, entries[0].lat);
+        props = entries[0].props;
+      } else {
+        const hasOrder = entries.some((e) => e.order !== null);
+        const ordered = hasOrder
+          ? [...entries].sort((a, b) => {
+              const oa = a.order ?? Number.POSITIVE_INFINITY;
+              const ob = b.order ?? Number.POSITIVE_INFINITY;
+              return oa !== ob ? oa - ob : a.rowNum - b.rowNum;
+            })
+          : entries;
+        props = {};
+        const pts: number[][] = [];
+        for (const entry of ordered) {
+          props = mergePlotProps(props, entry.props);
+          pts.push([entry.lon, entry.lat]);
+        }
+        try {
+          geometry = buildPolygonGeometry([finalizeRing(pts, false)]);
+        } catch (err) {
+          const reason =
+            err instanceof Error && err.message.trim()
+              ? err.message
+              : "Grouped polygon rows require at least 3 distinct vertices.";
+          throw new Error(`Row ${entries[0].rowNum} (${slot.refKey}): ${reason}`);
+        }
+      }
     }
-    const areaHa = areaIdx !== -1 ? parseOptionalFloat(row[areaIdx]) : null;
-    const tierVal = tierIdx !== -1 ? parseOptionalFloat(row[tierIdx]) : null;
-    const allocVal = allocIdx !== -1 ? parseOptionalFloat(row[allocIdx]) : null;
+
+    const plotIndex = features.length + 1;
+    props.plot_id = `plot-${plotIndex}`;
+    if (!props.plot_ref) {
+      props.plot_ref = `PLOT-${String(plotIndex).padStart(3, "0")}`;
+    }
 
     features.push({
       type: "Feature",
-      properties: {
-        plot_id: `plot-${i + 1}`,
-        plot_ref: refIdx !== -1 && row[refIdx] ? row[refIdx] : `PLOT-${String(i + 1).padStart(3, "0")}`,
-        declared_area_ha: areaHa,
-        permit_code: permitIdx !== -1 && row[permitIdx] ? row[permitIdx] : null,
-        owner_name: ownerIdx !== -1 && row[ownerIdx] ? row[ownerIdx] : null,
-        deed_district: districtIdx !== -1 && row[districtIdx] ? row[districtIdx] : null,
-        deed_gn: gnIdx !== -1 && row[gnIdx] ? row[gnIdx] : null,
-        legality_tier: tierVal && [1, 2, 3].includes(Math.round(tierVal)) ? Math.round(tierVal) : 2,
-        country_iso: countryIdx !== -1 && row[countryIdx] ? row[countryIdx] : "LK",
-        deed_arp: arpIdx !== -1 && row[arpIdx] ? row[arpIdx] : null,
-        allocated_commodity_mass_kg: allocVal,
-      },
-      geometry: buildPointGeometry(lon, lat),
+      properties: props,
+      geometry,
     });
+  }
+
+  if (features.length > MAX_BATCH_PLOTS) {
+    throw new Error(
+      `CSV contains ${features.length} plots; Phase 1 supports up to ${MAX_BATCH_PLOTS} plots per batch.`,
+    );
   }
 
   return features;
@@ -194,13 +534,14 @@ export const SAMPLE_CSV_COLUMNS = [
   "legality_tier",
   "deed_arp",
   "allocated_mass_kg",
+  "polygon",
 ] as const;
 
 export function buildSamplePlotsCsv(): string {
   return [
     SAMPLE_CSV_COLUMNS.join(","),
-    "6.5631,80.1023,1.20,K. Perera,KL-DOD-101,Kalutara,Dodangoda,2018/1/RP/04/S/KL/0088,1,3A 0R 0P,900",
-    "6.5442,80.1578,1.45,N. Silva,KL-AGA-102,Kalutara,Agalawatta,2017/2/NP/04/S/KL/0144,1,3A 2R 13P,1100",
+    "6.5631,80.1023,1.20,K. Perera,KL-DOD-101,Kalutara,Dodangoda,2018/1/RP/04/S/KL/0088,1,3A 0R 0P,900,",
+    "6.5442,80.1578,1.45,N. Silva,KL-AGA-102,Kalutara,Agalawatta,2017/2/NP/04/S/KL/0144,1,3A 2R 13P,1100,",
   ].join("\n") + "\n";
 }
 
@@ -211,6 +552,11 @@ export interface SinglePlotRelayInput {
   plotRef?: string;
   legalityTier?: 1 | 2 | 3;
   permitCode?: string;
+  replantingYear?: number | null;
+  deedArp?: string;
+  acres?: number | null;
+  roods?: number | null;
+  perches?: number | null;
   district?: string;
   gnDivision?: string;
   allocatedMassKg?: number | null;
@@ -230,6 +576,26 @@ export function buildSinglePlotFeature(
   }
   if (input.permitCode && input.permitCode.trim()) {
     props.permit_code = input.permitCode.trim();
+  }
+  if (
+    typeof input.replantingYear === "number" &&
+    Number.isFinite(input.replantingYear) &&
+    input.replantingYear >= 1950 &&
+    input.replantingYear <= 2100
+  ) {
+    props.replanting_year = Math.round(input.replantingYear);
+  }
+  if (input.deedArp && input.deedArp.trim()) {
+    props.deed_arp = input.deedArp.trim();
+  }
+  if (typeof input.acres === "number" && Number.isFinite(input.acres) && input.acres >= 0) {
+    props.acres = input.acres;
+  }
+  if (typeof input.roods === "number" && Number.isFinite(input.roods) && input.roods >= 0) {
+    props.roods = input.roods;
+  }
+  if (typeof input.perches === "number" && Number.isFinite(input.perches) && input.perches >= 0) {
+    props.perches = input.perches;
   }
   if (input.district && input.district.trim()) {
     props.deed_district = input.district.trim();
