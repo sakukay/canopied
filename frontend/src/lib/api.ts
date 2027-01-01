@@ -1644,6 +1644,7 @@ export interface AtlasUiAction {
     | "PROPOSE_PIN"
     | "START_GPS_WALK"
     | "OPEN_DRAFT_PLOTS_REVIEW"
+    | "FILL_ADD_PLOT_FORM"
     | "REFRESH_GROUP"
     | "GROUP_DELETED"
     | "WORKSPACE_RESET";

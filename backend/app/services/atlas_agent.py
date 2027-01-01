@@ -49,6 +49,7 @@ from app.domain.batch import (
 )
 from app.domain.exif_gps import extract_exif_gps
 from app.domain.gis_index import GISIndex
+from app.domain.permit import check_gps_vs_deed_location_guard, validate_and_normalize_permit_code
 from app.domain.pii import redact_pii, redact_pii_in_text
 from app.domain.remediation import (
     FixCard,
@@ -136,6 +137,7 @@ class AtlasUiAction(BaseModel):
         "PROPOSE_PIN",
         "START_GPS_WALK",
         "OPEN_DRAFT_PLOTS_REVIEW",
+        "FILL_ADD_PLOT_FORM",
         "REFRESH_GROUP",
         "GROUP_DELETED",
         "WORKSPACE_RESET",
@@ -780,6 +782,39 @@ _WORKFLOW_HELP_PHRASES: tuple[str, ...] = (
 )
 
 
+_CAPTURE_LOCATION_PHRASES: tuple[str, ...] = (
+    "capture current location",
+    "capture my location",
+    "capture location",
+    "current location",
+    "use my location",
+    "use current location",
+    "use device location",
+    "get my location",
+    "get current location",
+    "capture gps",
+    "use gps",
+    "get gps",
+    "my gps",
+    "standing on my land",
+    "standing on the plot",
+    "මගේ ස්ථානය",
+    "වත්මන් ස්ථානය",
+    "gps ලබා",
+    "எனது இருப்பிடம்",
+    "தற்போதைய இருப்பிடம்",
+    "gps எடு",
+)
+
+
+def _is_capture_location_request(text: str) -> bool:
+    """Detect natural requests to capture live device GPS coordinates."""
+    lower = (text or "").strip().lower()
+    if not lower:
+        return False
+    return any(phrase in lower for phrase in _CAPTURE_LOCATION_PHRASES)
+
+
 def _is_workflow_or_help_question(text: str) -> bool:
     """Detect natural app-usage, form-filling, upload, volume, or verification help questions."""
     cleaned = (text or "").strip().lower()
@@ -972,6 +1007,55 @@ def _build_deterministic_reply(
             parts.append(f"படிவ புலங்கள் புதுப்பிக்கப்பட்டன ({keys_txt}).")
         elif not run_ctx.intake:
             parts.append(f"Pre-filled form fields ({keys_txt}) for your review.")
+
+    fill_add_res = tools.get("fill_add_plot_form")
+    if isinstance(fill_add_res, dict) and fill_add_res.get("filled"):
+        keys_txt = ", ".join(str(k) for k in (fill_add_res.get("filled_keys") or []))
+        tier_num = fill_add_res.get("legality_tier")
+        if lang == "si":
+            parts.append(
+                f"ඉඩම එක් කිරීමේ පෝරමය විවෘත කර ක්ෂේත්‍ර පුරවා ඇත ({keys_txt}, Tier {tier_num})."
+            )
+        elif lang == "ta":
+            parts.append(
+                f"நிலம் சேர்க்கும் படிவம் திறக்கப்பட்டு விவரங்கள் நிரப்பப்பட்டன ({keys_txt}, Tier {tier_num})."
+            )
+        else:
+            parts.append(
+                f"Opened the Add Plot drawer and filled {keys_txt} (Tier {tier_num}) for your review."
+            )
+        if fill_add_res.get("needs_permit_input") or fill_add_res.get("permit_rejected"):
+            if lang == "si":
+                parts.append(
+                    "වලංගු කොටස් 7 ක RDD බලපත්‍ර අංකය නොමැති බැවින් කරුණාකර බලපත්‍ර ඡායාරූපය නැවත අමුණන්න හෝ අංකය ටයිප් කරන්න."
+                )
+            elif lang == "ta":
+                parts.append(
+                    "செல்லுபடியாகும் 7-பகுதி RDD அனுமதி எண் இல்லாததால் அனுமதிப் படத்தை மீண்டும் இணைக்கவும் அல்லது எண்ணை உள்ளிடவும்."
+                )
+            else:
+                parts.append(
+                    "Please re-attach the RDD permit photo or type the 7-part code "
+                    "(YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial)."
+                )
+
+    add_plot_res = tools.get("add_plot")
+    if isinstance(add_plot_res, dict) and add_plot_res.get("blocked") and add_plot_res.get("message"):
+        parts.append(str(add_plot_res["message"]))
+
+    gps_req_res = tools.get("use_device_location")
+    if isinstance(gps_req_res, dict) and gps_req_res.get("status") == "awaiting_client_gps":
+        if lang == "si":
+            parts.append("ඔබගේ උපාංගයේ ස්ථානය (GPS) ලබා ගනිමින් පවතී.")
+        elif lang == "ta":
+            parts.append("உங்கள் சாதனத்தின் GPS இருப்பிடத்தை எடுக்கிறது.")
+        else:
+            parts.append("Capturing your current device GPS location now.")
+
+    gps_done_res = tools.get("capture_gps_result")
+    if isinstance(gps_done_res, dict):
+        if gps_done_res.get("message"):
+            parts.append(str(gps_done_res["message"]))
 
     center_res = tools.get("center_map_on_gn")
     if isinstance(center_res, dict) and center_res.get("found"):
@@ -1443,6 +1527,41 @@ class AtlasAgentService:
                 index_offset=max(len(existing_plots), max_index + 1),
             )
             spec = specs[0]
+            raw_spec_permit = str(spec.get("permit_code") or "").strip()
+            decoded_spec_permit = None
+            if raw_spec_permit:
+                valid_spec_permit, decoded_spec_permit = validate_and_normalize_permit_code(
+                    raw_spec_permit,
+                    rule_pack=self._rule_pack,
+                )
+                if valid_spec_permit is None:
+                    return _refuse(
+                        "Cannot save plot: permit code does not match the 7-part RDD format "
+                        "(YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial).",
+                        "ඉඩම සුරැකිය නොහැක: බලපත්‍ර අංකය වලංගු RDD ආකෘතියට නොගැලපේ.",
+                        "நிலத்தைச் சேமிக்க முடியவில்லை: அனுமதி எண் 7-பகுதி RDD வடிவத்தில் இல்லை.",
+                    )
+                spec["permit_code"] = valid_spec_permit
+            if self._gis_index is not None:
+                hdx_confirm = self._gis_index.lookup_hdx_adm4(spec["geometry"])
+                inferred_dist = None
+                if not spec.get("deed_district") and spec.get("deed_gn"):
+                    gn_hit = self._gis_index.find_gn_centroid(str(spec["deed_gn"]))
+                    if gn_hit is not None:
+                        inferred_dist = gn_hit.get("district")
+                loc_confirm = check_gps_vs_deed_location_guard(
+                    hdx_result=hdx_confirm,
+                    deed_district=spec.get("deed_district"),
+                    deed_gn=spec.get("deed_gn"),
+                    decoded_permit=decoded_spec_permit,
+                    inferred_deed_district=inferred_dist,
+                )
+                if loc_confirm.blocked:
+                    return _refuse(
+                        loc_confirm.message,
+                        loc_confirm.message,
+                        loc_confirm.message,
+                    )
             req = PlotPipelineRequest(
                 geometry=spec["geometry"],
                 declared_area_ha=spec.get("declared_area_ha"),
@@ -2376,7 +2495,78 @@ class AtlasAgentService:
         hints = extract_deterministic_form_hints(msg)
 
         # 1. Attachment intake (image or PDF document strictly in RAM; audio is transcribed before ADK)
-        if (
+        doc_atts = [a for a in run_ctx.attachments if a.kind == "document" and a.data_bytes]
+        if doc_atts and (len(doc_atts) > 1 or run_ctx.active_tab == "watch"):
+            started_mm = time.perf_counter()
+            media_payload = [
+                {
+                    "index": att.index,
+                    "filename": att.filename,
+                    "content_type": att.content_type,
+                    "data_bytes": att.data_bytes,
+                }
+                for att in doc_atts
+            ]
+            mm_res = await self._ai_gateway.read_multimodal_attachments(
+                media_payload,
+                active_tab=run_ctx.active_tab,
+                language=run_ctx.language,
+            )
+            for att in doc_atts:
+                att.wipe()
+            run_ctx.attachment_bytes = None
+            run_ctx.attachment_mime = None
+            run_ctx.attachment_readings = mm_res
+            if mm_res.degraded:
+                run_ctx.degraded = True
+            gn_field = mm_res.merged_fields.get("gn_division")
+            dist_field = mm_res.merged_fields.get("district")
+            gn_centroid = (
+                self._gis_index.find_gn_centroid(
+                    str(gn_field.value),
+                    str(dist_field.value) if dist_field and dist_field.value else None,
+                )
+                if gn_field and gn_field.value and self._gis_index is not None
+                else None
+            )
+            run_ctx.intake = DocumentIntakeResult(
+                fields=mm_res.merged_fields,
+                low_confidence_fields=mm_res.low_confidence_fields,
+                legality_tier=mm_res.legality_tier,
+                detected_language=mm_res.detected_language,
+                badge_text=mm_res.badge_text,
+                deed_arp_formatted=mm_res.deed_arp_formatted,
+                deed_area_ha=mm_res.deed_area_ha,
+                gn_centroid=gn_centroid,
+                degraded=mm_res.degraded,
+                degraded_reason=mm_res.degraded_reason,
+                model_used=mm_res.model_used,
+                latency_ms=mm_res.latency_ms,
+            )
+            if mm_res.proposed_pin:
+                pin_obj = AtlasProposedPin(
+                    lat=float(mm_res.proposed_pin["lat"]),
+                    lon=float(mm_res.proposed_pin["lon"]),
+                    source=str(mm_res.proposed_pin.get("source") or "exif"),
+                    source_file=mm_res.proposed_pin.get("source_file"),
+                    label="From your photo, please confirm",
+                    confirmed=False,
+                )
+                run_ctx.proposed_pin = pin_obj
+                run_ctx.raw_actions.append(
+                    {"type": "PROPOSE_PIN", "payload": pin_obj.model_dump(mode="json")}
+                )
+            _record_step(
+                run_ctx,
+                step_id="ATLAS_READ_ATTACHMENTS",
+                tool="read_attachments",
+                status="degraded" if mm_res.degraded else ("warning" if mm_res.low_confidence_fields else "ok"),
+                title="Read Attached Documents & Photos",
+                summary=f"Read {len(mm_res.files)} attachment(s) in RAM (tier={mm_res.legality_tier}).",
+                started=started_mm,
+                details={"file_count": len(mm_res.files), "kinds": [f.kind for f in mm_res.files]},
+            )
+        elif (
             run_ctx.attachment_kind == "document"
             and run_ctx.attachment_bytes is not None
             and run_ctx.attachment_mime
@@ -2472,10 +2662,229 @@ class AtlasAgentService:
                 else None
             )
 
+            # Build Watch request tools when needed for deterministic Add-Plot sync / GPS handling
+            watch_tool_map: dict[str, Any] | None = None
+
+            def _get_watch_tool(name: str) -> Any:
+                nonlocal watch_tool_map
+                if watch_tool_map is None:
+                    b_obj = (
+                        self._repo.get_batch(run_ctx.tenant_uid, batch_id)
+                        if batch_id and run_ctx.tenant_uid
+                        else None
+                    )
+                    p_list = (
+                        [
+                            p
+                            for p in self._repo.list_plots(run_ctx.tenant_uid, batch_id)
+                            if not p.get("removed_from_shipment")
+                        ]
+                        if batch_id and run_ctx.tenant_uid
+                        else []
+                    )
+                    watch_tool_map = {
+                        fn.__name__: fn
+                        for fn in build_request_tools(
+                            self,
+                            run_ctx,
+                            active_batch=b_obj,
+                            active_plots=p_list,
+                        )
+                    }
+                return watch_tool_map.get(name)
+
+            # 3a. Handle returned CAPTURE_GPS action_results on Watch
+            gps_action_res = next(
+                (
+                    item
+                    for item in run_ctx.action_results
+                    if isinstance(item, dict) and str(item.get("type") or "").upper() == "CAPTURE_GPS"
+                ),
+                None,
+            )
+            if gps_action_res is not None:
+                if gps_action_res.get("ok"):
+                    hdx_loc = run_ctx.screen_context.get("hdx_gps_location")
+                    form_dict = run_ctx.screen_context.get("add_plot_form")
+                    form_data = form_dict if isinstance(form_dict, dict) else {}
+                    deed_dist = str(form_data.get("district") or "").strip() or None
+                    deed_gn = str(form_data.get("gn_division") or "").strip() or None
+                    raw_form_permit = str(form_data.get("permit_code") or "").strip() or None
+                    _, decoded_form_permit = validate_and_normalize_permit_code(
+                        raw_form_permit,
+                        rule_pack=self._rule_pack,
+                    )
+                    hdx_obj = None
+                    if isinstance(hdx_loc, dict) and self._gis_index is not None:
+                        geom = run_ctx.screen_context.get("geometry")
+                        if isinstance(geom, dict):
+                            hdx_obj = self._gis_index.lookup_hdx_adm4(geom)
+                    inferred_dist = None
+                    if not deed_dist and deed_gn and self._gis_index is not None:
+                        gn_hit = self._gis_index.find_gn_centroid(deed_gn)
+                        if gn_hit is not None:
+                            inferred_dist = gn_hit.get("district")
+                    if hdx_obj is not None and (
+                        deed_dist
+                        or deed_gn
+                        or (decoded_form_permit is not None and decoded_form_permit.valid)
+                    ):
+                        loc_guard = check_gps_vs_deed_location_guard(
+                            hdx_result=hdx_obj,
+                            deed_district=deed_dist,
+                            deed_gn=deed_gn,
+                            decoded_permit=decoded_form_permit,
+                            inferred_deed_district=inferred_dist,
+                        )
+                        if loc_guard.blocked:
+                            run_ctx.raw_actions.append(
+                                {
+                                    "type": "FILL_ADD_PLOT_FORM",
+                                    "payload": {
+                                        "open_drawer": True,
+                                        "fields": {},
+                                        "low_confidence_fields": [],
+                                        "location_mismatch_warning": loc_guard.message,
+                                    },
+                                }
+                            )
+                            run_ctx.tool_results["capture_gps_result"] = {
+                                "ok": True,
+                                "mismatch": True,
+                                "message": loc_guard.message,
+                            }
+                        else:
+                            loc_parts = [p for p in (hdx_obj.gn_division, hdx_obj.district) if p]
+                            loc_str = ", ".join(loc_parts) if loc_parts else "Sri Lanka"
+                            run_ctx.tool_results["capture_gps_result"] = {
+                                "ok": True,
+                                "mismatch": False,
+                                "message": f"Captured device GPS in {loc_str}. Ready to review and save.",
+                            }
+                    elif isinstance(hdx_loc, dict) and hdx_loc.get("district"):
+                        loc_str = (
+                            f"{hdx_loc.get('gn_division')}, {hdx_loc.get('district')}"
+                            if hdx_loc.get("gn_division")
+                            else str(hdx_loc.get("district"))
+                        )
+                        run_ctx.tool_results["capture_gps_result"] = {
+                            "ok": True,
+                            "mismatch": False,
+                            "message": (
+                                f"Captured device GPS in {loc_str}. "
+                                "Complete the plot details in the Add Plot drawer to save."
+                            ),
+                        }
+                    else:
+                        run_ctx.tool_results["capture_gps_result"] = {
+                            "ok": True,
+                            "mismatch": False,
+                            "message": "Captured your device GPS location in the Add Plot drawer.",
+                        }
+                else:
+                    err_txt = str(gps_action_res.get("error") or "").strip()
+                    run_ctx.tool_results["capture_gps_result"] = {
+                        "ok": False,
+                        "message": (
+                            f"Could not capture device GPS ({err_txt}). "
+                            "Drop a pin on the map, search a village/GN, or upload a parcel boundary "
+                            "file in the Add Plot drawer."
+                            if err_txt
+                            else (
+                                "Could not capture device GPS. Drop a pin on the map, search a "
+                                "village/GN, or upload a parcel boundary file in the Add Plot drawer."
+                            )
+                        ),
+                    }
+
+            # 3b. Handle attached photos/PDFs reconciled on Watch (supplier list vs single plot)
+            if run_ctx.attachment_readings is not None:
+                mm = run_ctx.attachment_readings
+                if mm.supplier_list_rows:
+                    draft_fn = _get_watch_tool("draft_plots_from_list")
+                    if draft_fn is not None:
+                        draft_fn()
+                elif any(v.value is not None for v in mm.merged_fields.values()) or hints:
+                    fill_fn = _get_watch_tool("fill_add_plot_form")
+                    if fill_fn is not None:
+                        mf = mm.merged_fields
+                        fill_fn(
+                            owner_name=(
+                                mf["owner_name"].value
+                                if mf.get("owner_name") and mf["owner_name"].value is not None
+                                else None
+                            ),
+                            acres=(
+                                mf["acres"].value
+                                if mf.get("acres") and mf["acres"].value is not None
+                                else hints.get("acres")
+                            ),
+                            roods=(
+                                mf["roods"].value
+                                if mf.get("roods") and mf["roods"].value is not None
+                                else hints.get("roods")
+                            ),
+                            perches=(
+                                mf["perches"].value
+                                if mf.get("perches") and mf["perches"].value is not None
+                                else hints.get("perches")
+                            ),
+                            district=(
+                                mf["district"].value
+                                if mf.get("district") and mf["district"].value is not None
+                                else hints.get("district")
+                            ),
+                            gn_division=(
+                                mf["gn_division"].value
+                                if mf.get("gn_division") and mf["gn_division"].value is not None
+                                else None
+                            ),
+                            permit_code=(
+                                mf["permit_number"].value
+                                if mf.get("permit_number") and mf["permit_number"].value
+                                else hints.get("permit_number")
+                            ),
+                            legality_tier=mm.legality_tier,
+                            low_confidence_fields=list(mm.low_confidence_fields),
+                        )
+                    if run_ctx.proposed_pin is None:
+                        if mf_gn := (mm.merged_fields.get("gn_division") if mm.merged_fields else None):
+                            if mf_gn.value:
+                                mf_dist = mm.merged_fields.get("district")
+                                center_fn = _get_watch_tool("center_map_on_village")
+                                if center_fn is not None:
+                                    center_fn(
+                                        village_name=str(mf_gn.value),
+                                        district=str(mf_dist.value) if mf_dist and mf_dist.value else None,
+                                    )
+                else:
+                    run_ctx.raw_actions.append(
+                        {
+                            "type": "FILL_ADD_PLOT_FORM",
+                            "payload": {
+                                "open_drawer": True,
+                                "fields": {},
+                                "low_confidence_fields": [],
+                                "badge_text": (
+                                    mm.degraded_reason
+                                    or "Could not read fields clearly. Please enter details below."
+                                ),
+                            },
+                        }
+                    )
+
+            # 3c. Handle "capture current location" cleanly on Watch (never welcome fallback)
+            if _is_capture_location_request(msg) and not run_ctx.pending_client_actions:
+                loc_fn = _get_watch_tool("use_device_location")
+                if loc_fn is not None:
+                    loc_fn()
+
             # Check for explicit plot ref e.g. "KL-DOD-101", "PLOT-02", "KAL-002"
             plot_ref_arg = extract_plot_ref(msg)
 
-            if any(kw in lower for kw in ("watchdog", "scan", "clearing", "alert", "encroach")):
+            if run_ctx.pending_client_actions:
+                pass
+            elif any(kw in lower for kw in ("watchdog", "scan", "clearing", "alert", "encroach")):
                 self._tool_run_watchdog_sweep(run_ctx, batch_id=batch_id)
                 self._tool_filter_workspace_view(
                     run_ctx,
@@ -2494,23 +2903,28 @@ class AtlasAgentService:
                     reserve_name=reserve,
                 )
             elif plot_ref_arg or selected_plot_id or "why" in lower or "flagged" in lower:
-                self._tool_filter_workspace_view(
-                    run_ctx,
-                    batch_id=batch_id,
-                    filter_mode="ALL" if (plot_ref_arg or selected_plot_id) else "FLAGGED",
-                    plot_id=selected_plot_id if not plot_ref_arg else None,
-                    plot_ref=plot_ref_arg,
+                has_add_plot_activity = bool(
+                    run_ctx.tool_results.get("fill_add_plot_form")
+                    or run_ctx.tool_results.get("capture_gps_result")
                 )
-                if run_ctx.matched_plots:
-                    top = run_ctx.matched_plots[0]
-                    rule_id = str(top.get("verdict_rule_id") or "CASE_4_RP_REPLANTING_REVIEW")
-                    tier_num = top.get("legality_tier")
-                    self._tool_generate_fix_card(
+                if not has_add_plot_activity:
+                    self._tool_filter_workspace_view(
                         run_ctx,
-                        rule_id=rule_id,
-                        legality_tier=tier_num if tier_num in (1, 2, 3) else 2,
-                        nearest_reserve_name=top.get("nearest_reserve_name"),
+                        batch_id=batch_id,
+                        filter_mode="ALL" if (plot_ref_arg or selected_plot_id) else "FLAGGED",
+                        plot_id=selected_plot_id if not plot_ref_arg else None,
+                        plot_ref=plot_ref_arg,
                     )
+                    if run_ctx.matched_plots:
+                        top = run_ctx.matched_plots[0]
+                        rule_id = str(top.get("verdict_rule_id") or "CASE_4_RP_REPLANTING_REVIEW")
+                        tier_num = top.get("legality_tier")
+                        self._tool_generate_fix_card(
+                            run_ctx,
+                            rule_id=rule_id,
+                            legality_tier=tier_num if tier_num in (1, 2, 3) else 2,
+                            nearest_reserve_name=top.get("nearest_reserve_name"),
+                        )
             elif any(kw in lower for kw in ("red", "amber", "green", "show plots", "filter")):
                 f_mode = "ALL"
                 if "red" in lower:
@@ -2525,14 +2939,23 @@ class AtlasAgentService:
                     filter_mode=f_mode,
                 )
 
-        # 4. Always ground with verbatim SQLite FTS5 EUDR citations
-        kb_query = _extract_search_query_for_kb(
-            message=msg,
-            active_tab=run_ctx.active_tab,
-            hints=hints,
-            matched_plots=run_ctx.matched_plots,
+        # 4. Ground with verbatim SQLite FTS5 EUDR citations (skip on pure GPS capture/intake turns)
+        skip_kb_for_action = (
+            run_ctx.active_tab == "watch"
+            and (
+                bool(run_ctx.pending_client_actions)
+                or bool(run_ctx.tool_results.get("fill_add_plot_form"))
+                or bool(run_ctx.tool_results.get("capture_gps_result"))
+            )
         )
-        self._tool_search_eudr_knowledge_base(run_ctx, kb_query)
+        if not skip_kb_for_action:
+            kb_query = _extract_search_query_for_kb(
+                message=msg,
+                active_tab=run_ctx.active_tab,
+                hints=hints,
+                matched_plots=run_ctx.matched_plots,
+            )
+            self._tool_search_eudr_knowledge_base(run_ctx, kb_query)
 
         # 5. Synthesize grounded reply via GEMINI_ATLAS_MODEL (with deterministic trilingual fallback)
         ai_res = await self._ai_gateway.generate_atlas_reply(
@@ -2613,6 +3036,17 @@ class AtlasAgentService:
 
         def _enforce_tool_limit(tool: Any, args: dict[str, Any], tool_context: Any) -> dict[str, Any] | None:
             _ = tool_context
+            tool_name = str(getattr(tool, "name", "") or getattr(tool, "__name__", "") or "")
+            has_unread_docs = run_ctx.attachment_readings is None and any(
+                att.kind == "document" and att.data_bytes for att in run_ctx.attachments
+            )
+            if has_unread_docs and tool_name != "read_attachments":
+                return {
+                    "error": (
+                        "Unread photo/PDF attachment(s) are in RAM and will be lost after this turn. "
+                        "Call read_attachments() FIRST before any other tool."
+                    )
+                }
             if tool_call_state["count"] >= max_calls:
                 return {
                     "error": (
@@ -2623,7 +3057,6 @@ class AtlasAgentService:
             tool_call_state["count"] += 1
             stream_state["accumulated"] = ""
             stream_state["emitted"] = ""
-            tool_name = str(getattr(tool, "name", "") or getattr(tool, "__name__", "") or "")
             if tool_name and run_ctx.event_queue is not None:
                 _emit_stream_event(
                     run_ctx,
@@ -2672,6 +3105,50 @@ class AtlasAgentService:
                         redact_pii({"active_view": watch_view, "plot_filter": watch_filter}),
                         ensure_ascii=False,
                     )
+                )
+            add_plot_open = bool(run_ctx.screen_context.get("add_plot_open"))
+            add_plot_form = run_ctx.screen_context.get("add_plot_form")
+            hdx_gps_loc = run_ctx.screen_context.get("hdx_gps_location")
+            if add_plot_open or isinstance(add_plot_form, dict) or isinstance(hdx_gps_loc, dict):
+                add_ctx_payload: dict[str, Any] = {
+                    "add_plot_open": add_plot_open,
+                    "add_plot_way": run_ctx.screen_context.get("add_plot_way"),
+                    "add_plot_form": add_plot_form if isinstance(add_plot_form, dict) else {},
+                    "has_geometry": isinstance(run_ctx.screen_context.get("geometry"), dict),
+                    "hdx_gps_location": hdx_gps_loc if isinstance(hdx_gps_loc, dict) else None,
+                }
+                if (
+                    isinstance(add_plot_form, dict)
+                    and isinstance(hdx_gps_loc, dict)
+                    and (hdx_gps_loc.get("district") or not hdx_gps_loc.get("in_sri_lanka", True))
+                ):
+                    from types import SimpleNamespace
+
+                    _, dec_p = validate_and_normalize_permit_code(
+                        str(add_plot_form.get("permit_code") or "") or None,
+                        rule_pack=self._rule_pack,
+                    )
+                    inferred_d = None
+                    if not add_plot_form.get("district") and add_plot_form.get("gn_division") and self._gis_index:
+                        gn_hit = self._gis_index.find_gn_centroid(str(add_plot_form["gn_division"]))
+                        if gn_hit is not None:
+                            inferred_d = gn_hit.get("district")
+                    guard_check = check_gps_vs_deed_location_guard(
+                        hdx_result=SimpleNamespace(
+                            in_sri_lanka=bool(hdx_gps_loc.get("in_sri_lanka", True)),
+                            district=hdx_gps_loc.get("district"),
+                            gn_division=hdx_gps_loc.get("gn_division"),
+                        ),
+                        deed_district=add_plot_form.get("district"),
+                        deed_gn=add_plot_form.get("gn_division"),
+                        decoded_permit=dec_p,
+                        inferred_deed_district=inferred_d,
+                    )
+                    if guard_check.blocked:
+                        add_ctx_payload["gps_deed_mismatch"] = guard_check.message
+                prompt_sections.append(
+                    "Live Add-Plot drawer state: "
+                    + json.dumps(redact_pii(add_ctx_payload), ensure_ascii=False)
                 )
             # Strictly resolve selected_plot_id against tenant-scoped active_plots
             sel_id_raw = run_ctx.screen_context.get("selected_plot_id")
@@ -2737,14 +3214,30 @@ class AtlasAgentService:
             )
         doc_atts = [a for a in run_ctx.attachments if a.kind == "document"]
         struct_atts = [a for a in run_ctx.attachments if a.kind == "structured"]
+        if doc_atts:
+            if run_ctx.active_tab == "watch":
+                prompt_sections.append(
+                    f"MANDATORY FIRST STEP: The user attached {len(doc_atts)} photo/PDF file(s) strictly "
+                    "in RAM for this turn only. Call read_attachments() FIRST before any other tool so all "
+                    "files are read in one pass before RAM is cleared. After reading, call draft_plots_from_list() "
+                    "ONLY if intake_mode is 'supplier_list'; otherwise call fill_add_plot_form() with reconciled "
+                    "single-plot deed/permit fields (and center_map_on_village() if village/GN is known)."
+                )
+            else:
+                prompt_sections.append(
+                    f"MANDATORY FIRST STEP: The user attached {len(doc_atts)} photo/PDF file(s) strictly "
+                    "in RAM for this turn only. Call read_attachments() FIRST before any other tool so all "
+                    "files are read in one pass before RAM is cleared."
+                )
         if run_ctx.message:
             effective_user_input = run_ctx.message
         elif doc_atts:
             if run_ctx.active_tab == "watch":
                 effective_user_input = (
-                    f"The user attached {len(doc_atts)} file(s). Call read_attachments() now, "
-                    "then call draft_plots_from_list() if supplier rows are extracted, and summarize "
-                    "concisely for human review without saving."
+                    f"The user attached {len(doc_atts)} file(s). Call read_attachments() now. "
+                    "If intake_mode is 'supplier_list', call draft_plots_from_list() for human review "
+                    "without saving. Otherwise call fill_add_plot_form() to open and populate the "
+                    "Add Plot drawer and summarize concisely."
                 )
             else:
                 effective_user_input = (
@@ -2847,6 +3340,39 @@ class AtlasAgentService:
                 err_detail,
             )
             final_text = ""
+
+        # Post-turn safety net: never drop unread RAM-only photo/PDF attachments
+        still_unread = run_ctx.attachment_readings is None and any(
+            att.kind == "document" and att.data_bytes for att in run_ctx.attachments
+        )
+        if still_unread:
+            tool_map = {fn.__name__: fn for fn in tools}
+            read_fn = tool_map.get("read_attachments")
+            if read_fn is not None:
+                read_out = await read_fn()
+                if run_ctx.active_tab == "watch":
+                    if read_out.get("intake_mode") == "supplier_list" and "draft_plots_from_list" in tool_map:
+                        tool_map["draft_plots_from_list"]()
+                    elif read_out.get("merged_fields") and "fill_add_plot_form" in tool_map:
+                        mf = read_out["merged_fields"]
+                        tool_map["fill_add_plot_form"](
+                            owner_name=(mf.get("owner_name") or {}).get("value"),
+                            acres=(mf.get("acres") or {}).get("value"),
+                            roods=(mf.get("roods") or {}).get("value"),
+                            perches=(mf.get("perches") or {}).get("value"),
+                            district=(mf.get("district") or {}).get("value"),
+                            gn_division=(mf.get("gn_division") or {}).get("value"),
+                            permit_code=(mf.get("permit_number") or {}).get("value"),
+                            legality_tier=read_out.get("legality_tier"),
+                            low_confidence_fields=read_out.get("low_confidence_fields"),
+                        )
+                        gn_val = (mf.get("gn_division") or {}).get("value")
+                        if run_ctx.proposed_pin is None and gn_val and "center_map_on_village" in tool_map:
+                            tool_map["center_map_on_village"](
+                                village_name=str(gn_val),
+                                district=(mf.get("district") or {}).get("value"),
+                            )
+                final_text = ""
 
         if final_text.strip():
             body, suggestions = parse_suggestions_from_reply(final_text)
@@ -3124,6 +3650,14 @@ class AtlasAgentService:
                                 and float(acc_val) >= 0.0
                             ):
                                 safe_screen_ctx["gps_accuracy_m"] = float(acc_val)
+                            if self._gis_index is not None:
+                                hdx_gps = self._gis_index.lookup_hdx_adm4(safe_screen_ctx["geometry"])
+                                safe_screen_ctx["hdx_gps_location"] = {
+                                    "in_sri_lanka": hdx_gps.in_sri_lanka,
+                                    "district": hdx_gps.district,
+                                    "ds_division": hdx_gps.ds_division,
+                                    "gn_division": hdx_gps.gn_division,
+                                }
 
             # 0b. Handle explicit Yes/No confirmation card click or spoken/typed confirmation
             if active_tab == "watch" and tenant_uid:

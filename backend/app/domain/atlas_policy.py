@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from app.domain.permit import validate_and_normalize_permit_code
 from app.domain.pii import redact_pii, redact_pii_in_text
 from app.domain.remediation import LanguageCode
 
@@ -57,6 +58,7 @@ ALLOWED_UI_ACTION_TYPES: frozenset[str] = frozenset(
         "PROPOSE_PIN",
         "START_GPS_WALK",
         "OPEN_DRAFT_PLOTS_REVIEW",
+        "FILL_ADD_PLOT_FORM",
         "REFRESH_GROUP",
         "GROUP_DELETED",
         "WORKSPACE_RESET",
@@ -775,17 +777,51 @@ def sanitize_ui_actions(actions: list[dict[str, Any]]) -> list[dict[str, Any]]:
         raw_payload = action.get("payload")
         payload = dict(raw_payload) if isinstance(raw_payload, dict) else {}
 
-        if action_type == "FILL_FORM":
+        if action_type in {"FILL_FORM", "FILL_ADD_PLOT_FORM"}:
             raw_fields = payload.get("fields")
             if isinstance(raw_fields, dict):
-                safe_fields = {
-                    k: v
-                    for k, v in raw_fields.items()
-                    if str(k).strip().lower() not in FORBIDDEN_FORM_KEYS
-                }
+                safe_fields: dict[str, Any] = {}
+                for k, v in raw_fields.items():
+                    key_lower = str(k).strip().lower()
+                    if key_lower in FORBIDDEN_FORM_KEYS:
+                        continue
+                    if key_lower in {"permit_code", "permit_number"}:
+                        if v is None:
+                            continue
+                        valid_code, _ = validate_and_normalize_permit_code(str(v))
+                        if valid_code is None:
+                            continue
+                        safe_fields[k] = valid_code
+                        continue
+                    safe_fields[k] = v
                 payload["fields"] = safe_fields
             for forbidden in FORBIDDEN_FORM_KEYS:
                 payload.pop(forbidden, None)
+            if action_type == "FILL_ADD_PLOT_FORM":
+                prop_pin = payload.get("proposed_pin")
+                if isinstance(prop_pin, dict):
+                    p_lat = prop_pin.get("lat")
+                    p_lon = prop_pin.get("lon")
+                    if (
+                        isinstance(p_lat, (int, float))
+                        and not isinstance(p_lat, bool)
+                        and isinstance(p_lon, (int, float))
+                        and not isinstance(p_lon, bool)
+                        and -90.0 <= float(p_lat) <= 90.0
+                        and -180.0 <= float(p_lon) <= 180.0
+                        and not (abs(float(p_lat)) < 1e-6 and abs(float(p_lon)) < 1e-6)
+                    ):
+                        payload["proposed_pin"] = {
+                            **prop_pin,
+                            "lat": round(float(p_lat), 6),
+                            "lon": round(float(p_lon), 6),
+                            "confirmed": False,
+                            "label": str(prop_pin.get("label") or "From your photo, please confirm").strip(),
+                        }
+                    else:
+                        payload.pop("proposed_pin", None)
+                else:
+                    payload.pop("proposed_pin", None)
 
         if action_type == "CENTER_MAP":
             payload["is_exact_plot_gps"] = False

@@ -11,7 +11,13 @@ from app.domain.arp import (
     convert_ha_to_arp,
     parse_arp_string,
 )
-from app.domain.permit import check_four_way_consistency, decode_rdd_permit
+from app.domain.permit import (
+    check_four_way_consistency,
+    check_gps_vs_deed_location_guard,
+    decode_rdd_permit,
+    is_valid_rdd_permit_code,
+    validate_and_normalize_permit_code,
+)
 from app.domain.rule_pack import load_rule_pack
 
 RULE_PACK_PATH = Path(__file__).resolve().parents[1] / "rule_packs" / "EUDR_SL_RUBBER_2026.json"
@@ -124,3 +130,73 @@ def test_four_way_consistency_check_match_and_mismatch() -> None:
     assert mismatched.deed_vs_gps_area == "MISMATCH"
     assert mismatched.deed_vs_hdx_location == "MISMATCH"
     assert mismatched.permit_vs_hdx_district == "MATCH"
+
+
+def test_validate_and_normalize_permit_code_rejects_placeholders() -> None:
+    code, dec = validate_and_normalize_permit_code(" 2022/1/rp/04/s/kl/0042 ", rule_pack=RULE_PACK)
+    assert code == "2022/1/RP/04/S/KL/0042"
+    assert dec is not None and dec.valid is True
+    assert is_valid_rdd_permit_code("2022/1/RP/04/S/KL/0042", rule_pack=RULE_PACK) is True
+
+    for bad in ("", "   ", None, "Title deed", "Not provided", "Deed #1234", "2022/1/XX/04/S/KL/0042"):
+        norm, bad_dec = validate_and_normalize_permit_code(bad, rule_pack=RULE_PACK)
+        assert norm is None
+        assert is_valid_rdd_permit_code(bad, rule_pack=RULE_PACK) is False
+        if bad and bad.strip():
+            assert bad_dec is not None and bad_dec.valid is False
+
+
+def test_check_gps_vs_deed_location_guard() -> None:
+    from types import SimpleNamespace
+
+    kalutara_hdx = SimpleNamespace(in_sri_lanka=True, district="Kalutara", gn_division="Dodangoda")
+    kalutara_other_gn = SimpleNamespace(in_sri_lanka=True, district="Kalutara", gn_division="Neboda")
+    gampaha_hdx = SimpleNamespace(in_sri_lanka=True, district="Gampaha", gn_division="Heiyanthuduwa East")
+    outside_hdx = SimpleNamespace(in_sri_lanka=False, district=None, gn_division=None, message="Outside Sri Lanka.")
+    kl_permit = decode_rdd_permit("2022/1/RP/04/S/KL/0042", rule_pack=RULE_PACK)
+
+    ok_match = check_gps_vs_deed_location_guard(
+        hdx_result=kalutara_hdx,
+        deed_district="Kalutara",
+        deed_gn="Dodangoda",
+        decoded_permit=kl_permit,
+    )
+    assert ok_match.status == "MATCH"
+    assert ok_match.blocked is False
+
+    gn_diff = check_gps_vs_deed_location_guard(
+        hdx_result=kalutara_other_gn,
+        deed_district="Kalutara",
+        deed_gn="Dodangoda",
+    )
+    assert gn_diff.status == "GN_DIFF"
+    assert gn_diff.blocked is False
+
+    dist_mismatch = check_gps_vs_deed_location_guard(
+        hdx_result=gampaha_hdx,
+        deed_district="Kalutara",
+        deed_gn="Dodangoda",
+    )
+    assert dist_mismatch.status == "DISTRICT_MISMATCH"
+    assert dist_mismatch.blocked is True
+    assert "Dodangoda, Kalutara" in dist_mismatch.message
+    assert "Heiyanthuduwa East, Gampaha" in dist_mismatch.message
+
+    permit_mismatch = check_gps_vs_deed_location_guard(
+        hdx_result=gampaha_hdx,
+        decoded_permit=kl_permit,
+    )
+    assert permit_mismatch.status == "DISTRICT_MISMATCH"
+    assert permit_mismatch.blocked is True
+    assert "Kalutara" in permit_mismatch.message
+
+    outside = check_gps_vs_deed_location_guard(
+        hdx_result=outside_hdx,
+        deed_district="Kalutara",
+    )
+    assert outside.status == "OUTSIDE_SRI_LANKA"
+    assert outside.blocked is True
+
+    no_deed_info = check_gps_vs_deed_location_guard(hdx_result=gampaha_hdx)
+    assert no_deed_info.status == "MATCH"
+    assert no_deed_info.blocked is False

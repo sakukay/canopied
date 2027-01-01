@@ -291,6 +291,10 @@
   .watch-page .maphint .btn{margin-left:auto}
   .watch-page .ferr{display:none;font-size:12.5px;color:var(--block)}
   .watch-page .field.bad .ferr{display:block}
+  .watch-page .field.needs-review .input{background:var(--review-bg);box-shadow:inset 0 0 0 1.5px var(--review)}
+  .watch-page .review-hint{font-size:12px;font-weight:500;color:var(--review);margin-top:4px;display:inline-flex;align-items:center;gap:4px}
+  .watch-page .filled-badge{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:12px;background:var(--lime-soft);color:var(--ink);font-size:12.5px;font-weight:500}
+  .watch-page .loc-mismatch-banner{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:12px;background:var(--review-bg);color:#7A4A00;box-shadow:inset 0 0 0 1px var(--review);font-size:12.5px;line-height:1.45}
   .watch-page details.more{border-radius:14px;box-shadow:inset 0 0 0 1px var(--line)}
   .watch-page details.more summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:8px;padding:12px 14px;font-weight:500;font-size:14px}
   .watch-page details.more summary::-webkit-details-marker{display:none}
