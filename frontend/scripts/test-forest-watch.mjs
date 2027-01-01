@@ -206,3 +206,58 @@ test("Forest Watch slice hygiene: legacy files deleted, zero lucide-react, zero 
     );
   }
 });
+
+test("Issue #74: adaptive zero-overlap bottom controls dock stays mounted across all left-pane modes", () => {
+  const watchClient = fs.readFileSync(
+    path.join(FRONTEND_DIR, "src", "components", "watch", "ForestWatchClient.tsx"),
+    "utf8",
+  );
+  const watchCss = fs.readFileSync(
+    path.join(FRONTEND_DIR, "src", "styles", "watch.css"),
+    "utf8",
+  );
+  const assistantPanel = fs.readFileSync(
+    path.join(FRONTEND_DIR, "src", "components", "shell", "AssistantPanel.tsx"),
+    "utf8",
+  );
+
+  const dockStart = watchClient.indexOf('className="watch-bottom-dock"');
+  assert.ok(dockStart !== -1);
+  const dockEnd = watchClient.indexOf("{/* Mini map + Work views */}", dockStart);
+  assert.ok(dockEnd !== -1);
+  const dockBlock = watchClient.slice(dockStart, dockEnd);
+  assert.equal(dockBlock.includes('leftMode !== "add"'), false);
+  assert.ok(dockBlock.includes('className="stepper glass-dark"'));
+  assert.ok(dockBlock.includes('className="cmdbar glass-dark"'));
+  assert.ok(dockBlock.includes('className="mapctl"'));
+  // Visual and keyboard Tab order match: dock controls precede map controls in DOM
+  assert.ok(dockBlock.indexOf('className="watch-dock-controls"') < dockBlock.indexOf('className="mapctl"'));
+  assert.ok(watchClient.includes('aria-live="polite" aria-atomic="true"'));
+  assert.equal(watchClient.includes('<span className="sv" aria-label='), false);
+  assert.ok(watchClient.includes("data-lp-state={lpState}"));
+  assert.ok(watchClient.includes("data-left-mode={leftMode}"));
+  assert.ok(watchClient.includes('data-atlas-open={assistantOpen ? "true" : "false"}'));
+  assert.ok(watchClient.includes("Plot ${currentPlotIndex} of ${activePlots.length}"));
+  assert.ok(watchClient.includes("sv-compact"));
+  assert.ok(watchClient.includes("sv-full"));
+  assert.ok(watchClient.includes("cmdbar-trigger"));
+  assert.ok(watchClient.includes("aria-expanded={assistantOpen}"));
+  assert.ok(watchClient.includes("Ask ${BRAND.assistantName}"));
+
+  assert.ok(watchClient.includes("watchDockRef"));
+  assert.ok(watchClient.includes("ResizeObserver"));
+  assert.ok(watchClient.includes("--watch-dock-h"));
+  assert.ok(watchCss.includes("--watch-lp-clear"));
+  assert.ok(watchCss.includes("--watch-dock-h"));
+  assert.ok(watchCss.includes(".watch-bottom-dock"));
+  assert.ok(watchCss.includes(".watch-dock-controls"));
+  assert.ok(watchCss.includes('data-lp-state="collapsed"'));
+  assert.ok(watchCss.includes('data-lp-state="wide"'));
+  assert.ok(watchCss.includes("body.atlas-open .watch-page .watch-bottom-dock"));
+  assert.ok(
+    watchCss.includes('body.rail-wide.atlas-open .watch-page[data-lp-state="wide"] .leaflet-bottom.leaflet-right'),
+  );
+  assert.ok(watchCss.includes("max-width:max(0px,calc(100vw - var(--watch-lp-clear) - 444px))"));
+  assert.ok(watchCss.includes("body.work .watch-page .watch-bottom-dock"));
+  assert.ok(assistantPanel.includes('document.body.classList.toggle("atlas-wide", open && wide)'));
+});

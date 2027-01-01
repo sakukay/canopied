@@ -1,6 +1,13 @@
 /* Forest Watch: full-screen map, group bar, 3-size plots panel, summary cards, volume checks & export */
 
 @layer components {
+  .watch-page{--watch-lp-clear:96px;--watch-dock-h:44px}
+  body.rail-wide .watch-page{--watch-lp-clear:268px}
+  .watch-page[data-lp-state="open"]{--watch-lp-clear:468px}
+  body.rail-wide .watch-page[data-lp-state="open"]{--watch-lp-clear:640px}
+  .watch-page[data-lp-state="wide"]{--watch-lp-clear:728px}
+  body.rail-wide .watch-page[data-lp-state="wide"]{--watch-lp-clear:900px}
+
   .watch-page .batch-head{position:fixed;z-index:24;left:100px;top:16px;color:#fff;max-width:365px;transition:left var(--t-norm) var(--ease-out)}
   body.rail-wide .watch-page .batch-head{left:272px}
   .watch-page .batch-head .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:6px}
@@ -118,8 +125,8 @@
   .watch-page .photo-drop:hover{border-color:var(--forest-3)}
 
   /* right summary cards */
-  .watch-page .rc{position:fixed;z-index:20;right:12px;top:96px;width:320px;display:grid;gap:10px;align-content:start;max-height:calc(100dvh - 176px);overflow:auto;padding:2px;transition:transform var(--t-slow) var(--ease-out),opacity var(--t-norm),width var(--t-slow) var(--ease-out)}
-  body.atlas-open .watch-page .rc{transform:translateX(calc(100% + 40px));opacity:0}
+  .watch-page .rc{position:fixed;z-index:20;right:12px;top:96px;width:320px;display:grid;gap:10px;align-content:start;max-height:calc(100dvh - 168px - var(--watch-dock-h,44px));overflow:auto;padding:2px;transition:transform var(--t-slow) var(--ease-out),opacity var(--t-norm),visibility var(--t-norm),width var(--t-slow) var(--ease-out)}
+  body.atlas-open .watch-page .rc{transform:translateX(calc(100% + 40px));opacity:0;pointer-events:none;visibility:hidden}
   .watch-page .rc.wide{width:460px}
   .watch-page .rc.wide .kpis{grid-template-columns:1fr 1fr}
   .watch-page .rc.wide .kpis .kpi:first-child{grid-column:1/-1}
@@ -152,18 +159,86 @@
   .watch-page .alert .ab .btn{background:#fff;padding:0 11px;gap:6px}
 
   /* map overlays */
-  .watch-page .mapctl{position:fixed;z-index:20;right:16px;bottom:16px;display:flex;gap:8px;align-items:center}
+  .watch-page .watch-bottom-dock{display:contents}
+  .watch-page .watch-dock-controls{display:contents}
+  .watch-page .mapctl{position:fixed;z-index:20;right:16px;bottom:16px;display:flex;gap:8px;align-items:center;transition:right var(--t-slow) var(--ease-out),opacity var(--t-norm)}
   .watch-page .zoomp{display:flex;border-radius:var(--pill);background:#fff;box-shadow:var(--sh-soft);overflow:hidden}
   .watch-page .zoomp button{width:44px;height:44px;border:0;background:transparent;font-size:18px;display:grid;place-items:center}
   .watch-page .zoomp button:hover{background:var(--surface-2)}
-  .watch-page .cmdbar{position:fixed;z-index:20;bottom:16px;left:50%;transform:translateX(-50%);width:min(520px,calc(100vw - 920px));min-width:340px;display:flex;align-items:center;gap:10px;padding:6px 6px 6px 8px;border-radius:var(--pill);transition:opacity var(--t-norm)}
+  .watch-page .cmdbar{position:fixed;z-index:20;bottom:16px;left:50%;transform:translateX(-50%);width:min(520px,calc(100vw - 920px));min-width:340px;display:flex;align-items:center;gap:10px;padding:6px 6px 6px 8px;border-radius:var(--pill);transition:opacity var(--t-norm),left var(--t-norm) var(--ease-out),right var(--t-norm) var(--ease-out)}
+  .watch-page .cmdbar .cmdbar-trigger{flex:none;display:inline-flex;align-items:center;justify-content:center;border:0;background:transparent;padding:0;color:#fff;border-radius:50%;transition:background var(--t-fast),transform var(--t-fast) var(--ease-out)}
+  .watch-page .cmdbar .cmdbar-trigger-label{display:none}
   .watch-page .cmdbar input{flex:1;border:0;background:transparent;outline:0;font-size:15px;color:#fff}
   .watch-page .cmdbar input::placeholder{color:rgba(255,255,255,.7)}
-  .watch-page .stepper{position:fixed;z-index:20;bottom:80px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;padding:5px;border-radius:var(--pill)}
-  .watch-page .stepper button{width:36px;height:36px;border-radius:50%;border:0;background:rgba(255,255,255,.14);color:#fff;display:grid;place-items:center}
-  .watch-page .stepper button:hover{background:rgba(255,255,255,.26)}
-  .watch-page .stepper .sv{background:transparent;border-radius:0;display:inline;padding:0 12px;font-size:13px;color:rgba(255,255,255,.85);white-space:nowrap}
+  .watch-page .stepper{position:fixed;z-index:20;bottom:80px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;padding:5px;border-radius:var(--pill);transition:opacity var(--t-norm),left var(--t-norm) var(--ease-out),right var(--t-norm) var(--ease-out)}
+  .watch-page .stepper button{width:36px;height:36px;border-radius:50%;border:0;background:rgba(255,255,255,.14);color:#fff;display:grid;place-items:center;transition:background var(--t-fast)}
+  .watch-page .stepper button:hover:not(:disabled){background:rgba(255,255,255,.26)}
+  .watch-page .stepper button:disabled{opacity:.4;cursor:not-allowed}
+  .watch-page .stepper .sv{background:transparent;border-radius:0;display:inline;padding:0 12px;font-size:13px;color:rgba(255,255,255,.85);white-space:nowrap;font-variant-numeric:tabular-nums}
   .watch-page .stepper .sv b{color:#fff;font-size:15px}
+  .watch-page .stepper .sv-compact{display:none}
+
+  /* adaptive zero-overlap docking when left pane or assistant drawer is open */
+  .watch-page:not([data-lp-state="collapsed"]) .watch-bottom-dock,
+  body.atlas-open .watch-page .watch-bottom-dock{position:fixed;z-index:20;right:16px;bottom:16px;display:flex;flex-direction:row;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;max-width:max(0px,calc(100vw - var(--watch-lp-clear) - 16px));transition:right var(--t-slow) var(--ease-out),opacity var(--t-norm),visibility var(--t-norm)}
+  .watch-page:not([data-lp-state="collapsed"]) .watch-dock-controls,
+  body.atlas-open .watch-page .watch-dock-controls{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .watch-page:not([data-lp-state="collapsed"]) .mapctl,
+  body.atlas-open .watch-page .mapctl{position:static;right:auto;bottom:auto;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .watch-page:not([data-lp-state="collapsed"]) .watch-layer-btn,
+  body.atlas-open .watch-page .watch-layer-btn{max-width:100%;min-width:0}
+  .watch-page:not([data-lp-state="collapsed"]) .stepper,
+  body.atlas-open .watch-page .stepper{position:static;left:auto;bottom:auto;transform:none;height:44px;padding:4px;gap:2px;flex:none}
+  .watch-page:not([data-lp-state="collapsed"]) .stepper .proposed,
+  body.atlas-open .watch-page .stepper .proposed,
+  .watch-page:not([data-lp-state="collapsed"]) .stepper .sv-full,
+  body.atlas-open .watch-page .stepper .sv-full{display:none}
+  .watch-page:not([data-lp-state="collapsed"]) .stepper .sv-compact,
+  body.atlas-open .watch-page .stepper .sv-compact{display:inline}
+  .watch-page:not([data-lp-state="collapsed"]) .stepper .sv,
+  body.atlas-open .watch-page .stepper .sv{padding:0 7px;font-size:13px}
+  .watch-page:not([data-lp-state="collapsed"]) .stepper .sv b,
+  body.atlas-open .watch-page .stepper .sv b{font-size:14px}
+  .watch-page:not([data-lp-state="collapsed"]) .cmdbar,
+  body.atlas-open .watch-page .cmdbar{position:static;left:auto;bottom:auto;transform:none;width:auto;min-width:0;height:44px;padding:0;gap:0;flex:none;overflow:visible}
+  .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-input,
+  body.atlas-open .watch-page .cmdbar .cmdbar-input,
+  .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-submit,
+  body.atlas-open .watch-page .cmdbar .cmdbar-submit{display:none}
+  .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger,
+  body.atlas-open .watch-page .cmdbar .cmdbar-trigger{height:44px;padding:0 14px 0 7px;gap:8px;border-radius:var(--pill);font-size:13.5px;font-weight:500;white-space:nowrap}
+  .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger:hover,
+  body.atlas-open .watch-page .cmdbar .cmdbar-trigger:hover{background:rgba(255,255,255,.12)}
+  .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger:focus-visible,
+  body.atlas-open .watch-page .cmdbar .cmdbar-trigger:focus-visible{border-radius:var(--pill)}
+  .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger-label,
+  body.atlas-open .watch-page .cmdbar .cmdbar-trigger-label{display:inline}
+
+  /* orb-only compact assistant trigger when wide left pane, expanded rail, or assistant drawer is open */
+  .watch-page[data-lp-state="wide"] .cmdbar,
+  body.rail-wide .watch-page:not([data-lp-state="collapsed"]) .cmdbar,
+  body.atlas-open .watch-page .cmdbar{width:44px;height:44px;border-radius:50%}
+  .watch-page[data-lp-state="wide"] .cmdbar .cmdbar-trigger,
+  body.rail-wide .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger,
+  body.atlas-open .watch-page .cmdbar .cmdbar-trigger{width:44px;height:44px;padding:0;gap:0;border-radius:50%;display:grid;place-items:center}
+  .watch-page[data-lp-state="wide"] .cmdbar .cmdbar-trigger:focus-visible,
+  body.rail-wide .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger:focus-visible,
+  body.atlas-open .watch-page .cmdbar .cmdbar-trigger:focus-visible{border-radius:50%}
+  .watch-page[data-lp-state="wide"] .cmdbar .cmdbar-trigger-label,
+  body.rail-wide .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger-label,
+  body.atlas-open .watch-page .cmdbar .cmdbar-trigger-label{display:none}
+
+  /* clear the open right assistant drawer */
+  body.atlas-open .watch-page .watch-bottom-dock{right:444px;max-width:max(0px,calc(100vw - var(--watch-lp-clear) - 444px))}
+  body.atlas-open .watch-page .mapctl{flex-wrap:wrap;justify-content:flex-end;max-width:100%}
+  body.atlas-open .watch-page[data-lp-state="open"]{--watch-dock-h:96px}
+  body.rail-wide.atlas-open .watch-page[data-lp-state="open"]{--watch-dock-h:148px}
+  body.atlas-open .watch-page[data-lp-state="wide"]{--watch-dock-h:148px}
+  body.atlas-open .watch-page .leaflet-bottom.leaflet-right{right:440px;max-width:max(0px,calc(100vw - var(--watch-lp-clear) - 444px))}
+  body.atlas-wide .watch-page .watch-bottom-dock,
+  body.atlas-wide .watch-page .leaflet-bottom.leaflet-right,
+  body.rail-wide.atlas-open .watch-page[data-lp-state="wide"] .watch-bottom-dock,
+  body.rail-wide.atlas-open .watch-page[data-lp-state="wide"] .leaflet-bottom.leaflet-right{opacity:0;pointer-events:none;visibility:hidden}
   .watch-page .plabel{background:rgba(255,255,255,.94)!important;color:var(--ink)!important;border:0!important;border-radius:var(--pill)!important;padding:3px 9px!important;font:500 12px var(--font)!important;box-shadow:0 4px 12px -4px rgba(0,0,0,.4)!important;white-space:nowrap}
   .watch-page .plabel::before{display:none!important}
   .watch-page .leaflet-tooltip.hovertip{width:max-content!important;max-width:none!important;white-space:nowrap!important;background:rgba(12,26,18,.86)!important;backdrop-filter:blur(12px);border:0!important;color:#fff!important;border-radius:14px!important;padding:10px 14px!important;box-shadow:0 12px 30px -8px rgba(0,0,0,.5)!important;font:13px var(--font)!important}
@@ -175,7 +250,7 @@
   .watch-page .rlabel{background:rgba(14,27,20,.65)!important;border:1px solid rgba(255,122,102,.5)!important;border-radius:999px!important;box-shadow:none!important;color:#FFD9D2!important;font:650 11.5px var(--font)!important;padding:2px 8px!important}
   .watch-page .rlabel::before{display:none!important}
   .watch-page .proposed{position:absolute;top:-10px;right:-6px}
-  .watch-page .leaflet-bottom.leaflet-right{bottom:68px;right:12px}
+  .watch-page .leaflet-bottom.leaflet-right{bottom:calc(var(--watch-dock-h,44px) + 24px);right:12px;max-width:max(0px,calc(100vw - var(--watch-lp-clear) - 16px))}
 
   /* views: volume + export panels */
   .watch-page .view{position:fixed;z-index:22;left:96px;right:296px;top:154px;bottom:12px;display:none;flex-direction:column;overflow:hidden;transition:left var(--t-norm) var(--ease-out)}
@@ -193,11 +268,12 @@
   .watch-page .stage{transition:filter var(--t-slow) var(--ease-out),transform var(--t-slow) var(--ease-out)}
   body.work .watch-page .stage{filter:blur(6px) saturate(.75) brightness(.62);transform:scale(1.03)}
   body.work .watch-page .rc,
+  body.work .watch-page .watch-bottom-dock,
   body.work .watch-page .mapctl,
   body.work .watch-page .cmdbar,
   body.work .watch-page .stepper,
   body.work .watch-page .lp,
-  body.work .watch-page .tr-tools #showList{opacity:0;pointer-events:none}
+  body.work .watch-page .tr-tools #showList{opacity:0;pointer-events:none;visibility:hidden}
 
   .watch-page .mini{position:fixed;z-index:22;right:12px;top:154px;width:272px;padding:12px;display:none;gap:10px}
   body.work .watch-page .mini{display:grid;animation:msg-in var(--t-slow) var(--ease-out)}
@@ -267,12 +343,13 @@
 
   /* map key */
   .watch-page .legend{position:relative}
-  .watch-page .legend .lg-b{position:absolute;right:0;bottom:52px;width:250px;padding:14px;display:none;gap:8px;font-size:13px}
+  .watch-page .legend .lg-b{position:absolute;right:0;bottom:52px;z-index:25;width:250px;padding:14px;display:none;gap:8px;font-size:13px}
   .watch-page .legend.on .lg-b{display:grid;animation:msg-in var(--t-norm) var(--ease-out)}
   .watch-page .legend .li{display:flex;gap:10px;align-items:center}
   .watch-page .legend .sw{width:18px;height:12px;border-radius:3px;border:2px solid}
   .watch-page .lgbtn{height:44px;padding:0 16px;border:0;border-radius:var(--pill);background:#fff;box-shadow:var(--sh-soft);display:inline-flex;gap:8px;align-items:center;font-weight:500;font-size:14px}
-  .watch-page .watch-layer-btn{height:44px;padding:0 14px;border:0;border-radius:var(--pill);background:#fff;color:var(--ink);box-shadow:var(--sh-soft);display:inline-flex;gap:8px;align-items:center;font-weight:500;font-size:13.5px;transition:background var(--t-fast),color var(--t-fast)}
+  .watch-page .watch-layer-btn{height:44px;max-width:196px;padding:0 14px;border:0;border-radius:var(--pill);background:#fff;color:var(--ink);box-shadow:var(--sh-soft);display:inline-flex;gap:8px;align-items:center;font-weight:500;font-size:13.5px;transition:background var(--t-fast),color var(--t-fast)}
+  .watch-page .watch-layer-btn > span:not(.wl-dot){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .watch-page .watch-layer-btn[aria-pressed=true]{background:var(--forest);color:#fff}
   .watch-page .watch-layer-btn .wl-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
   .watch-page .watch-layer-btn[aria-pressed=true] .wl-dot{background:#FF7A66}
@@ -344,17 +421,60 @@
   .watch-page .pin-dot{width:18px;height:18px;border-radius:50%;border:3px solid #0E1B14;box-shadow:0 4px 10px rgba(0,0,0,.4)}
   .watch-page .pin-draft{width:18px;height:18px;border-radius:50%;border:3px solid #0E1B14;background:#C9F24B;box-shadow:0 4px 10px rgba(0,0,0,.4)}
 
-  /* narrow desktop anti-overlap safeguards (1280x800 and rail-wide) */
+  /* narrow desktop anti-overlap safeguards (1280x800, 1024x768, and rail-wide) */
+  @media (max-width:1500px){
+    body.rail-wide .watch-page[data-lp-state="wide"]{--watch-dock-h:96px}
+  }
+  @media (max-width:1480px){
+    body.atlas-open .watch-page[data-lp-state="wide"] .watch-bottom-dock,
+    body.atlas-open .watch-page[data-lp-state="wide"] .leaflet-bottom.leaflet-right{opacity:0;pointer-events:none;visibility:hidden}
+  }
+  @media (max-width:1390px){
+    body.rail-wide.atlas-open .watch-page[data-lp-state="open"] .watch-bottom-dock,
+    body.rail-wide.atlas-open .watch-page[data-lp-state="open"] .leaflet-bottom.leaflet-right{opacity:0;pointer-events:none;visibility:hidden}
+  }
   @media (max-width:1380px){
     .watch-page .batch-head{max-width:260px}
     body.rail-wide .watch-page .batch-head{max-width:220px}
     body.rail-wide .watch-page .viewnav{left:calc(50% + 120px)}
-    .watch-page .cmdbar{width:min(380px,calc(100vw - 740px));min-width:260px}
+    .watch-page[data-lp-state="collapsed"] .cmdbar{width:min(380px,calc(100vw - 740px));min-width:260px}
+  }
+  @media (max-width:1359px){
+    .watch-page:not([data-lp-state="collapsed"]) .cmdbar{width:44px;height:44px;border-radius:50%}
+    .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger{width:44px;height:44px;padding:0;gap:0;border-radius:50%;display:grid;place-items:center}
+    .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger:focus-visible{border-radius:50%}
+    .watch-page:not([data-lp-state="collapsed"]) .cmdbar .cmdbar-trigger-label{display:none}
+    .watch-page[data-lp-state="wide"] .watch-bottom-dock,
+    .watch-page[data-lp-state="wide"] .watch-dock-controls,
+    .watch-page[data-lp-state="wide"] .mapctl{gap:6px}
+    .watch-page[data-lp-state="wide"] .watch-layer-btn{padding:0 11px;gap:6px;font-size:13px}
+    .watch-page[data-lp-state="wide"] .lgbtn{padding:0 12px;gap:6px;font-size:13px}
+    .watch-page[data-lp-state="wide"] .zoomp button{width:38px}
+  }
+  @media (max-width:1320px){
+    .watch-page[data-lp-state="wide"]{--watch-dock-h:96px}
+    body.rail-wide .watch-page[data-lp-state="open"]{--watch-dock-h:96px}
+    body.rail-wide .watch-page[data-lp-state="wide"]{--watch-dock-h:148px}
+    body.rail-wide.atlas-open .watch-page[data-lp-state="collapsed"]{--watch-dock-h:96px}
+  }
+  @media (max-width:1240px){
+    .watch-page[data-lp-state="collapsed"] .cmdbar,
+    .watch-page[data-lp-state="collapsed"] .stepper{left:calc(var(--watch-lp-clear) + (100vw - var(--watch-lp-clear) - 432px) / 2)}
+    .watch-page[data-lp-state="collapsed"] .cmdbar{width:min(440px,calc(100vw - var(--watch-lp-clear) - 448px));min-width:240px}
   }
   @media (max-width:1180px){
     .watch-page .rc{width:280px}
     .watch-page .lp{width:320px}
-    .watch-page .cmdbar{min-width:280px;width:320px}
+    .watch-page .lp.wide{width:480px}
+    body.rail-wide .watch-page .lp.wide{width:min(440px,calc(100vw - 284px))}
+    .watch-page[data-lp-state="open"]{--watch-lp-clear:428px}
+    body.rail-wide .watch-page[data-lp-state="open"]{--watch-lp-clear:600px}
+    .watch-page[data-lp-state="wide"]{--watch-lp-clear:588px}
+    body.rail-wide .watch-page[data-lp-state="wide"]{--watch-lp-clear:720px}
+    body.atlas-open .watch-page[data-lp-state="collapsed"]{--watch-dock-h:96px}
+    body.rail-wide.atlas-open .watch-page[data-lp-state="collapsed"]{--watch-dock-h:148px}
+    body.atlas-open .watch-page:not([data-lp-state="collapsed"]) .watch-bottom-dock,
+    body.atlas-open .watch-page:not([data-lp-state="collapsed"]) .leaflet-bottom.leaflet-right{opacity:0;pointer-events:none;visibility:hidden}
     .watch-page .view{right:12px}
     .watch-page .mini{display:none!important}
     .watch-page .two{grid-template-columns:1fr}
@@ -362,7 +482,29 @@
   }
   @media (max-width:1000px){
     .watch-page .rc{display:none}
-    .watch-page .cmdbar{left:auto;right:76px;transform:none;width:300px;min-width:0}
+    .watch-page .watch-bottom-dock{position:fixed;z-index:20;right:16px;bottom:16px;display:flex;flex-direction:row;flex-wrap:wrap;justify-content:flex-end;align-items:center;gap:8px;max-width:max(0px,calc(100vw - var(--watch-lp-clear) - 16px));transition:right var(--t-slow) var(--ease-out),opacity var(--t-norm),visibility var(--t-norm)}
+    .watch-page .watch-dock-controls{display:flex;align-items:center;gap:8px;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+    .watch-page .mapctl{position:static;right:auto;bottom:auto;flex:0 1 auto;min-width:0;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+    .watch-page .stepper,
+    .watch-page[data-lp-state="collapsed"] .stepper{position:static;left:auto;bottom:auto;transform:none;height:44px;padding:4px;gap:2px;flex:none}
+    .watch-page .stepper .proposed,
+    .watch-page .stepper .sv-full{display:none}
+    .watch-page .stepper .sv-compact{display:inline}
+    .watch-page .stepper .sv{padding:0 7px;font-size:13px}
+    .watch-page .stepper .sv b{font-size:14px}
+    .watch-page .cmdbar,
+    .watch-page[data-lp-state="collapsed"] .cmdbar{position:static;left:auto;bottom:auto;transform:none;width:44px;height:44px;min-width:0;padding:0;gap:0;flex:none;border-radius:50%;overflow:visible}
+    .watch-page .cmdbar .cmdbar-input,
+    .watch-page .cmdbar .cmdbar-submit{display:none}
+    .watch-page .cmdbar .cmdbar-trigger{width:44px;height:44px;padding:0;gap:0;border-radius:50%;display:grid;place-items:center}
+    .watch-page .cmdbar .cmdbar-trigger:focus-visible{border-radius:50%}
+    .watch-page .cmdbar .cmdbar-trigger-label{display:none}
+    body.atlas-open .watch-page .watch-bottom-dock,
+    body.atlas-open .watch-page .leaflet-bottom.leaflet-right{opacity:0;pointer-events:none;visibility:hidden}
+  }
+  @media (max-width:900px){
+    body.rail-wide .watch-page[data-lp-state="wide"] .watch-bottom-dock,
+    body.rail-wide .watch-page[data-lp-state="wide"] .leaflet-bottom.leaflet-right{opacity:0;pointer-events:none;visibility:hidden}
   }
   .watch-page .monly,
   .watch-page .mnav{display:none}
@@ -392,6 +534,7 @@
     .watch-page .tr-tools,
     .watch-page .gacts,
     .watch-page .legend,
+    .watch-page .watch-bottom-dock,
     .watch-page .mapctl,
     .watch-page .cmdbar,
     .watch-page .stepper{display:none!important}
@@ -421,7 +564,7 @@
     .watch-page .lp{left:0!important;right:0;top:auto!important;bottom:calc(58px + env(safe-area-inset-bottom));width:100%!important;height:46dvh;border-radius:22px 22px 0 0;box-shadow:0 -10px 30px -12px rgba(0,0,0,.35)}
     .watch-page .lp.min{transform:none!important;opacity:1!important;pointer-events:auto!important}
     body.work .watch-page .lp{opacity:0!important;pointer-events:none!important}
-    .watch-page .leaflet-bottom.leaflet-right{bottom:calc(var(--watch-sheet,46dvh) + 58px + env(safe-area-inset-bottom) + 6px)!important;left:12px!important;right:auto!important;max-width:calc(100vw - 24px)!important;transition:bottom .36s cubic-bezier(.22,1,.36,1),opacity var(--t-fast)}
+    .watch-page .leaflet-bottom.leaflet-right{top:auto!important;bottom:calc(var(--watch-sheet,46dvh) + 58px + env(safe-area-inset-bottom) + 6px)!important;left:12px!important;right:auto!important;max-width:calc(100vw - 24px)!important;transition:bottom .36s cubic-bezier(.22,1,.36,1),opacity var(--t-fast)}
     .watch-page .leaflet-control-attribution{border-radius:8px!important}
     body.work .watch-page .leaflet-bottom.leaflet-right,
     body:has(.watch-page .lp[data-snap=full]) .watch-page .leaflet-bottom.leaflet-right{opacity:0;pointer-events:none}
