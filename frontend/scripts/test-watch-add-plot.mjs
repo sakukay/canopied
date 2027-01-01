@@ -9,7 +9,7 @@ import ts from "typescript";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FRONTEND_DIR = path.resolve(__dirname, "..");
 
-function transpileTsModule(filePath) {
+function transpileTsModule(filePath, customRequire = null) {
   const source = fs.readFileSync(filePath, "utf8");
   const transpiled = ts.transpileModule(source, {
     compilerOptions: {
@@ -20,6 +20,8 @@ function transpileTsModule(filePath) {
     fileName: filePath,
   });
   const mod = { exports: {} };
+  const fallbackRequire = createRequire(filePath);
+  const req = customRequire || fallbackRequire;
   new Function(
     "exports",
     "require",
@@ -27,12 +29,33 @@ function transpileTsModule(filePath) {
     "__filename",
     "__dirname",
     transpiled.outputText,
-  )(mod.exports, createRequire(filePath), mod, filePath, path.dirname(filePath));
+  )(mod.exports, req, mod, filePath, path.dirname(filePath));
   return mod.exports;
 }
 
+function loadWatchAddPlot() {
+  const cache = new Map();
+  const loadByPath = (absPath) => {
+    if (cache.has(absPath)) return cache.get(absPath);
+    const exportsObj = transpileTsModule(absPath, (spec) => {
+      if (spec.startsWith("@/")) {
+        const localPath = path.join(FRONTEND_DIR, "src", `${spec.slice(2)}.ts`);
+        if (fs.existsSync(localPath)) return loadByPath(localPath);
+      }
+      if (spec.startsWith("./")) {
+        const relPath = path.resolve(path.dirname(absPath), `${spec}.ts`);
+        if (fs.existsSync(relPath)) return loadByPath(relPath);
+      }
+      return createRequire(absPath)(spec);
+    });
+    cache.set(absPath, exportsObj);
+    return exportsObj;
+  };
+  return loadByPath(path.join(FRONTEND_DIR, "src", "lib", "watchAddPlot.ts"));
+}
+
 test("Issue #67: watchAddPlot validates 7-part RDD permits and rejects placeholders", () => {
-  const mod = transpileTsModule(path.join(FRONTEND_DIR, "src", "lib", "watchAddPlot.ts"));
+  const mod = loadWatchAddPlot();
   assert.equal(mod.normalizeRddPermitCode(" 2022/1/rp/04/s/kl/0042 "), "2022/1/RP/04/S/KL/0042");
   assert.equal(mod.isValidRddPermitCode("2022/1/RP/04/S/KL/0042"), true);
   assert.equal(mod.isValidRddPermitCode("Title deed"), false);
@@ -42,7 +65,7 @@ test("Issue #67: watchAddPlot validates 7-part RDD permits and rejects placehold
 });
 
 test("Issue #67: applyFillAddPlotAction syncs fields, rejects bad permits/forbidden keys, and tracks review flags", () => {
-  const mod = transpileTsModule(path.join(FRONTEND_DIR, "src", "lib", "watchAddPlot.ts"));
+  const mod = loadWatchAddPlot();
   const filled = mod.applyFillAddPlotAction(mod.EMPTY_ADD_PLOT_DRAFT, {
     open_drawer: true,
     badge_text: "Filled. Please check.",
@@ -80,10 +103,12 @@ test("Issue #67: applyFillAddPlotAction syncs fields, rejects bad permits/forbid
   const validPermitUpdate = mod.applyFillAddPlotAction(filled, {
     fields: {
       permit_code: "2021/1/rp/04/s/kl/0155",
+      replanting_year: 2021,
       legality_tier: 1,
     },
   });
   assert.equal(validPermitUpdate.permitCode, "2021/1/RP/04/S/KL/0155");
+  assert.equal(validPermitUpdate.replantingYear, "2021");
   assert.equal(validPermitUpdate.legalityTier, "1");
 
   const ctx = mod.buildWatchAddPlotScreenContext({
@@ -96,11 +121,12 @@ test("Issue #67: applyFillAddPlotAction syncs fields, rejects bad permits/forbid
   assert.equal(ctx.add_plot_way, "gps");
   assert.equal(ctx.add_plot_form.owner_name, "A. Perera");
   assert.equal(ctx.add_plot_form.permit_code, "2021/1/RP/04/S/KL/0155");
+  assert.equal(ctx.add_plot_form.replanting_year, 2021);
   assert.equal(ctx.add_plot_form.legality_tier, 1);
   assert.equal(ctx.geometry_type, "Point");
 });
 
-test("Issue #67: ForestWatchClient, AddPlotPanel, api.ts, and humanLabels.ts wire Add-Plot sync cleanly", () => {
+test("Issue #67 & #72: ForestWatchClient, AddPlotPanel, api.ts, and humanLabels.ts wire Add-Plot sync cleanly", () => {
   const watchClient = fs.readFileSync(
     path.join(FRONTEND_DIR, "src", "components", "watch", "ForestWatchClient.tsx"),
     "utf8",
@@ -119,13 +145,17 @@ test("Issue #67: ForestWatchClient, AddPlotPanel, api.ts, and humanLabels.ts wir
   assert.ok(watchClient.includes('action.type === "CENTER_MAP"'));
   assert.ok(watchClient.includes("buildWatchAddPlotScreenContext"));
   assert.ok(watchClient.includes("add_plot_open"));
+  assert.ok(watchClient.includes('leftMode !== "add"'));
   assert.ok(addPanel.includes("needs-review"));
   assert.ok(addPanel.includes("isValidRddPermitCode"));
   assert.ok(addPanel.includes("locationMismatchWarning"));
+  assert.ok(addPanel.includes("DeedUploadCard"));
+  assert.ok(addPanel.includes("Replanting year"));
+  assert.ok(addPanel.includes("Deed or permit only"));
 });
 
 test("Issue #70: cross-check status propagates and i18n dictionaries stay clean across en/si/ta", () => {
-  const mod = transpileTsModule(path.join(FRONTEND_DIR, "src", "lib", "watchAddPlot.ts"));
+  const mod = loadWatchAddPlot();
   const matched = mod.applyFillAddPlotAction(mod.EMPTY_ADD_PLOT_DRAFT, {
     cross_check_status: "matched",
     fields: { owner_name: "K. Silva" },
@@ -151,7 +181,17 @@ test("Issue #70: cross-check status propagates and i18n dictionaries stay clean 
   for (const lang of ["en", "si", "ta"]) {
     const dictPath = path.join(FRONTEND_DIR, "messages", `${lang}.json`);
     const dict = JSON.parse(fs.readFileSync(dictPath, "utf8"));
-    for (const key of ["crossCheckMatched", "crossCheckDiscrepancy", "crossCheckFallback"]) {
+    for (const key of [
+      "crossCheckMatched",
+      "crossCheckDiscrepancy",
+      "crossCheckFallback",
+      "deedAddAnotherTitle",
+      "deedAddAnotherSubtitle",
+      "deedPapersReadOne",
+      "deedPapersReadMany",
+      "deedReadingProgress",
+      "deedTooManyFiles",
+    ]) {
       const val = dict.check?.[key];
       assert.equal(typeof val, "string", `${lang}.json missing check.${key}`);
       assert.ok(val.trim().length > 0, `${lang}.json check.${key} is empty`);

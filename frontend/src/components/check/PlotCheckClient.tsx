@@ -101,6 +101,11 @@ import {
   type ClientActionRegistry,
 } from "@/lib/atlasActionExecutor";
 import { interpolate } from "@/lib/i18n";
+import {
+  hasNonEmptyFieldValue,
+  isValidRddPermitCode,
+  normalizeRddPermitCode,
+} from "@/lib/intakeMerge";
 import type { CompressedPhotoResult } from "@/lib/imageCompress";
 import {
   clearAllOfflineDrafts,
@@ -181,9 +186,38 @@ export default function PlotCheckClient() {
 
   const [filledFields, setFilledFields] = useState<Set<string>>(new Set());
   const [lowConfFields, setLowConfFields] = useState<Set<string>>(new Set());
+  const [discrepancyFields, setDiscrepancyFields] = useState<Set<string>>(new Set());
   const [glowFields, setGlowFields] = useState<Set<string>>(new Set());
   const [pendingOfflinePhoto, setPendingOfflinePhoto] =
     useState<CompressedPhotoResult | null>(null);
+  const latestPaperStateRef = useRef({
+    ownerName: "",
+    acresInput: "",
+    roodsInput: "",
+    perchesInput: "",
+    deedDistrict: "",
+    deedGn: "",
+    permitCode: "",
+    rddReferenceId: "",
+    legalityTier: 1 as LegalityTier,
+    filledFields: new Set<string>(),
+    lowConfFields: new Set<string>(),
+    discrepancyFields: new Set<string>(),
+  });
+  latestPaperStateRef.current = {
+    ownerName,
+    acresInput,
+    roodsInput,
+    perchesInput,
+    deedDistrict,
+    deedGn,
+    permitCode,
+    rddReferenceId,
+    legalityTier,
+    filledFields,
+    lowConfFields,
+    discrepancyFields,
+  };
 
   const [savedOpen, setSavedOpen] = useState(false);
   const [drafts, setDrafts] = useState<OfflineDraftRecord[]>([]);
@@ -812,60 +846,241 @@ export default function PlotCheckClient() {
     if (!deedGn.trim()) setDeedGn(item.gn_division);
   }
 
+  function updatePaperField(
+    key: string,
+    value: string,
+    setter: (next: string) => void,
+  ) {
+    setter(value);
+    setFilledFields((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      latestPaperStateRef.current.filledFields = next;
+      return next;
+    });
+    setLowConfFields((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      latestPaperStateRef.current.lowConfFields = next;
+      return next;
+    });
+    setDiscrepancyFields((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      latestPaperStateRef.current.discrepancyFields = next;
+      return next;
+    });
+  }
+
   function handleIntakeComplete(
     intake: DocumentIntakeResult,
     extraFilled?: Set<string>,
   ) {
-    const nextFilled = new Set<string>(extraFilled);
+    const cur = latestPaperStateRef.current;
+    const nextFilled = new Set<string>(cur.filledFields);
+    if (extraFilled) {
+      extraFilled.forEach((key) => nextFilled.add(key));
+    }
     const newlyAnimated = new Set<string>();
     const fields = intake.fields;
 
-    if (fields.owner_name?.value) {
-      setOwnerName(String(fields.owner_name.value));
-      nextFilled.add("owner_name");
-      newlyAnimated.add("owner_name");
-    }
-    if (fields.acres?.value !== null && fields.acres?.value !== undefined) {
-      setAcresInput(String(fields.acres.value));
-      nextFilled.add("acres");
-      newlyAnimated.add("acres");
-    }
-    if (fields.roods?.value !== null && fields.roods?.value !== undefined) {
-      setRoodsInput(String(fields.roods.value));
-      nextFilled.add("roods");
-      newlyAnimated.add("roods");
-    }
-    if (fields.perches?.value !== null && fields.perches?.value !== undefined) {
-      setPerchesInput(String(fields.perches.value));
-      nextFilled.add("perches");
-      newlyAnimated.add("perches");
-    }
-    if (fields.district?.value) {
-      setDeedDistrict(String(fields.district.value));
-      nextFilled.add("district");
-      newlyAnimated.add("district");
-    }
-    if (fields.gn_division?.value) {
-      setDeedGn(String(fields.gn_division.value));
-      nextFilled.add("gn_division");
-      newlyAnimated.add("gn_division");
-    }
-    if (fields.permit_number?.value) {
-      setPermitCode(String(fields.permit_number.value));
-      nextFilled.add("permit_number");
-      newlyAnimated.add("permit_number");
-    }
-    if (fields.rdd_reference_id?.value) {
-      setRddReferenceId(String(fields.rdd_reference_id.value));
-      nextFilled.add("rdd_reference_id");
-      newlyAnimated.add("rdd_reference_id");
+    const shouldApplyField = (
+      key: string,
+      currentVal: string,
+      incomingNeedsReview: boolean,
+    ): boolean => {
+      if (!currentVal.trim()) return true;
+      if (!cur.filledFields.has(key)) return false;
+      return cur.lowConfFields.has(key) && !incomingNeedsReview;
+    };
+
+    let nextOwnerName = cur.ownerName;
+    if (hasNonEmptyFieldValue(fields.owner_name?.value)) {
+      const val = String(fields.owner_name.value).trim();
+      if (shouldApplyField("owner_name", nextOwnerName, Boolean(fields.owner_name.needs_review))) {
+        nextOwnerName = val;
+        setOwnerName(val);
+        nextFilled.add("owner_name");
+        newlyAnimated.add("owner_name");
+      }
     }
 
-    setLegalityTier(intake.legality_tier);
-    setFilledFields(nextFilled);
-    setLowConfFields(
-      intake.degraded ? new Set() : new Set(intake.low_confidence_fields),
+    let nextAcres = cur.acresInput;
+    if (hasNonEmptyFieldValue(fields.acres?.value)) {
+      const val = String(fields.acres.value).trim();
+      if (shouldApplyField("acres", nextAcres, Boolean(fields.acres.needs_review))) {
+        nextAcres = val;
+        setAcresInput(val);
+        nextFilled.add("acres");
+        newlyAnimated.add("acres");
+      }
+    }
+
+    let nextRoods = cur.roodsInput;
+    if (hasNonEmptyFieldValue(fields.roods?.value)) {
+      const val = String(fields.roods.value).trim();
+      if (shouldApplyField("roods", nextRoods, Boolean(fields.roods.needs_review))) {
+        nextRoods = val;
+        setRoodsInput(val);
+        nextFilled.add("roods");
+        newlyAnimated.add("roods");
+      }
+    }
+
+    let nextPerches = cur.perchesInput;
+    if (hasNonEmptyFieldValue(fields.perches?.value)) {
+      const val = String(fields.perches.value).trim();
+      if (shouldApplyField("perches", nextPerches, Boolean(fields.perches.needs_review))) {
+        nextPerches = val;
+        setPerchesInput(val);
+        nextFilled.add("perches");
+        newlyAnimated.add("perches");
+      }
+    }
+
+    let nextDistrict = cur.deedDistrict;
+    if (hasNonEmptyFieldValue(fields.district?.value)) {
+      const val = String(fields.district.value).trim();
+      if (shouldApplyField("district", nextDistrict, Boolean(fields.district.needs_review))) {
+        nextDistrict = val;
+        setDeedDistrict(val);
+        nextFilled.add("district");
+        newlyAnimated.add("district");
+      }
+    }
+
+    let nextGn = cur.deedGn;
+    if (hasNonEmptyFieldValue(fields.gn_division?.value)) {
+      const val = String(fields.gn_division.value).trim();
+      if (shouldApplyField("gn_division", nextGn, Boolean(fields.gn_division.needs_review))) {
+        nextGn = val;
+        setDeedGn(val);
+        nextFilled.add("gn_division");
+        newlyAnimated.add("gn_division");
+      }
+    }
+
+    let nextPermit = cur.permitCode;
+    if (hasNonEmptyFieldValue(fields.permit_number?.value)) {
+      const rawPermit = String(fields.permit_number.value).trim();
+      const normalizedPermit = normalizeRddPermitCode(rawPermit);
+      const currentValid = isValidRddPermitCode(nextPermit);
+      if (normalizedPermit) {
+        if (
+          !currentValid ||
+          shouldApplyField("permit_number", nextPermit, Boolean(fields.permit_number.needs_review))
+        ) {
+          nextPermit = normalizedPermit;
+          setPermitCode(normalizedPermit);
+          nextFilled.add("permit_number");
+          newlyAnimated.add("permit_number");
+        }
+      } else if (!nextPermit.trim()) {
+        nextPermit = rawPermit;
+        setPermitCode(rawPermit);
+        nextFilled.add("permit_number");
+        newlyAnimated.add("permit_number");
+      }
+    }
+
+    let nextRddRef = cur.rddReferenceId;
+    if (hasNonEmptyFieldValue(fields.rdd_reference_id?.value)) {
+      const val = String(fields.rdd_reference_id.value).trim();
+      if (
+        shouldApplyField(
+          "rdd_reference_id",
+          nextRddRef,
+          Boolean(fields.rdd_reference_id.needs_review),
+        )
+      ) {
+        nextRddRef = val;
+        setRddReferenceId(val);
+        nextFilled.add("rdd_reference_id");
+        newlyAnimated.add("rdd_reference_id");
+      }
+    }
+
+    const hasValidPermit = isValidRddPermitCode(nextPermit);
+    const hasDeedDetails = Boolean(
+      (parseOptionalNumber(nextAcres) ?? 0) > 0 ||
+        (parseOptionalNumber(nextRoods) ?? 0) > 0 ||
+        (parseOptionalNumber(nextPerches) ?? 0) > 0 ||
+        (intake.deed_area_ha !== null && intake.deed_area_ha > 0) ||
+        hasNonEmptyFieldValue(intake.deed_arp_formatted) ||
+        (nextOwnerName.trim() && (nextDistrict.trim() || nextGn.trim())),
     );
+    let nextTier: LegalityTier = cur.legalityTier;
+    if (hasDeedDetails && hasValidPermit) {
+      nextTier = 1;
+    } else if (cur.filledFields.size === 0) {
+      nextTier = intake.legality_tier;
+    } else if (!intake.degraded) {
+      const minTier = Math.min(cur.legalityTier, intake.legality_tier);
+      if (minTier === 1 && hasValidPermit) {
+        nextTier = 1;
+      } else if (minTier <= 2 || hasDeedDetails || hasValidPermit) {
+        nextTier = 2;
+      } else {
+        nextTier = 3;
+      }
+    }
+    setLegalityTier(nextTier);
+
+    setFilledFields(nextFilled);
+    const nextDiscrepancies = new Set(cur.discrepancyFields);
+    const nextLow = new Set(cur.lowConfFields);
+    if (!intake.degraded) {
+      if (intake.cross_check_status === "discrepancy") {
+        for (const key of intake.cross_check_mismatches ?? []) {
+          if (key && key.trim()) nextDiscrepancies.add(key.trim());
+        }
+      }
+      const incomingLow = new Set(intake.low_confidence_fields);
+      for (const [key, item] of Object.entries(fields)) {
+        if (
+          item &&
+          hasNonEmptyFieldValue(item.value) &&
+          !item.needs_review &&
+          !incomingLow.has(key) &&
+          !nextDiscrepancies.has(key)
+        ) {
+          if (
+            key === "permit_number" &&
+            !isValidRddPermitCode(String(item.value))
+          ) {
+            continue;
+          }
+          nextLow.delete(key);
+        }
+      }
+      for (const key of incomingLow) {
+        nextLow.add(key);
+      }
+      for (const key of nextDiscrepancies) {
+        nextLow.add(key);
+      }
+      setDiscrepancyFields(nextDiscrepancies);
+      setLowConfFields(nextLow);
+    }
+
+    latestPaperStateRef.current = {
+      ownerName: nextOwnerName,
+      acresInput: nextAcres,
+      roodsInput: nextRoods,
+      perchesInput: nextPerches,
+      deedDistrict: nextDistrict,
+      deedGn: nextGn,
+      permitCode: nextPermit,
+      rddReferenceId: nextRddRef,
+      legalityTier: nextTier,
+      filledFields: nextFilled,
+      lowConfFields: nextLow,
+      discrepancyFields: nextDiscrepancies,
+    };
+
     if (newlyAnimated.size > 0) {
       triggerFieldGlow(newlyAnimated);
     }
@@ -1111,8 +1326,23 @@ export default function PlotCheckClient() {
     setRddReferenceId("");
     setFilledFields(new Set());
     setLowConfFields(new Set());
+    setDiscrepancyFields(new Set());
     setGlowFields(new Set());
     setPendingOfflinePhoto(null);
+    latestPaperStateRef.current = {
+      ownerName: "",
+      acresInput: "",
+      roodsInput: "",
+      perchesInput: "",
+      deedDistrict: "",
+      deedGn: "",
+      permitCode: "",
+      rddReferenceId: "",
+      legalityTier: latestPaperStateRef.current.legalityTier,
+      filledFields: new Set<string>(),
+      lowConfFields: new Set<string>(),
+      discrepancyFields: new Set<string>(),
+    };
     deedUploadRef.current?.reset();
   }
 
@@ -2377,7 +2607,7 @@ export default function PlotCheckClient() {
                 <label className={fieldInputClass("owner_name")}>
                   <input
                     value={ownerName}
-                    onChange={(e) => setOwnerName(e.target.value)}
+                    onChange={(e) => updatePaperField("owner_name", e.target.value, setOwnerName)}
                     placeholder="e.g. K. Perera"
                   />
                 </label>
@@ -2393,7 +2623,7 @@ export default function PlotCheckClient() {
                     <input
                       inputMode="numeric"
                       value={acresInput}
-                      onChange={(e) => setAcresInput(e.target.value)}
+                      onChange={(e) => updatePaperField("acres", e.target.value, setAcresInput)}
                       placeholder="0"
                       aria-label="Acres"
                     />
@@ -2403,7 +2633,7 @@ export default function PlotCheckClient() {
                     <input
                       inputMode="numeric"
                       value={roodsInput}
-                      onChange={(e) => setRoodsInput(e.target.value)}
+                      onChange={(e) => updatePaperField("roods", e.target.value, setRoodsInput)}
                       placeholder="0"
                       aria-label="Roods"
                     />
@@ -2413,7 +2643,7 @@ export default function PlotCheckClient() {
                     <input
                       inputMode="numeric"
                       value={perchesInput}
-                      onChange={(e) => setPerchesInput(e.target.value)}
+                      onChange={(e) => updatePaperField("perches", e.target.value, setPerchesInput)}
                       placeholder="0"
                       aria-label="Perches"
                     />
@@ -2436,7 +2666,7 @@ export default function PlotCheckClient() {
                   <label className={fieldInputClass("district")}>
                     <input
                       value={deedDistrict}
-                      onChange={(e) => setDeedDistrict(e.target.value)}
+                      onChange={(e) => updatePaperField("district", e.target.value, setDeedDistrict)}
                       placeholder="e.g. Kalutara"
                     />
                   </label>
@@ -2449,7 +2679,7 @@ export default function PlotCheckClient() {
                   <label className={fieldInputClass("gn_division")}>
                     <input
                       value={deedGn}
-                      onChange={(e) => setDeedGn(e.target.value)}
+                      onChange={(e) => updatePaperField("gn_division", e.target.value, setDeedGn)}
                       placeholder="e.g. Dodangoda"
                     />
                   </label>
@@ -2471,7 +2701,7 @@ export default function PlotCheckClient() {
                   />
                   <input
                     value={permitCode}
-                    onChange={(e) => setPermitCode(e.target.value)}
+                    onChange={(e) => updatePaperField("permit_number", e.target.value, setPermitCode)}
                     placeholder="e.g. 2018/1/RP/04/S/KL/0088"
                   />
                 </label>
@@ -2490,7 +2720,7 @@ export default function PlotCheckClient() {
                 <label className={fieldInputClass("rdd_reference_id")}>
                   <input
                     value={rddReferenceId}
-                    onChange={(e) => setRddReferenceId(e.target.value)}
+                    onChange={(e) => updatePaperField("rdd_reference_id", e.target.value, setRddReferenceId)}
                     placeholder="Reference ID, if you have one"
                   />
                 </label>

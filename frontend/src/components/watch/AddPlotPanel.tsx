@@ -17,12 +17,14 @@ import {
   User,
   WarningCircle,
 } from "@phosphor-icons/react";
+import DeedUploadCard, { type DeedUploadHandle } from "@/components/check/DeedUploadCard";
 import { IconButton } from "@/components/kit/Button";
 import { Chip } from "@/components/kit/Chip";
 import { useToast } from "@/components/kit/ToastProvider";
 import type { WatchDraftMode } from "@/components/watch/WatchForestMap";
 import {
   searchGnDivisions,
+  type DocumentIntakeResult,
   type GeoJsonGeometry,
   type GnCentroid,
   type LegalityTier,
@@ -34,10 +36,14 @@ import {
   searchOfflineVillages,
 } from "@/lib/geo";
 import { getMessages } from "@/lib/i18n";
+import { parseNonNegativeNumber } from "@/lib/intakeMerge";
 import type { SinglePlotRelayInput } from "@/lib/batchUpload";
 import {
+  applyArpInputsToAddPlotDraft,
+  applyDocumentIntakeToAddPlotDraft,
   isValidRddPermitCode,
   normalizeRddPermitCode,
+  parseValidReplantingYear,
   type AddPlotDraftState,
 } from "@/lib/watchAddPlot";
 
@@ -50,6 +56,7 @@ interface AddPlotPanelProps {
   draftVertexCount: number;
   draftEstimatedHa: number | null;
   saving: boolean;
+  isOffline?: boolean;
   onDraftChange: (updater: (prev: AddPlotDraftState) => AddPlotDraftState) => void;
   onResetDraft: () => void;
   onWayChange: (way: "gps" | "pin" | "draw" | "file") => void;
@@ -72,6 +79,7 @@ export default function AddPlotPanel({
   draftVertexCount,
   draftEstimatedHa,
   saving,
+  isOffline = false,
   onDraftChange,
   onResetDraft,
   onWayChange,
@@ -85,24 +93,37 @@ export default function AddPlotPanel({
   const checkMessages = getMessages("en").check;
   const [villageResults, setVillageResults] = useState<GnCentroid[]>([]);
   const [villageOpen, setVillageOpen] = useState(false);
+  const [arpOpen, setArpOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
 
   const [locError, setLocError] = useState(false);
   const [haError, setHaError] = useState(false);
   const [ownerError, setOwnerError] = useState(false);
   const [permitError, setPermitError] = useState(false);
+  const [replantingYearError, setReplantingYearError] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const geoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const deedUploadRef = useRef<DeedUploadHandle | null>(null);
   const villageUserTypedRef = useRef(false);
 
+  const hasArpValues = Boolean(
+    draft.acres.trim() || draft.roods.trim() || draft.perches.trim(),
+  );
   const hasOptionalSynced = Boolean(
     draft.plotRef.trim() ||
       draft.legalityTier ||
       draft.permitCode.trim() ||
+      draft.replantingYear.trim() ||
       draft.district.trim() ||
       draft.gnDivision.trim(),
   );
+
+  useEffect(() => {
+    if (hasArpValues) {
+      setArpOpen(true);
+    }
+  }, [hasArpValues]);
 
   useEffect(() => {
     if (hasOptionalSynced) {
@@ -189,16 +210,50 @@ export default function AddPlotPanel({
     });
   }
 
+  function handleIntakeComplete(result: DocumentIntakeResult) {
+    onDraftChange((prev) => applyDocumentIntakeToAddPlotDraft(prev, result));
+
+    const fields = result.fields || {};
+    if (fields.owner_name?.value) setOwnerError(false);
+    if (
+      (typeof result.deed_area_ha === "number" && result.deed_area_ha > 0) ||
+      fields.acres?.value ||
+      fields.roods?.value ||
+      fields.perches?.value
+    ) {
+      setHaError(false);
+    }
+    if (fields.permit_number?.value) {
+      if (isValidRddPermitCode(String(fields.permit_number.value))) {
+        setPermitError(false);
+      }
+      setMoreOpen(true);
+    }
+    if (fields.replanting_year?.value) {
+      setReplantingYearError(false);
+      setMoreOpen(true);
+    }
+    if (fields.district?.value || fields.gn_division?.value) {
+      setMoreOpen(true);
+    }
+    if (result.gn_centroid && !draftGeometry) {
+      onFlyToLatLon(result.gn_centroid.center_lat, result.gn_centroid.center_lon, 14);
+    }
+  }
+
   function resetFields() {
     villageUserTypedRef.current = false;
+    deedUploadRef.current?.reset();
     onResetDraft();
     setVillageResults([]);
     setVillageOpen(false);
+    setArpOpen(false);
     setMoreOpen(false);
     setLocError(false);
     setHaError(false);
     setOwnerError(false);
     setPermitError(false);
+    setReplantingYearError(false);
     setSubmitError(null);
   }
 
@@ -277,12 +332,32 @@ export default function AddPlotPanel({
       setPermitError(false);
     }
 
+    const rawYear = draft.replantingYear.trim();
+    let validatedReplantingYear: number | null = null;
+    if (rawYear) {
+      const parsedYear = parseValidReplantingYear(rawYear);
+      if (parsedYear === null) {
+        setReplantingYearError(true);
+        setMoreOpen(true);
+        ok = false;
+      } else {
+        validatedReplantingYear = parsedYear;
+        setReplantingYearError(false);
+      }
+    } else {
+      setReplantingYearError(false);
+    }
+
     if (!ok || !draftGeometry) return;
 
     const kgNum = Number.parseFloat(draft.allocatedKg);
     const tierNum = draft.legalityTier
       ? (Number.parseInt(draft.legalityTier, 10) as LegalityTier)
       : undefined;
+
+    const acresNum = draft.acres.trim() ? parseNonNegativeNumber(draft.acres) : null;
+    const roodsNum = draft.roods.trim() ? parseNonNegativeNumber(draft.roods) : null;
+    const perchesNum = draft.perches.trim() ? parseNonNegativeNumber(draft.perches) : null;
 
     const input: SinglePlotRelayInput = {
       geometry: draftGeometry,
@@ -291,6 +366,11 @@ export default function AddPlotPanel({
       plotRef: draft.plotRef.trim() || undefined,
       legalityTier: tierNum,
       permitCode: validatedPermit,
+      replantingYear: validatedReplantingYear,
+      deedArp: draft.deedArp.trim() || undefined,
+      acres: acresNum,
+      roods: roodsNum,
+      perches: perchesNum,
       district: draft.district.trim() || undefined,
       gnDivision: draft.gnDivision.trim() || draft.villageQuery.trim() || undefined,
       allocatedMassKg: Number.isFinite(kgNum) && kgNum > 0 ? kgNum : null,
@@ -314,6 +394,13 @@ export default function AddPlotPanel({
       })()
     : null;
 
+  const intakeTierHint: LegalityTier =
+    draft.legalityTier === "1"
+      ? 1
+      : draft.legalityTier === "3"
+        ? 3
+        : 2;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="pd-top">
@@ -330,6 +417,18 @@ export default function AddPlotPanel({
       </div>
 
       <div className="pd addf">
+        <DeedUploadCard
+          ref={deedUploadRef}
+          language="en"
+          legalityTier={intakeTierHint}
+          isOffline={isOffline}
+          pendingOfflinePhoto={null}
+          compact
+          hidePrivacyNote
+          onOfflinePhotoReady={() => {}}
+          onIntakeComplete={handleIntakeComplete}
+        />
+
         {draft.filledBadgeText ? (
           <div className="filled-badge" role="status">
             <Sparkle size={16} weight="fill" className="shrink-0 text-[var(--forest-3)]" aria-hidden="true" />
@@ -359,6 +458,7 @@ export default function AddPlotPanel({
                         district: checkMessages.districtLabel,
                         gn_division: checkMessages.gnLabel,
                         permit_number: checkMessages.permitLabel,
+                        permit_code: checkMessages.permitLabel,
                         replanting_year: checkMessages.replantingYearLabel,
                       };
                       return labels[key] || key;
@@ -571,6 +671,69 @@ export default function AddPlotPanel({
             />
             <span className="adorn">ha</span>
           </label>
+          <details
+            className="more mt-1"
+            open={arpOpen}
+            onToggle={(e) => setArpOpen((e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary className="py-2 text-[12.5px]">
+              <span>Enter Acres / Roods / Perches (A-R-P)</span>
+              <span className="opt">optional</span>
+              <CaretDown size={14} weight="light" className="more-caret" aria-hidden="true" />
+            </summary>
+            <div className="in pt-1">
+              <div className="grid grid-cols-3 gap-2">
+                <label className="input h-[40px]">
+                  <input
+                    inputMode="numeric"
+                    value={draft.acres}
+                    onChange={(e) => {
+                      onDraftChange((prev) =>
+                        applyArpInputsToAddPlotDraft(prev, { acres: e.target.value }),
+                      );
+                      setHaError(false);
+                    }}
+                    placeholder="0"
+                    aria-label="Acres"
+                  />
+                  <span className="adorn">A</span>
+                </label>
+                <label className="input h-[40px]">
+                  <input
+                    inputMode="numeric"
+                    value={draft.roods}
+                    onChange={(e) => {
+                      onDraftChange((prev) =>
+                        applyArpInputsToAddPlotDraft(prev, { roods: e.target.value }),
+                      );
+                      setHaError(false);
+                    }}
+                    placeholder="0"
+                    aria-label="Roods"
+                  />
+                  <span className="adorn">R</span>
+                </label>
+                <label className="input h-[40px]">
+                  <input
+                    inputMode="decimal"
+                    value={draft.perches}
+                    onChange={(e) => {
+                      onDraftChange((prev) =>
+                        applyArpInputsToAddPlotDraft(prev, { perches: e.target.value }),
+                      );
+                      setHaError(false);
+                    }}
+                    placeholder="0"
+                    aria-label="Perches"
+                  />
+                  <span className="adorn">P</span>
+                </label>
+              </div>
+              <span className="hint">
+                Automatically converts to hectares using Sri Lankan survey constants.
+              </span>
+            </div>
+          </details>
           {draft.deedArp ? (
             <span className="hint">Deed extent: {draft.deedArp}</span>
           ) : null}
@@ -663,7 +826,7 @@ export default function AddPlotPanel({
                 >
                   <option value="">Not sure</option>
                   <option value="1">Deed and permit</option>
-                  <option value="2">Permit only</option>
+                  <option value="2">Deed or permit only</option>
                   <option value="3">Family land, no deed in my name</option>
                 </select>
               </label>
@@ -692,6 +855,34 @@ export default function AddPlotPanel({
               ) : null}
               <span className="ferr">
                 Use the 7-part RDD format: YYYY/cycle/NP|RP/range/S|E/DISTRICT/serial.
+              </span>
+            </div>
+            <div
+              className={`field ${replantingYearError ? "bad" : ""} ${
+                needsReview("replanting_year") ? "needs-review" : ""
+              }`}
+            >
+              <span className="label">Replanting year</span>
+              <label className="input">
+                <input
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={draft.replantingYear}
+                  onChange={(e) => {
+                    updateField("replantingYear", e.target.value, ["replanting_year"]);
+                    setReplantingYearError(false);
+                  }}
+                  placeholder="e.g. 2022"
+                />
+              </label>
+              {needsReview("replanting_year") ? (
+                <span className="review-hint">
+                  <WarningCircle size={13} weight="fill" aria-hidden="true" />
+                  <span>Please check replanting year</span>
+                </span>
+              ) : null}
+              <span className="ferr">
+                Enter a valid 4-digit year (1950 to 2100).
               </span>
             </div>
             <div

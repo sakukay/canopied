@@ -90,7 +90,11 @@ def _build_plot_record(
         "country_iso": plot_spec.get("country_iso") or "LK",
         "permit_code": plot_spec.get("permit_code"),
         "permit_type": permit.permit_type if permit and permit.valid else None,
-        "replanting_year": permit.year if permit and permit.valid else None,
+        "replanting_year": (
+            plot_spec.get("replanting_year")
+            if plot_spec.get("replanting_year") is not None
+            else (permit.year if permit and permit.valid else None)
+        ),
         "legality_tier": int(plot_spec.get("legality_tier") or 2),
         "owner_name": _format_owner_name(plot_spec.get("owner_name")),
         "wdpa_overlap": bool(wdpa.wdpa_overlap) if wdpa is not None else False,
@@ -147,7 +151,7 @@ def _build_error_plot_record(plot_spec: dict[str, Any], error_detail: str) -> di
             "country_iso": plot_spec.get("country_iso") or "LK",
             "permit_code": plot_spec.get("permit_code"),
             "permit_type": None,
-            "replanting_year": None,
+            "replanting_year": plot_spec.get("replanting_year"),
             "legality_tier": int(plot_spec.get("legality_tier") or 2),
             "owner_name": _format_owner_name(plot_spec.get("owner_name")),
             "wdpa_overlap": False,

@@ -444,7 +444,11 @@ export default function UploadPlotsModal({
               </button>
               <details className="cols">
                 <summary>Which columns?</summary>
-                <span className="small">{SAMPLE_CSV_COLUMNS.join(", ")}</span>
+                <span className="small">
+                  {SAMPLE_CSV_COLUMNS.join(", ")}. For plots over 4 ha, add a polygon column
+                  (WKT POLYGON((lon lat, ...)), GeoJSON/JSON ring, or semicolon lat,lon pairs),
+                  or repeat the same plot_ref across 3 or more rows (optional vertex_order).
+                </span>
               </details>
             </div>
 

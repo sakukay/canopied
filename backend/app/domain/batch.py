@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 from urllib.parse import quote
@@ -41,7 +42,7 @@ def _safe_float(value: Any) -> float | None:
         num = float(value)
     except (TypeError, ValueError):
         return None
-    if num != num:  # NaN guard
+    if not math.isfinite(num):
         return None
     return num
 
@@ -154,6 +155,13 @@ def parse_feature_collection_plots(
         if alloc_kg is not None and alloc_kg < 0:
             alloc_kg = 0.0
 
+        raw_replanting_year = _safe_int(props_dict.get("replanting_year"))
+        replanting_year = (
+            raw_replanting_year
+            if raw_replanting_year is not None and 1950 <= raw_replanting_year <= 2100
+            else None
+        )
+
         parsed.append(
             {
                 "plot_index": global_idx,
@@ -166,6 +174,7 @@ def parse_feature_collection_plots(
                 "roods": _safe_float(props_dict.get("roods")),
                 "perches": _safe_float(props_dict.get("perches")),
                 "permit_code": permit_code,
+                "replanting_year": replanting_year,
                 "owner_name": owner_name,
                 "permit_owner_name": _clean_text(props_dict.get("permit_owner_name")),
                 "deed_district": deed_district,
