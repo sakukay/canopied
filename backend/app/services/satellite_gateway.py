@@ -123,6 +123,45 @@ class SatelliteProvider(ABC):
         pairs = await asyncio.gather(*(_run_one(plot_id, geom) for plot_id, geom in items))
         return dict(pairs)
 
+    async def fetch_plot_thumbnails(
+        self,
+        geometry: dict[str, Any],
+        *,
+        declared_area_ha: float | None = None,
+        need_2020: bool = True,
+        need_2026: bool = True,
+        thumb_timeout_seconds: float = 12.0,
+        thumb_budget_seconds: float = 14.0,
+    ) -> tuple[str | None, str | None]:
+        """Fetch only requested Sentinel-2 thumbnails for a single plot without mutating state."""
+        if not need_2020 and not need_2026:
+            return None, None
+        try:
+            result = await self.check_plot(
+                geometry,
+                declared_area_ha=declared_area_ha,
+                bypass_cache=True,
+            )
+        except Exception as exc:
+            logger.warning("Single-plot thumbnail fallback failed: %s", type(exc).__name__)
+            return None, None
+        return (
+            result.thumb_2020_url if need_2020 else None,
+            result.thumb_2026_url if need_2026 else None,
+        )
+
+    async def update_cached_thumbnails(
+        self,
+        geometry: dict[str, Any],
+        *,
+        geometry_hash: str | None = None,
+        declared_area_ha: float | None = None,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> None:
+        """Merge non-null thumbnail URLs into provider cache entries if supported."""
+        return None
+
 
 def _elapsed_ms(start_perf: float) -> float:
     return round((time.perf_counter() - start_perf) * 1000.0, 3)
@@ -170,6 +209,17 @@ def _point_buffer_meters(declared_area_ha: float | None) -> float:
         return 100.0
     radius_m = math.sqrt((float(declared_area_ha) * 10_000.0) / math.pi)
     return max(30.0, min(250.0, radius_m))
+
+
+def compute_satellite_cache_key(
+    normalized_geom: dict[str, Any],
+    geometry_hash: str,
+    declared_area_ha: float | None = None,
+) -> str:
+    """Derive satellite_cache key incorporating Point buffer radius to prevent collisions."""
+    if normalized_geom.get("type") == "Point" and declared_area_ha is not None:
+        return f"{geometry_hash}_r{int(round(_point_buffer_meters(declared_area_ha)))}m"
+    return geometry_hash
 
 
 def _parse_iso_timestamp(raw: str | None) -> datetime | None:
@@ -467,17 +517,53 @@ class GEESatelliteProvider(SatelliteProvider):
         if result.status not in {"ok", "degraded_cloud"}:
             return
 
-        self._put_l1(cache_key, result)
+        preserved_2020 = result.thumb_2020_url
+        preserved_2026 = result.thumb_2026_url
+
+        if preserved_2020 is None or preserved_2026 is None:
+            l1_existing = self._get_l1(cache_key)
+            if l1_existing is not None:
+                if preserved_2020 is None and l1_existing.thumb_2020_url:
+                    preserved_2020 = l1_existing.thumb_2020_url
+                if preserved_2026 is None and l1_existing.thumb_2026_url:
+                    preserved_2026 = l1_existing.thumb_2026_url
+
+        if (preserved_2020 is None or preserved_2026 is None) and self._repo is not None:
+            try:
+                existing_doc = await asyncio.to_thread(self._repo.get_satellite_cache, cache_key)
+            except Exception as exc:
+                logger.warning("Satellite Firestore cache pre-read failed: %s", type(exc).__name__)
+                existing_doc = None
+            if isinstance(existing_doc, dict) and existing_doc.get("provider") == self.provider_name:
+                payload = existing_doc.get("payload")
+                payload_dict = payload if isinstance(payload, dict) else {}
+                existing_2020 = existing_doc.get("thumb_2020_url") or payload_dict.get("thumb_2020_url")
+                existing_2026 = existing_doc.get("thumb_2026_url") or payload_dict.get("thumb_2026_url")
+                if preserved_2020 is None and existing_2020:
+                    preserved_2020 = existing_2020
+                if preserved_2026 is None and existing_2026:
+                    preserved_2026 = existing_2026
+
+        cached_result = result
+        if preserved_2020 != result.thumb_2020_url or preserved_2026 != result.thumb_2026_url:
+            cached_result = result.model_copy(
+                update={
+                    "thumb_2020_url": preserved_2020,
+                    "thumb_2026_url": preserved_2026,
+                }
+            )
+
+        self._put_l1(cache_key, cached_result)
         if self._repo is None:
             return
 
         cache_doc = {
             "provider": self.provider_name,
-            "payload": result.model_dump(mode="json", exclude={"cache_hit", "latency_ms"}),
-            "thumb_2020_url": result.thumb_2020_url,
-            "thumb_2026_url": result.thumb_2026_url,
-            "cloud_pct_2020": result.cloud_pct_2020,
-            "cloud_pct_2026": result.cloud_pct_2026,
+            "payload": cached_result.model_dump(mode="json", exclude={"cache_hit", "latency_ms"}),
+            "thumb_2020_url": cached_result.thumb_2020_url,
+            "thumb_2026_url": cached_result.thumb_2026_url,
+            "cloud_pct_2020": cached_result.cloud_pct_2020,
+            "cloud_pct_2026": cached_result.cloud_pct_2026,
         }
         try:
             await asyncio.to_thread(self._repo.set_satellite_cache, cache_key, cache_doc)
@@ -784,7 +870,13 @@ class GEESatelliteProvider(SatelliteProvider):
             logger.warning("Best-effort Sentinel-2 thumbnail generation skipped: %s", type(exc).__name__)
             return None
 
-    def _fetch_thumbs_parallel_sync(self, thumb_jobs: dict[str, Any]) -> tuple[str | None, str | None]:
+    def _fetch_thumbs_parallel_sync(
+        self,
+        thumb_jobs: dict[str, Any],
+        *,
+        thumb_timeout_seconds: float | None = None,
+        thumb_budget_seconds: float | None = None,
+    ) -> tuple[str | None, str | None]:
         jobs: list[tuple[str, Any]] = []
         if thumb_jobs.get("fetch_2020") and thumb_jobs.get("comp_2020") is not None:
             jobs.append(("2020", thumb_jobs["comp_2020"]))
@@ -793,8 +885,18 @@ class GEESatelliteProvider(SatelliteProvider):
         if not jobs:
             return None, None
 
+        effective_budget = (
+            max(0.05, float(thumb_budget_seconds))
+            if thumb_budget_seconds is not None
+            else self._thumb_budget_seconds
+        )
+        effective_per_thumb = (
+            max(0.05, float(thumb_timeout_seconds))
+            if thumb_timeout_seconds is not None
+            else self._thumb_timeout_seconds
+        )
         thumb_params = thumb_jobs["thumb_params"]
-        thumb_timeout = min(self._thumb_timeout_seconds, self._thumb_budget_seconds)
+        thumb_timeout = min(effective_per_thumb, effective_budget)
         results: dict[str, str | None] = {"2020": None, "2026": None}
 
         executor = ThreadPoolExecutor(max_workers=2)
@@ -803,7 +905,7 @@ class GEESatelliteProvider(SatelliteProvider):
                 executor.submit(self._fetch_one_thumb, comp, thumb_params, thumb_timeout): tag
                 for tag, comp in jobs
             }
-            done, not_done = futures_wait(future_map.keys(), timeout=self._thumb_budget_seconds)
+            done, not_done = futures_wait(future_map.keys(), timeout=effective_budget)
             for fut in done:
                 tag = future_map[fut]
                 try:
@@ -817,12 +919,181 @@ class GEESatelliteProvider(SatelliteProvider):
                 logger.warning(
                     "Best-effort Sentinel-2 thumbnail (%s) exceeded %.1fs budget; skipped.",
                     tag,
-                    self._thumb_budget_seconds,
+                    effective_budget,
                 )
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
 
         return results["2020"], results["2026"]
+
+    def _build_plot_thumb_jobs_sync(
+        self,
+        normalized_geom: dict[str, Any],
+        declared_area_ha: float | None,
+        *,
+        need_2020: bool,
+        need_2026: bool,
+    ) -> dict[str, Any]:
+        ee_mod = self._ensure_ee_initialized()
+        roi = self._build_roi(ee_mod, normalized_geom, declared_area_ha)
+        thumb_region = roi.buffer(550).bounds()
+
+        usable_checks: dict[str, Any] = {}
+        comp_2020: Any = None
+        comp_2026: Any = None
+
+        if need_2020:
+            comp_2020, usable_2020, _, _ = self._build_s2_composite(
+                ee_mod, roi, BASELINE_2020_START, BASELINE_2020_END
+            )
+            usable_checks["s2_2020_usable"] = usable_2020
+
+        if need_2026:
+            end_2026 = self._reference_date_fn()
+            start_2026 = end_2026 - timedelta(days=183)
+            comp_2026, usable_2026, _, _ = self._build_s2_composite(
+                ee_mod, roi, start_2026.isoformat(), end_2026.isoformat()
+            )
+            usable_checks["s2_2026_usable"] = usable_2026
+
+        info = ee_mod.Dictionary(usable_checks).getInfo() if usable_checks else {}
+        if not isinstance(info, dict):
+            info = {}
+
+        fetch_2020 = need_2020 and int(info.get("s2_2020_usable") or 0) > 0
+        fetch_2026 = need_2026 and int(info.get("s2_2026_usable") or 0) > 0
+        thumb_params = {
+            "region": thumb_region,
+            "dimensions": _THUMB_DIMENSIONS,
+            "min": 0,
+            "max": 3000,
+            "format": _THUMB_FORMAT,
+        }
+        return {
+            "comp_2020": comp_2020 if fetch_2020 else None,
+            "comp_2026": comp_2026 if fetch_2026 else None,
+            "thumb_params": thumb_params,
+            "fetch_2020": fetch_2020,
+            "fetch_2026": fetch_2026,
+        }
+
+    async def fetch_plot_thumbnails(
+        self,
+        geometry: dict[str, Any],
+        *,
+        declared_area_ha: float | None = None,
+        need_2020: bool = True,
+        need_2026: bool = True,
+        thumb_timeout_seconds: float = 12.0,
+        thumb_budget_seconds: float = 14.0,
+    ) -> tuple[str | None, str | None]:
+        """Fetch only the missing Sentinel-2 thumbnail(s) for a single plot without writing state."""
+        if not need_2020 and not need_2026:
+            return None, None
+
+        effective_budget = max(0.05, float(thumb_budget_seconds))
+        effective_per_thumb = max(0.05, float(thumb_timeout_seconds))
+        resolved_hash = ""
+        try:
+            normalized_geom, resolved_hash = normalize_geojson_geometry(geometry)
+            thumb_jobs = await asyncio.wait_for(
+                asyncio.to_thread(
+                    self._build_plot_thumb_jobs_sync,
+                    normalized_geom,
+                    declared_area_ha,
+                    need_2020=need_2020,
+                    need_2026=need_2026,
+                ),
+                timeout=min(self._timeout_seconds, effective_budget),
+            )
+            if not (thumb_jobs.get("fetch_2020") or thumb_jobs.get("fetch_2026")):
+                return None, None
+            return await asyncio.wait_for(
+                asyncio.to_thread(
+                    self._fetch_thumbs_parallel_sync,
+                    thumb_jobs,
+                    thumb_timeout_seconds=effective_per_thumb,
+                    thumb_budget_seconds=effective_budget,
+                ),
+                timeout=effective_budget + 0.5,
+            )
+        except (asyncio.TimeoutError, TimeoutError):
+            logger.warning(
+                "Single-plot Sentinel-2 thumbnail fetch timed out (budget %.1fs) for %s",
+                effective_budget,
+                resolved_hash[:12] or "unknown",
+            )
+            return None, None
+        except Exception as exc:
+            secrets = [
+                self._settings.gee_service_account_key_path or "",
+                self._settings.google_application_credentials or "",
+                self._settings.gemini_api_key.get_secret_value()
+                if self._settings.gemini_api_key
+                else "",
+            ]
+            safe_msg = _sanitize_error_message(exc, secrets)
+            logger.warning(
+                "Single-plot Sentinel-2 thumbnail fetch skipped (%s): %s",
+                resolved_hash[:12] or "unknown",
+                safe_msg,
+            )
+            return None, None
+
+    async def update_cached_thumbnails(
+        self,
+        geometry: dict[str, Any],
+        *,
+        geometry_hash: str | None = None,
+        declared_area_ha: float | None = None,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> None:
+        """Merge non-null thumbnail URLs into matching L1 and Firestore satellite_cache entries."""
+        if not thumb_2020_url and not thumb_2026_url:
+            return
+        try:
+            normalized_geom, computed_hash = normalize_geojson_geometry(geometry)
+        except ValueError:
+            return
+        resolved_hash = geometry_hash or computed_hash
+        cache_key = compute_satellite_cache_key(normalized_geom, resolved_hash, declared_area_ha)
+        candidate_keys = [cache_key]
+        if resolved_hash != cache_key:
+            candidate_keys.append(resolved_hash)
+
+        with self._cache_lock:
+            for key in candidate_keys:
+                entry = self._l1_cache.get(key)
+                if entry is None:
+                    continue
+                stored_at_mono, cached_result = entry
+                updates: dict[str, str] = {}
+                if thumb_2020_url:
+                    updates["thumb_2020_url"] = thumb_2020_url
+                if thumb_2026_url:
+                    updates["thumb_2026_url"] = thumb_2026_url
+                if updates:
+                    self._l1_cache[key] = (stored_at_mono, cached_result.model_copy(update=updates))
+
+        if self._repo is None:
+            return
+        try:
+            updated = await asyncio.to_thread(
+                self._repo.merge_satellite_cache_thumbnails,
+                cache_key,
+                thumb_2020_url=thumb_2020_url,
+                thumb_2026_url=thumb_2026_url,
+            )
+            if not updated and resolved_hash != cache_key:
+                await asyncio.to_thread(
+                    self._repo.merge_satellite_cache_thumbnails,
+                    resolved_hash,
+                    thumb_2020_url=thumb_2020_url,
+                    thumb_2026_url=thumb_2026_url,
+                )
+        except Exception as exc:
+            logger.warning("Satellite Firestore cache thumbnail merge failed: %s", type(exc).__name__)
 
     async def check_plot(
         self,
@@ -836,10 +1107,7 @@ class GEESatelliteProvider(SatelliteProvider):
         started = time.perf_counter()
         normalized_geom, computed_hash = normalize_geojson_geometry(geometry)
         resolved_hash = geometry_hash or computed_hash
-        if normalized_geom["type"] == "Point" and declared_area_ha is not None:
-            cache_key = f"{resolved_hash}_r{int(round(_point_buffer_meters(declared_area_ha)))}m"
-        else:
-            cache_key = resolved_hash
+        cache_key = compute_satellite_cache_key(normalized_geom, resolved_hash, declared_area_ha)
 
         if not bypass_cache:
             cached = await self._read_cached(cache_key, resolved_hash)

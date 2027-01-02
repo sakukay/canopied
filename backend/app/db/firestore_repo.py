@@ -138,6 +138,18 @@ class FirestoreRepository(ABC):
         """Fetch a single plot document strictly scoped to tenant_uid and batch_id."""
 
     @abstractmethod
+    def update_plot_thumbnails(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        plot_id: str,
+        *,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Merge non-null thumbnail URLs onto an unsigned plot document without altering verdicts."""
+
+    @abstractmethod
     def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
         """List plots under a tenant-owned batch."""
 
@@ -164,6 +176,16 @@ class FirestoreRepository(ABC):
     @abstractmethod
     def set_satellite_cache(self, geometry_hash: str, payload: dict[str, Any]) -> None:
         """Store cached satellite metadata in /satellite_cache/{geometry_hash}."""
+
+    @abstractmethod
+    def merge_satellite_cache_thumbnails(
+        self,
+        geometry_hash: str,
+        *,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> bool:
+        """Merge non-null thumbnail URLs into an existing satellite_cache entry without clobbering."""
 
     def get_rate_limit_count(self, bucket_key: str) -> int:
         """Read current distributed counter value without incrementing."""
@@ -368,6 +390,29 @@ class InMemoryFirestoreRepository(FirestoreRepository):
         record = self._plots.get(tenant_uid, {}).get(batch_id, {}).get(plot_id)
         return deepcopy(record) if record is not None else None
 
+    def update_plot_thumbnails(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        plot_id: str,
+        *,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> dict[str, Any] | None:
+        batch = self._batches.get(tenant_uid, {}).get(batch_id)
+        if batch is None:
+            return None
+        if batch.get("status") == "APPROVED":
+            raise ImmutableBatchError(f"Cannot modify plots on APPROVED batch {batch_id}.")
+        record = self._plots.get(tenant_uid, {}).get(batch_id, {}).get(plot_id)
+        if record is None:
+            return None
+        if thumb_2020_url:
+            record["thumb_2020_url"] = thumb_2020_url
+        if thumb_2026_url:
+            record["thumb_2026_url"] = thumb_2026_url
+        return deepcopy(record)
+
     def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
         if batch_id not in self._batches.get(tenant_uid, {}):
             return []
@@ -420,6 +465,27 @@ class InMemoryFirestoreRepository(FirestoreRepository):
             **deepcopy(payload),
             "cached_at": _utc_now_iso(),
         }
+
+    def merge_satellite_cache_thumbnails(
+        self,
+        geometry_hash: str,
+        *,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> bool:
+        entry = self._satellite_cache.get(geometry_hash)
+        if entry is None:
+            return False
+        payload = entry.get("payload")
+        if thumb_2020_url:
+            entry["thumb_2020_url"] = thumb_2020_url
+            if isinstance(payload, dict):
+                payload["thumb_2020_url"] = thumb_2020_url
+        if thumb_2026_url:
+            entry["thumb_2026_url"] = thumb_2026_url
+            if isinstance(payload, dict):
+                payload["thumb_2026_url"] = thumb_2026_url
+        return True
 
     def get_rate_limit_count(self, bucket_key: str) -> int:
         return self._rate_limits.get(bucket_key, 0)
@@ -737,6 +803,49 @@ class CloudFirestoreRepository(FirestoreRepository):
         )
         return snap.to_dict() if snap.exists else None
 
+    def update_plot_thumbnails(
+        self,
+        tenant_uid: str,
+        batch_id: str,
+        plot_id: str,
+        *,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> dict[str, Any] | None:
+        from google.cloud import firestore as gcf
+
+        client = self._get_client()
+        batch_ref = (
+            client.collection("workspaces")
+            .document(tenant_uid)
+            .collection("batches")
+            .document(batch_id)
+        )
+        plot_ref = batch_ref.collection("plots").document(plot_id)
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> dict[str, Any] | None:
+            batch_snap = batch_ref.get(transaction=transaction)
+            if not batch_snap.exists:
+                return None
+            if (batch_snap.to_dict() or {}).get("status") == "APPROVED":
+                raise ImmutableBatchError(f"Cannot modify plots on APPROVED batch {batch_id}.")
+            plot_snap = plot_ref.get(transaction=transaction)
+            if not plot_snap.exists:
+                return None
+            existing = plot_snap.to_dict() or {}
+            updates: dict[str, Any] = {}
+            if thumb_2020_url:
+                updates["thumb_2020_url"] = thumb_2020_url
+            if thumb_2026_url:
+                updates["thumb_2026_url"] = thumb_2026_url
+            if updates:
+                transaction.update(plot_ref, updates)
+                existing.update(updates)
+            return existing
+
+        return _txn(client.transaction())
+
     def list_plots(self, tenant_uid: str, batch_id: str) -> list[dict[str, Any]]:
         client = self._get_client()
         plots_ref = (
@@ -813,6 +922,41 @@ class CloudFirestoreRepository(FirestoreRepository):
         client.collection("satellite_cache").document(geometry_hash).set(
             {**payload, "cached_at": _utc_now_iso()}
         )
+
+    def merge_satellite_cache_thumbnails(
+        self,
+        geometry_hash: str,
+        *,
+        thumb_2020_url: str | None = None,
+        thumb_2026_url: str | None = None,
+    ) -> bool:
+        from google.cloud import firestore as gcf
+
+        client = self._get_client()
+        doc_ref = client.collection("satellite_cache").document(geometry_hash)
+
+        @gcf.transactional
+        def _txn(transaction: gcf.Transaction) -> bool:
+            snap = doc_ref.get(transaction=transaction)
+            if not snap.exists:
+                return False
+            data = snap.to_dict() or {}
+            payload = data.get("payload")
+            has_payload = isinstance(payload, dict)
+            updates: dict[str, Any] = {}
+            if thumb_2020_url:
+                updates["thumb_2020_url"] = thumb_2020_url
+                if has_payload:
+                    updates["payload.thumb_2020_url"] = thumb_2020_url
+            if thumb_2026_url:
+                updates["thumb_2026_url"] = thumb_2026_url
+                if has_payload:
+                    updates["payload.thumb_2026_url"] = thumb_2026_url
+            if updates:
+                transaction.update(doc_ref, updates)
+            return True
+
+        return _txn(client.transaction())
 
     def get_rate_limit_count(self, bucket_key: str) -> int:
         client = self._get_client()

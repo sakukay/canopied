@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.datastructures import FormData, UploadFile
 from starlette.formparsers import MultiPartException
@@ -57,8 +57,10 @@ from app.services.ai_gateway import (
     UploadTooLargeError,
 )
 from app.services.batch_audit_service import BatchAuditService
+from app.services.satellite_gateway import GEESatelliteProvider, SatelliteProvider
 
 router = APIRouter(prefix="/workspace", tags=["workspace"])
+workspaces_alias_router = APIRouter(prefix="/workspaces", tags=["workspace"])
 
 _RESOURCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _MAX_PLOTS_PER_BATCH = 50
@@ -207,6 +209,14 @@ class PlotResolutionUpdateRequest(BaseModel):
 
     resolution: Literal["CONFIRMED_REPLANTING", "REMOVED", "RESET_REVIEW"]
     note: str | None = Field(default=None, max_length=500)
+
+
+class RefreshPlotImageryRequest(BaseModel):
+    """Optional request payload for single-plot Sentinel-2 thumbnail backfill/retry."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    force: bool = False
 
 
 class WatchdogSweepRequest(BaseModel):
@@ -1119,6 +1129,161 @@ async def resolve_workspace_batch_plot(
             "integrity_issues": integrity_issues,
             "volume_check": volume_check,
         }
+    )
+
+
+@router.post("/batch/{batch_id}/plots/{plot_id}/refresh-imagery")
+async def refresh_workspace_plot_imagery(
+    batch_id: str,
+    plot_id: str,
+    request: Request,
+    payload: RefreshPlotImageryRequest | None = Body(default=None),
+    force: bool = Query(default=False),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Lazily backfill or retry Sentinel-2 thumbnails for one plot without altering verdicts."""
+    _validate_resource_id(batch_id, "batch_id")
+    _validate_resource_id(plot_id, "plot_id")
+    settings: Settings = request.app.state.settings
+    repo = _get_repo(request)
+
+    batch = repo.get_batch(current_user.uid, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Batch not found.")
+    if batch.get("status") == "PROCESSING":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Batch is currently processing an audit. Wait until it finishes before refreshing imagery.",
+        )
+
+    plot = repo.get_plot(current_user.uid, batch_id, plot_id)
+    if plot is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plot not found.")
+
+    effective_force = bool(force or (payload.force if payload is not None else False))
+    existing_2020 = plot.get("thumb_2020_url") or None
+    existing_2026 = plot.get("thumb_2026_url") or None
+
+    if existing_2020 and existing_2026 and not effective_force:
+        return {
+            "plot_id": plot_id,
+            "thumb_2020_url": existing_2020,
+            "thumb_2026_url": existing_2026,
+            "refreshed": False,
+            "persisted": False,
+        }
+
+    geom = _extract_plot_geometry(plot)
+    if geom is None:
+        return {
+            "plot_id": plot_id,
+            "thumb_2020_url": existing_2020,
+            "thumb_2026_url": existing_2026,
+            "refreshed": False,
+            "persisted": False,
+        }
+
+    need_2020 = effective_force or not existing_2020
+    need_2026 = effective_force or not existing_2026
+
+    rate_limiter = _get_rate_limiter(request)
+    imagery_bucket_key: str | None = None
+    if rate_limiter is not None:
+        try:
+            imagery_bucket_key, _ = rate_limiter.reserve_hourly_quota(
+                "imagery_refresh",
+                extract_client_ip(request, settings.trusted_proxy_hops),
+                settings.rate_limit_imagery_refresh_per_hour,
+            )
+        except RateLimitExceededError as exc:
+            raise_rate_limit_http_error(exc)
+
+    raw_area = plot.get("area_ha")
+    declared_area_ha = (
+        float(raw_area)
+        if isinstance(raw_area, (int, float)) and not isinstance(raw_area, bool) and float(raw_area) > 0
+        else None
+    )
+    satellite_provider: SatelliteProvider = request.app.state.satellite_provider
+    try:
+        fetched_2020, fetched_2026 = await satellite_provider.fetch_plot_thumbnails(
+            geom,
+            declared_area_ha=declared_area_ha,
+            need_2020=need_2020,
+            need_2026=need_2026,
+            thumb_timeout_seconds=12.0,
+            thumb_budget_seconds=14.0,
+        )
+    except Exception:
+        if rate_limiter is not None and imagery_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(imagery_bucket_key)
+        fetched_2020, fetched_2026 = None, None
+    else:
+        if not fetched_2020 and not fetched_2026 and rate_limiter is not None and imagery_bucket_key is not None:
+            rate_limiter.refund_hourly_quota(imagery_bucket_key)
+
+    merged_2020 = fetched_2020 or existing_2020
+    merged_2026 = fetched_2026 or existing_2026
+    got_new = bool(fetched_2020 or fetched_2026)
+
+    persisted = False
+    if batch.get("status") != "APPROVED" and got_new:
+        try:
+            updated_plot = repo.update_plot_thumbnails(
+                current_user.uid,
+                batch_id,
+                plot_id,
+                thumb_2020_url=fetched_2020,
+                thumb_2026_url=fetched_2026,
+            )
+            if updated_plot is not None:
+                persisted = True
+                geom_hash = plot.get("geometry_hash")
+                await satellite_provider.update_cached_thumbnails(
+                    geom,
+                    geometry_hash=str(geom_hash) if geom_hash else None,
+                    declared_area_ha=declared_area_ha,
+                    thumb_2020_url=merged_2020,
+                    thumb_2026_url=merged_2026,
+                )
+                if geom_hash and not isinstance(satellite_provider, GEESatelliteProvider):
+                    repo.merge_satellite_cache_thumbnails(
+                        str(geom_hash),
+                        thumb_2020_url=merged_2020,
+                        thumb_2026_url=merged_2026,
+                    )
+        except ImmutableBatchError:
+            persisted = False
+
+    return {
+        "plot_id": plot_id,
+        "thumb_2020_url": merged_2020,
+        "thumb_2026_url": merged_2026,
+        "refreshed": got_new,
+        "persisted": persisted,
+    }
+
+
+@workspaces_alias_router.post(
+    "/batch/{batch_id}/plots/{plot_id}/refresh-imagery",
+    include_in_schema=False,
+)
+async def refresh_workspaces_plot_imagery_alias(
+    batch_id: str,
+    plot_id: str,
+    request: Request,
+    payload: RefreshPlotImageryRequest | None = Body(default=None),
+    force: bool = Query(default=False),
+    current_user: AuthenticatedUser = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Alias route matching /api/v1/workspaces/batch/{batch_id}/plots/{plot_id}/refresh-imagery."""
+    return await refresh_workspace_plot_imagery(
+        batch_id=batch_id,
+        plot_id=plot_id,
+        request=request,
+        payload=payload,
+        force=force,
+        current_user=current_user,
     )
 
 
