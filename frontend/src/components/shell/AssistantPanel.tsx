@@ -316,10 +316,11 @@ export function AssistantPanel({
   useEffect(() => {
     if (typeof document === "undefined") return;
     document.body.classList.toggle("atlas-open", open);
+    document.body.classList.toggle("atlas-wide", open && wide);
     return () => {
-      document.body.classList.remove("atlas-open");
+      document.body.classList.remove("atlas-open", "atlas-wide");
     };
-  }, [open]);
+  }, [open, wide]);
 
   useEffect(() => {
     if (!open) return;

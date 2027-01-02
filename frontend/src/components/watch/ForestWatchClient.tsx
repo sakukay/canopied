@@ -382,6 +382,8 @@ export default function ForestWatchClient() {
   const moreBtnWorkRef = useRef<HTMLButtonElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const lpPanelRef = useRef<HTMLElement | null>(null);
+  const watchPageRef = useRef<HTMLDivElement | null>(null);
+  const watchDockRef = useRef<HTMLDivElement | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState(false);
   const [uploadFirstVisit, setUploadFirstVisit] = useState(false);
@@ -504,6 +506,38 @@ export default function ForestWatchClient() {
     mq.addEventListener("change", sync);
     return () => mq.removeEventListener("change", sync);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !isAuthenticated) return;
+    const dock = watchDockRef.current;
+    const page = watchPageRef.current;
+    if (!dock || !page) return;
+    const syncDockHeight = () => {
+      if (window.innerWidth <= 760) {
+        page.style.removeProperty("--watch-dock-h");
+        return;
+      }
+      const cs = window.getComputedStyle(dock);
+      const h =
+        cs.display === "contents" ||
+        cs.display === "none" ||
+        cs.visibility === "hidden"
+          ? 44
+          : Math.max(44, Math.ceil(dock.getBoundingClientRect().height));
+      page.style.setProperty("--watch-dock-h", `${h}px`);
+    };
+    syncDockHeight();
+    window.addEventListener("resize", syncDockHeight);
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.removeEventListener("resize", syncDockHeight);
+    }
+    const ro = new ResizeObserver(syncDockHeight);
+    ro.observe(dock);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", syncDockHeight);
+    };
+  }, [isAuthenticated, lpSize, assistantOpen, activeView, lang]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2157,8 +2191,30 @@ export default function ForestWatchClient() {
         ]
       : [];
 
+  const lpState: "collapsed" | "open" | "wide" =
+    lpSize === "min" ? "collapsed" : lpSize === "wide" ? "wide" : "open";
+  const currentPlotIndex = selectedPlot
+    ? activePlots.findIndex((p) => p.id === selectedPlot.id) + 1
+    : activePlots.length > 0
+      ? 1
+      : 0;
+  const plotCounterAriaLabel =
+    activePlots.length > 0
+      ? `Plot ${currentPlotIndex} of ${activePlots.length}`
+      : "No plots in group";
+  const askAssistantLabel = `Ask ${BRAND.assistantName}`;
+  const assistantTriggerLabel = assistantOpen
+    ? `Close ${BRAND.assistantName}`
+    : askAssistantLabel;
+
   return (
-    <div className="watch-page">
+    <div
+      ref={watchPageRef}
+      className="watch-page"
+      data-lp-state={lpState}
+      data-left-mode={leftMode}
+      data-atlas-open={assistantOpen ? "true" : "false"}
+    >
       <WatchForestMap
         plots={batch?.plots || []}
         reserves={reservesGeoJson}
@@ -3384,63 +3440,7 @@ export default function ForestWatchClient() {
         </section>
       </aside>
 
-      {/* Bottom map command bar + proposed stepper + map key */}
-      {leftMode !== "add" ? (
-        <form
-          className="cmdbar glass-dark"
-          autoComplete="off"
-          onSubmit={(e) => {
-            e.preventDefault();
-            const q =
-              cmdInput.trim() || "Show plots within 3 km of Sinharaja";
-            setCmdInput("");
-            setAssistantInitialPrompt(q);
-            setAssistantOpen(true);
-          }}
-        >
-          <AssistantOrb size="sm" />
-          <input
-            value={cmdInput}
-            onChange={(e) => setCmdInput(e.target.value)}
-            placeholder={`Ask ${BRAND.assistantName}: "Show plots within 3 km of Sinharaja"`}
-            aria-label={`Ask ${BRAND.assistantName}`}
-          />
-          <button type="submit" className="btn btn-lime btn-sm">
-            Ask
-          </button>
-        </form>
-      ) : null}
-
-      {leftMode !== "add" ? (
-        <div className="stepper glass-dark">
-          <span className="design-only proposed">proposed</span>
-          <button
-            type="button"
-            aria-label="Previous plot"
-            onClick={() => stepPlot(-1)}
-          >
-            <CaretLeft size={15} weight="regular" aria-hidden="true" />
-          </button>
-          <span className="sv">
-            <b>
-              {selectedPlot
-                ? activePlots.findIndex((p) => p.id === selectedPlot.id) + 1
-                : activePlots.length > 0
-                  ? 1
-                  : 0}
-            </b>{" "}
-            of {activePlots.length} plots
-          </span>
-          <button
-            type="button"
-            aria-label="Next plot"
-            onClick={() => stepPlot(1)}
-          >
-            <CaretRight size={15} weight="regular" aria-hidden="true" />
-          </button>
-        </div>
-      ) : null}
-
+      {/* Bottom map command bar + plot navigator + map controls */}
       <button
         type="button"
         className="watch-layer-btn watch-layer-mobile"
@@ -3457,101 +3457,172 @@ export default function ForestWatchClient() {
         <span>{messages.common.protectedForestsLayer}</span>
       </button>
 
-      <div className="mapctl">
-        <button
-          type="button"
-          className="watch-layer-btn"
-          aria-pressed={showReserves}
-          aria-label={
-            showReserves
-              ? messages.common.hideProtectedForests
-              : messages.common.showProtectedForests
-          }
-          title={
-            showReserves
-              ? messages.common.hideProtectedForests
-              : messages.common.showProtectedForests
-          }
-          onClick={() => setShowReserves((prev) => !prev)}
-        >
-          <span className="wl-dot" aria-hidden="true" />
-          <TreeEvergreen size={17} weight="light" aria-hidden="true" />
-          <span>{messages.common.protectedForestsLayer}</span>
-        </button>
-
-        <div className={`legend ${legendOpen ? "on" : ""}`}>
-          <button
-            type="button"
-            className="lgbtn"
-            aria-expanded={legendOpen}
-            onClick={() => setLegendOpen((prev) => !prev)}
-          >
-            <StackSimple size={17} weight="light" aria-hidden="true" />
-            <span>Map key</span>
-          </button>
-          <div className="lg-b panel">
-            <div className="li">
-              <span
-                className="sw"
-                style={{
-                  borderColor: "#3FD08A",
-                  background: "rgba(63,208,138,.25)",
-                }}
-              />
-              <span>Ready</span>
-            </div>
-            <div className="li">
-              <span
-                className="sw"
-                style={{
-                  borderColor: "#F5B53C",
-                  background: "rgba(245,181,60,.25)",
-                }}
-              />
-              <span>Needs review</span>
-            </div>
-            <div className="li">
-              <span
-                className="sw"
-                style={{
-                  borderColor: "#FF5A4C",
-                  background: "rgba(255,90,76,.35)",
-                }}
-              />
-              <span>Not ready</span>
-            </div>
-            <div className="li">
-              <span
-                className="sw"
-                style={{
-                  borderColor: "#FF7A66",
-                  borderStyle: "dashed",
-                  background: "rgba(255,90,76,.08)",
-                }}
-              />
-              <span>Protected forest</span>
-            </div>
-            <p className="small m-0 mt-1">
-              Showing nearby reserves. Every plot is checked against all of Sri Lanka&apos;s reserves.
-            </p>
+      <div ref={watchDockRef} className="watch-bottom-dock">
+        <div className="watch-dock-controls">
+          <div className="stepper glass-dark" role="group" aria-label="Plot navigator">
+            <span className="design-only proposed">proposed</span>
+            <button
+              type="button"
+              aria-label="Previous plot"
+              disabled={activePlots.length === 0}
+              onClick={() => stepPlot(-1)}
+            >
+              <CaretLeft size={15} weight="regular" aria-hidden="true" />
+            </button>
+            <span className="sv">
+              <span className="sr-only" aria-live="polite" aria-atomic="true">
+                {plotCounterAriaLabel}
+              </span>
+              <span className="sv-full" aria-hidden="true">
+                <b>{currentPlotIndex}</b> of {activePlots.length}{" "}
+                {activePlots.length === 1 ? "plot" : "plots"}
+              </span>
+              <span className="sv-compact" aria-hidden="true">
+                <b>{currentPlotIndex}</b>/{activePlots.length}
+              </span>
+            </span>
+            <button
+              type="button"
+              aria-label="Next plot"
+              disabled={activePlots.length === 0}
+              onClick={() => stepPlot(1)}
+            >
+              <CaretRight size={15} weight="regular" aria-hidden="true" />
+            </button>
           </div>
+
+          <form
+            className="cmdbar glass-dark"
+            autoComplete="off"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const q =
+                cmdInput.trim() || "Show plots within 3 km of Sinharaja";
+              setCmdInput("");
+              setAssistantInitialPrompt(q);
+              setAssistantOpen(true);
+            }}
+          >
+            <button
+              type="button"
+              className="cmdbar-trigger"
+              aria-label={assistantTriggerLabel}
+              title={assistantTriggerLabel}
+              aria-expanded={assistantOpen}
+              onClick={() => setAssistantOpen((prev) => !prev)}
+            >
+              <AssistantOrb size="sm" state={assistantOrbState} />
+              <span className="cmdbar-trigger-label">{askAssistantLabel}</span>
+            </button>
+            <input
+              className="cmdbar-input"
+              value={cmdInput}
+              onChange={(e) => setCmdInput(e.target.value)}
+              placeholder={`Ask ${BRAND.assistantName}: "Show plots within 3 km of Sinharaja"`}
+              aria-label={askAssistantLabel}
+            />
+            <button type="submit" className="btn btn-lime btn-sm cmdbar-submit">
+              Ask
+            </button>
+          </form>
         </div>
 
-        <div className="zoomp">
+        <div className="mapctl">
           <button
             type="button"
-            aria-label="Zoom in"
-            onClick={() => mapHandleRef.current?.zoomIn()}
+            className="watch-layer-btn"
+            aria-pressed={showReserves}
+            aria-label={
+              showReserves
+                ? messages.common.hideProtectedForests
+                : messages.common.showProtectedForests
+            }
+            title={
+              showReserves
+                ? messages.common.hideProtectedForests
+                : messages.common.showProtectedForests
+            }
+            onClick={() => setShowReserves((prev) => !prev)}
           >
-            <Plus size={18} weight="light" aria-hidden="true" />
+            <span className="wl-dot" aria-hidden="true" />
+            <TreeEvergreen size={17} weight="light" aria-hidden="true" />
+            <span>{messages.common.protectedForestsLayer}</span>
           </button>
-          <button
-            type="button"
-            aria-label="Zoom out"
-            onClick={() => mapHandleRef.current?.zoomOut()}
-          >
-            <Minus size={18} weight="light" aria-hidden="true" />
-          </button>
+
+          <div className={`legend ${legendOpen ? "on" : ""}`}>
+            <button
+              type="button"
+              className="lgbtn"
+              aria-expanded={legendOpen}
+              onClick={() => setLegendOpen((prev) => !prev)}
+            >
+              <StackSimple size={17} weight="light" aria-hidden="true" />
+              <span>Map key</span>
+            </button>
+            <div className="lg-b panel">
+              <div className="li">
+                <span
+                  className="sw"
+                  style={{
+                    borderColor: "#3FD08A",
+                    background: "rgba(63,208,138,.25)",
+                  }}
+                />
+                <span>Ready</span>
+              </div>
+              <div className="li">
+                <span
+                  className="sw"
+                  style={{
+                    borderColor: "#F5B53C",
+                    background: "rgba(245,181,60,.25)",
+                  }}
+                />
+                <span>Needs review</span>
+              </div>
+              <div className="li">
+                <span
+                  className="sw"
+                  style={{
+                    borderColor: "#FF5A4C",
+                    background: "rgba(255,90,76,.35)",
+                  }}
+                />
+                <span>Not ready</span>
+              </div>
+              <div className="li">
+                <span
+                  className="sw"
+                  style={{
+                    borderColor: "#FF7A66",
+                    borderStyle: "dashed",
+                    background: "rgba(255,90,76,.08)",
+                  }}
+                />
+                <span>Protected forest</span>
+              </div>
+              <p className="small m-0 mt-1">
+                Showing nearby reserves. Every plot is checked against all of Sri Lanka&apos;s reserves.
+              </p>
+            </div>
+          </div>
+
+          <div className="zoomp">
+            <button
+              type="button"
+              aria-label="Zoom in"
+              onClick={() => mapHandleRef.current?.zoomIn()}
+            >
+              <Plus size={18} weight="light" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label="Zoom out"
+              onClick={() => mapHandleRef.current?.zoomOut()}
+            >
+              <Minus size={18} weight="light" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </div>
 
