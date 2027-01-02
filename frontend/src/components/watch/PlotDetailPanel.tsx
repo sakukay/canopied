@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowClockwise,
   ArrowLeft,
   ArrowsOutSimple,
   Camera,
@@ -50,6 +51,8 @@ interface PlotDetailPanelProps {
   onConfirmReplanting: (plotId: string) => Promise<void> | void;
   onRemoveFromGroup: (plotId: string) => Promise<void> | void;
   onInspectPhoto?: (plotId: string, file: File) => Promise<PhotoInspectionResponse | null>;
+  imageryRefreshing?: boolean;
+  onRefreshImagery?: (plotId: string, force?: boolean) => Promise<void> | void;
 }
 
 const STROKE_BY_STATUS = {
@@ -106,6 +109,8 @@ export default function PlotDetailPanel({
   onConfirmReplanting,
   onRemoveFromGroup,
   onInspectPhoto,
+  imageryRefreshing = false,
+  onRefreshImagery,
 }: PlotDetailPanelProps) {
   const { lang, messages } = useLanguage();
   const { showToast } = useToast();
@@ -256,15 +261,33 @@ export default function PlotDetailPanel({
           </>
         ) : (
           <div className="sat-fallback">
+            {onRefreshImagery ? (
+              <button
+                type="button"
+                className={`sat-retry${imageryRefreshing ? " is-loading" : ""}`}
+                aria-label="Load satellite image"
+                title="Load satellite image"
+                disabled={Boolean(imageryRefreshing)}
+                onClick={() => {
+                  setFailedThumbs((prev) => ({ ...prev, [kind]: false }));
+                  const shouldForce = Boolean(plot.thumb2020Url && plot.thumb2026Url);
+                  void onRefreshImagery(plot.id, shouldForce);
+                }}
+              >
+                <ArrowClockwise size={15} weight="light" aria-hidden="true" />
+              </button>
+            ) : null}
             <GlobeHemisphereWest size={20} weight="light" aria-hidden="true" />
             <span>
-              {kind === "2020"
-                ? plot.baseline2020Forest
-                  ? "Forest in 2020"
-                  : "Rubber / non-forest in 2020"
-                : plot.post2020LossHa > 0
-                  ? `${plot.post2020LossHa.toFixed(2)} ha changed`
-                  : "No post-2020 clearing"}
+              {imageryRefreshing
+                ? "Loading satellite image..."
+                : kind === "2020"
+                  ? plot.baseline2020Forest
+                    ? "Forest in 2020"
+                    : "Rubber / non-forest in 2020"
+                  : plot.post2020LossHa > 0
+                    ? `${plot.post2020LossHa.toFixed(2)} ha changed`
+                    : "No post-2020 clearing"}
             </span>
           </div>
         )}

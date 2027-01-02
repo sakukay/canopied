@@ -949,6 +949,14 @@ export interface PlotResolutionResponse {
   volume_check: BatchVolumeCheck;
 }
 
+export interface RefreshPlotImageryResponse {
+  plot_id: string;
+  thumb_2020_url: string | null;
+  thumb_2026_url: string | null;
+  refreshed: boolean;
+  persisted: boolean;
+}
+
 export interface WatchdogAlertItem {
   alert_id: string;
   batch_id: string;
@@ -1434,6 +1442,38 @@ export async function resolveBatchPlot(
     throw new ApiError(response.status, detail);
   }
   return (await response.json()) as PlotResolutionResponse;
+}
+
+export async function refreshPlotImagery(
+  batchId: string,
+  plotId: string,
+  options?: { force?: boolean; signal?: AbortSignal },
+  idToken?: string | null,
+): Promise<RefreshPlotImageryResponse> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+  };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+  const response = await fetch(
+    `${API_BASE_URL}/workspace/batch/${encodeURIComponent(batchId)}/plots/${encodeURIComponent(plotId)}/refresh-imagery`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ force: Boolean(options?.force) }),
+      signal: options?.signal,
+    },
+  );
+  if (!response.ok) {
+    const detail = await parseErrorDetail(
+      response,
+      `Satellite image refresh failed (status ${response.status}).`,
+    );
+    throw new ApiError(response.status, detail);
+  }
+  return (await response.json()) as RefreshPlotImageryResponse;
 }
 
 export async function fetchBatchReserves(

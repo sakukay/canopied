@@ -864,3 +864,31 @@ export function mapBatchStatusToViewModel(res: BatchStatusResponse): WatchBatchV
     plots: (res.plots || []).map(mapBackendPlotToRecord),
   };
 }
+
+export function mergePlotImageryThumbnails(
+  plots: WatchPlotRecord[],
+  plotId: string,
+  thumbs: { thumb_2020_url?: string | null; thumb_2026_url?: string | null },
+): WatchPlotRecord[] {
+  const next2020 = thumbs.thumb_2020_url || null;
+  const next2026 = thumbs.thumb_2026_url || null;
+  if (!next2020 && !next2026) {
+    return plots;
+  }
+  let changed = false;
+  const updated = plots.map((plot) => {
+    if (plot.id !== plotId) return plot;
+    const merged2020 = next2020 ?? plot.thumb2020Url ?? null;
+    const merged2026 = next2026 ?? plot.thumb2026Url ?? null;
+    if (merged2020 === (plot.thumb2020Url ?? null) && merged2026 === (plot.thumb2026Url ?? null)) {
+      return plot;
+    }
+    changed = true;
+    return {
+      ...plot,
+      thumb2020Url: merged2020,
+      thumb2026Url: merged2026,
+    };
+  });
+  return changed ? updated : plots;
+}

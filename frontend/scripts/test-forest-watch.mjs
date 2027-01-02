@@ -59,6 +59,7 @@ function loadFrontendModules() {
   };
 
   return {
+    api: loadByPath(path.join(FRONTEND_DIR, "src", "lib", "api.ts")),
     batchUpload: loadByPath(path.join(FRONTEND_DIR, "src", "lib", "batchUpload.ts")),
     landReport: loadByPath(path.join(FRONTEND_DIR, "src", "lib", "landReport.ts")),
   };
@@ -260,4 +261,116 @@ test("Issue #74: adaptive zero-overlap bottom controls dock stays mounted across
   assert.ok(watchCss.includes("max-width:max(0px,calc(100vw - var(--watch-lp-clear) - 444px))"));
   assert.ok(watchCss.includes("body.work .watch-page .watch-bottom-dock"));
   assert.ok(assistantPanel.includes('document.body.classList.toggle("atlas-wide", open && wide)'));
+});
+
+test("Issue #76: mergePlotImageryThumbnails preserves valid URLs and verdicts", () => {
+  const { batchUpload } = loadFrontendModules();
+  const basePlots = [
+    {
+      id: "plot-1",
+      plotRef: "KL-001",
+      verdict: "AMBER",
+      verdictRuleId: "CASE_5_PRE2020_RUBBER_REPLANTING",
+      post2020LossHa: 0.25,
+      thumb2020Url: "data:image/jpeg;base64,old2020",
+      thumb2026Url: null,
+    },
+    {
+      id: "plot-2",
+      plotRef: "KL-002",
+      verdict: "GREEN",
+      verdictRuleId: "CASE_7_PRE_CUTOFF_CLEAN",
+      post2020LossHa: 0,
+      thumb2020Url: null,
+      thumb2026Url: null,
+    },
+  ];
+
+  // Null payload is a no-op returning the original array reference
+  assert.equal(
+    batchUpload.mergePlotImageryThumbnails(basePlots, "plot-1", {
+      thumb_2020_url: null,
+      thumb_2026_url: null,
+    }),
+    basePlots,
+  );
+
+  // Incoming non-null 2026 merges in while preserving existing 2020 and deterministic fields
+  const merged = batchUpload.mergePlotImageryThumbnails(basePlots, "plot-1", {
+    thumb_2020_url: null,
+    thumb_2026_url: "data:image/jpeg;base64,new2026",
+  });
+  assert.notEqual(merged, basePlots);
+  assert.equal(merged[0].thumb2020Url, "data:image/jpeg;base64,old2020");
+  assert.equal(merged[0].thumb2026Url, "data:image/jpeg;base64,new2026");
+  assert.equal(merged[0].verdict, "AMBER");
+  assert.equal(merged[0].verdictRuleId, "CASE_5_PRE2020_RUBBER_REPLANTING");
+  assert.equal(merged[0].post2020LossHa, 0.25);
+  assert.equal(merged[1], basePlots[1]);
+});
+
+test("Issue #76: refreshPlotImagery client helper and PlotDetailPanel retry wiring", async () => {
+  const { api } = loadFrontendModules();
+  const originalFetch = globalThis.fetch;
+  let capturedUrl = "";
+  let capturedInit = null;
+
+  globalThis.fetch = async (url, init) => {
+    capturedUrl = String(url);
+    capturedInit = init;
+    return new Response(
+      JSON.stringify({
+        plot_id: "plot-1",
+        thumb_2020_url: "data:image/jpeg;base64,a",
+        thumb_2026_url: "data:image/jpeg;base64,b",
+        refreshed: true,
+        persisted: true,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  try {
+    const res = await api.refreshPlotImagery("batch/1", "plot 1", { force: true }, "tok-123");
+    assert.ok(capturedUrl.endsWith("/workspace/batch/batch%2F1/plots/plot%201/refresh-imagery"));
+    assert.equal(capturedInit.method, "POST");
+    assert.equal(capturedInit.headers.Authorization, "Bearer tok-123");
+    assert.deepEqual(JSON.parse(capturedInit.body), { force: true });
+    assert.equal(res.refreshed, true);
+    assert.equal(res.persisted, true);
+
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ detail: "Batch not found." }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    await assert.rejects(
+      () => api.refreshPlotImagery("missing", "plot-1", { force: false }, "tok-123"),
+      (err) => err instanceof api.ApiError && err.status === 404,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const plotDetail = fs.readFileSync(
+    path.join(FRONTEND_DIR, "src", "components", "watch", "PlotDetailPanel.tsx"),
+    "utf8",
+  );
+  const watchClient = fs.readFileSync(
+    path.join(FRONTEND_DIR, "src", "components", "watch", "ForestWatchClient.tsx"),
+    "utf8",
+  );
+  const watchCss = fs.readFileSync(
+    path.join(FRONTEND_DIR, "src", "styles", "watch.css"),
+    "utf8",
+  );
+
+  assert.ok(plotDetail.includes("ArrowClockwise"));
+  assert.ok(plotDetail.includes('aria-label="Load satellite image"'));
+  assert.ok(plotDetail.includes('title="Load satellite image"'));
+  assert.ok(plotDetail.includes('"Loading satellite image..."'));
+  assert.ok(plotDetail.includes('className={`sat-retry'));
+  assert.ok(watchClient.includes("attemptedImageryRef"));
+  assert.ok(watchClient.includes("mergePlotImageryThumbnails"));
+  assert.ok(watchCss.includes(".watch-page .sat .sat-retry"));
 });

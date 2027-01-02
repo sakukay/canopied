@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     rate_limit_audit_per_hour: int = 20
     rate_limit_atlas_per_hour: int = 15
     rate_limit_public_read_per_hour: int = 120
+    rate_limit_imagery_refresh_per_hour: int = 60
     trusted_proxy_hops: int = 1
 
     # AI model config (strictly read from .env; never hardcoded)

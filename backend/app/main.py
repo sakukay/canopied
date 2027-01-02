@@ -15,6 +15,7 @@ from app.api.v1.kb import router as kb_router
 from app.api.v1.plot import router as plot_router
 from app.api.v1.system import router as system_router
 from app.api.v1.workspace import router as workspace_router
+from app.api.v1.workspace import workspaces_alias_router
 from app.core.auth import validate_runtime_security
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import DistributedRateLimiter
@@ -156,6 +157,7 @@ def create_app(
     application.include_router(plot_router, prefix="/api/v1")
     application.include_router(kb_router, prefix="/api/v1")
     application.include_router(workspace_router, prefix="/api/v1")
+    application.include_router(workspaces_alias_router, prefix="/api/v1")
     application.include_router(atlas_router, prefix="/api/v1")
     application.include_router(system_router, prefix="/api/v1")
     return application

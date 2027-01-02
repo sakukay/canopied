@@ -102,6 +102,7 @@ import {
   fetchWorkspaceLedger,
   inspectPlotFieldPhoto,
   listWorkspaceBatches,
+  refreshPlotImagery,
   renameWorkspaceBatch,
   resetWorkspaceDrafts,
   resolveBatchPlot,
@@ -129,6 +130,7 @@ import {
   buildSamplePlotsCsv,
   buildSinglePlotFeature,
   mapBatchStatusToViewModel,
+  mergePlotImageryThumbnails,
   type SinglePlotRelayInput,
   type WatchBatchView,
 } from "@/lib/batchUpload";
@@ -437,6 +439,9 @@ export default function ForestWatchClient() {
   const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const attemptedImageryRef = useRef<Set<string>>(new Set());
+  const inFlightImageryRef = useRef<Set<string>>(new Set());
+  const [refreshingImageryByKey, setRefreshingImageryByKey] = useState<Record<string, boolean>>({});
   const selectedPlotIdRef = useRef<string | null>(null);
   selectedPlotIdRef.current = selectedPlotId;
   const screenContextRef = useRef<Record<string, unknown>>({});
@@ -674,6 +679,9 @@ export default function ForestWatchClient() {
       setWorkspaceBatches([]);
       setLedgerEntries([]);
       setUploadOpen(false);
+      attemptedImageryRef.current.clear();
+      inFlightImageryRef.current.clear();
+      setRefreshingImageryByKey({});
       return;
     }
 
@@ -807,6 +815,101 @@ export default function ForestWatchClient() {
     () => activePlots.find((p) => p.id === selectedPlotId) ?? null,
     [activePlots, selectedPlotId],
   );
+
+  const handleRefreshPlotImagery = useCallback(
+    async (
+      plotId: string,
+      options?: { force?: boolean; manual?: boolean },
+    ) => {
+      const currentBatch = batchRef.current;
+      if (
+        !currentBatch ||
+        !currentBatch.isBackendSynced ||
+        currentBatch.status === "PROCESSING" ||
+        isOffline
+      ) {
+        return;
+      }
+      const key = `${currentBatch.id}:${plotId}`;
+      if (inFlightImageryRef.current.has(key)) {
+        return;
+      }
+      inFlightImageryRef.current.add(key);
+      attemptedImageryRef.current.add(key);
+      setRefreshingImageryByKey((prev) => ({ ...prev, [key]: true }));
+      try {
+        const token = (await getCurrentIdToken()) || idToken;
+        if (!token) {
+          if (options?.manual) {
+            showToast("Sign in to load satellite imagery.", "warning");
+          }
+          return;
+        }
+        const res = await refreshPlotImagery(
+          currentBatch.id,
+          plotId,
+          { force: Boolean(options?.force) },
+          token,
+        );
+        if (!mountedRef.current) return;
+        setBatch((prev) => {
+          if (!prev || prev.id !== currentBatch.id) return prev;
+          const nextPlots = mergePlotImageryThumbnails(prev.plots, plotId, {
+            thumb_2020_url: res.thumb_2020_url,
+            thumb_2026_url: res.thumb_2026_url,
+          });
+          return nextPlots === prev.plots ? prev : { ...prev, plots: nextPlots };
+        });
+        if (options?.manual && !res.thumb_2020_url && !res.thumb_2026_url) {
+          showToast("No clear satellite image available for this plot yet.", "info");
+        }
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (err instanceof ApiError && err.status === 429) {
+          setQuotaNotice(true);
+        }
+        if (options?.manual) {
+          showToast(
+            err instanceof Error ? err.message : "Could not load satellite image.",
+            "warning",
+          );
+        }
+      } finally {
+        inFlightImageryRef.current.delete(key);
+        if (mountedRef.current) {
+          setRefreshingImageryByKey((prev) => {
+            if (!prev[key]) return prev;
+            const next = { ...prev };
+            delete next[key];
+            return next;
+          });
+        }
+      }
+    },
+    [idToken, isOffline, showToast],
+  );
+
+  useEffect(() => {
+    if (
+      leftMode !== "detail" ||
+      !selectedPlot ||
+      !batch ||
+      !batch.isBackendSynced ||
+      batch.isSample ||
+      batch.status === "PROCESSING" ||
+      isOffline
+    ) {
+      return;
+    }
+    if (selectedPlot.thumb2020Url && selectedPlot.thumb2026Url) {
+      return;
+    }
+    const key = `${batch.id}:${selectedPlot.id}`;
+    if (attemptedImageryRef.current.has(key) || inFlightImageryRef.current.has(key)) {
+      return;
+    }
+    void handleRefreshPlotImagery(selectedPlot.id, { force: false, manual: false });
+  }, [leftMode, selectedPlot, batch, isOffline, handleRefreshPlotImagery]);
 
   const flaggedPlotsCount = useMemo(
     () => activePlots.filter((p) => effectiveVerdict(p) !== "GREEN").length,
@@ -2887,6 +2990,17 @@ export default function ForestWatchClient() {
             onConfirmReplanting={handleConfirmReplanting}
             onRemoveFromGroup={handleRemovePlot}
             onInspectPhoto={handleInspectPhoto}
+            imageryRefreshing={Boolean(
+              batch && refreshingImageryByKey[`${batch.id}:${selectedPlot.id}`],
+            )}
+            onRefreshImagery={
+              batch?.isBackendSynced &&
+              batch.status !== "PROCESSING" &&
+              !isOffline
+                ? (plotId, force) =>
+                    handleRefreshPlotImagery(plotId, { force, manual: true })
+                : undefined
+            }
           />
         ) : leftMode === "add" ? (
           <AddPlotPanel
